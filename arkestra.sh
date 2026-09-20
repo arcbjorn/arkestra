@@ -1099,27 +1099,156 @@ $sessions
 EOF
 }
 
-cleanup_arkestra_repo() {
-  local repo="$1" keep_out="$2"
-  [ -n "$repo" ] || return 0
+# =====================================================================
+# CLEANUP: decide, then do.
+# =====================================================================
+# `arkestra stop` prunes the throwaway worktrees/branches a team created. Those
+# deletions use `worktree remove --force` and `branch -D` — precisely the flags
+# that override git's "you still have work here" refusals. Run blind, that
+# silently destroys agent output: uncommitted work is UNRECOVERABLE (never in
+# the object store, no reflog), and a committed agents/* branch survives only as
+# a dangling object until gc.
+#
+# So the decision is separated from the deletion:
+#
+#   cleanup_plan     reads the repo, decides what WOULD be removed and whether
+#                    any of it holds unsaved work. Pure: no deletions, no tmux,
+#                    no prompts — which is what makes it testable.
+#   cleanup_execute  performs exactly the plan it is handed.
+#
+# cmd_stop puts a confirmation between them when the plan reports work at risk.
 
-  # remove the fresh worktrees arkestra creates (.worktrees/agents-*) and their
-  # throwaway agents/* branches.
+# cleanup_plan <repo> <keep_out> — emit one tab-separated record per line:
+#
+#   WORKTREE <path>   <status>   # status: clean | dirty:<n>
+#   BRANCH   <name>   <status>   # status: merged | unmerged
+#   OUTDIR   <path>   <status>   # status: present
+#
+# "dirty" = uncommitted or untracked files in that worktree.
+# "unmerged" = the branch tip is not reachable from any non-agents branch, so
+# deleting it drops those commits. NB we test reachability from EVERY other
+# local branch rather than from a hardcoded master: a team is branched off
+# whatever was checked out at launch, which is frequently not master.
+cleanup_plan() {
+  local repo="$1" keep_out="${2:-0}"
+  [ -n "$repo" ] || return 0
+  [ -d "$repo" ] || return 0
+
+  # --- worktrees arkestra created: .worktrees/agents-* ---
+  local wt
   if [ -d "$repo/.worktrees" ]; then
-    local wt
     for wt in "$repo"/.worktrees/agents-*; do
-      [ -d "$wt" ] && git -C "$repo" worktree remove --force "$wt" 2>/dev/null
+      [ -d "$wt" ] || continue
+      local n
+      n=$(git -C "$wt" status --porcelain 2>/dev/null | grep -c . || true)
+      n=$(printf '%s' "${n:-0}" | tr -d ' ')
+      if [ "${n:-0}" -gt 0 ]; then
+        printf 'WORKTREE\t%s\tdirty:%s\n' "$wt" "$n"
+      else
+        printf 'WORKTREE\t%s\tclean\n' "$wt"
+      fi
     done
-    git -C "$repo" worktree prune 2>/dev/null
-    rmdir "$repo/.worktrees" 2>/dev/null || true
   fi
-  local br
+
+  # --- throwaway agents/* branches ---
+  # Collect the non-agents branches once; a tip reachable from any of them is
+  # already preserved somewhere the user can find it.
+  local others br tip reachable o
+  others=$(git -C "$repo" for-each-ref --format='%(refname)' refs/heads 2>/dev/null \
+    | grep -v '^refs/heads/agents/' || true)
   for br in $(git -C "$repo" for-each-ref --format='%(refname:short)' refs/heads/agents 2>/dev/null); do
-    git -C "$repo" branch -D "$br" 2>/dev/null
+    tip=$(git -C "$repo" rev-parse "$br" 2>/dev/null) || continue
+    reachable=no
+    for o in $others; do
+      if git -C "$repo" merge-base --is-ancestor "$tip" "$o" 2>/dev/null; then reachable=yes; break; fi
+    done
+    if [ "$reachable" = yes ]; then
+      printf 'BRANCH\t%s\tmerged\n' "$br"
+    else
+      printf 'BRANCH\t%s\tunmerged\n' "$br"
+    fi
   done
+
+  # --- .agent-out (sentinels + logs; regenerated on next launch) ---
   if [ "$keep_out" -eq 0 ] && [ -d "$repo/.agent-out" ]; then
-    rm -rf "$repo/.agent-out" && printf "  ${GRAY}cleared %s/.agent-out${NC}\n" "$repo"
+    printf 'OUTDIR\t%s\tpresent\n' "$repo/.agent-out"
   fi
+}
+
+# plan_at_risk <plan> — succeed if the plan would destroy unsaved work.
+# .agent-out never counts: it is arkestra's own scratch, rebuilt every launch.
+plan_at_risk() {
+  printf '%s\n' "$1" | grep -qE '\t(dirty:[0-9]+|unmerged)$'
+}
+
+# plan_render <plan> — print the plan for a human, worst first, with the
+# consequence spelled out. Only ever called when something is actually at risk.
+plan_render() {
+  local plan="$1" kind path status
+  printf '%s\n' "$plan" | while IFS="$(printf '\t')" read -r kind path status; do
+    [ -n "$kind" ] || continue
+    case "$status" in
+      dirty:*) printf "    ${RED}!${NC} %-8s %s ${RED}(%s uncommitted file(s) — unrecoverable)${NC}\n" \
+                 "worktree" "${path##*/}" "${status#dirty:}" >&2 ;;
+      unmerged) printf "    ${RED}!${NC} %-8s %s ${RED}(commits not on any other branch)${NC}\n" \
+                 "branch" "$path" >&2 ;;
+    esac
+  done
+}
+
+# cleanup_execute <repo> <plan> — carry out exactly what the plan lists.
+# Takes the plan as input rather than re-deriving it, so what the user was shown
+# (and approved) is what actually happens.
+cleanup_execute() {
+  local repo="$1" plan="$2" kind path status
+  printf '%s\n' "$plan" | while IFS="$(printf '\t')" read -r kind path status; do
+    [ -n "$kind" ] || continue
+    case "$kind" in
+      WORKTREE) git -C "$repo" worktree remove --force "$path" 2>/dev/null || true ;;
+      BRANCH)   git -C "$repo" branch -D "$path" >/dev/null 2>&1 || true ;;
+      OUTDIR)   rm -rf "$path" && printf "  ${GRAY}cleared %s${NC}\n" "$path" >&2 ;;
+    esac
+  done
+  # Tidy up after the worktree removals: prune stale admin entries and drop the
+  # container dir when it is empty (rmdir refuses a non-empty one, which is the
+  # behavior we want — a worktree we did not create must survive).
+  git -C "$repo" worktree prune 2>/dev/null || true
+  rmdir "$repo/.worktrees" 2>/dev/null || true
+}
+
+# cleanup_arkestra_repo <repo> <keep_out> [assume_yes]
+# Plan, then (if anything is at risk and we have a tty) confirm, then execute.
+cleanup_arkestra_repo() {
+  local repo="$1" keep_out="$2" assume_yes="${3:-0}"
+  [ -n "$repo" ] || return 0
+  local plan; plan=$(cleanup_plan "$repo" "$keep_out")
+  [ -n "$plan" ] || return 0
+
+  if [ "$assume_yes" != 1 ] && plan_at_risk "$plan"; then
+    printf "\n  ${YELLOW}⚠${NC} ${B}%s${NC} has agent work that stopping would delete:\n" "$repo" >&2
+    plan_render "$plan"
+    printf "  ${DIM}keep it: merge or cherry-pick the branch, or copy the files out, then stop again.${NC}\n" >&2
+    if ! confirm_destructive "delete this work?"; then
+      printf "  ${GRAY}kept %s (session stopped; worktrees and branches left intact)${NC}\n" "$repo" >&2
+      return 0
+    fi
+  fi
+  cleanup_execute "$repo" "$plan"
+}
+
+# confirm_destructive <question> — y/N, defaulting to NO. Without a tty (a
+# script, a hook, CI) it answers NO: an unattended run must never be the thing
+# that deletes someone's work. `arkestra stop --yes` is the explicit opt-out.
+confirm_destructive() {
+  [ -t 0 ] || return 1
+  if [ "$HAS_GUM" = 1 ]; then
+    gum confirm "$1" --affirmative="Delete" --negative="Keep" \
+      --selected.background="1" --selected.foreground="0" && return 0
+    return 1
+  fi
+  printf "  ${B}%s${NC} ${DIM}[y/N]${NC} " "$1" >&2
+  local a; read -r a || true
+  case "$a" in y|Y|yes) return 0 ;; *) return 1 ;; esac
 }
 
 session_options() {
@@ -1138,9 +1267,10 @@ EOF
 }
 
 cmd_stop() {
-  local keep_out=0 all=0 current=0
+  local keep_out=0 all=0 current=0 assume_yes=0
   while [ "$#" -gt 0 ]; do case "$1" in
     --keep-out) keep_out=1 ;; --all) all=1 ;; --current) current=1 ;;
+    --yes|-y) assume_yes=1 ;;
   esac; shift; done
   [ "$all" = 1 ] && [ "$current" = 1 ] && die "stop --current cannot be combined with --all"
 
@@ -1182,7 +1312,7 @@ $targets
 EOF
 
   local repo
-  for repo in $repos; do cleanup_arkestra_repo "$repo" "$keep_out"; done
+  for repo in $repos; do cleanup_arkestra_repo "$repo" "$keep_out" "$assume_yes"; done
 }
 
 # =====================================================================
