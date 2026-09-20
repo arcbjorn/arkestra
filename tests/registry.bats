@@ -159,3 +159,50 @@ FACETS="models default valid worker install"
   run valid_for ghostcli "anything"
   [ "$status" -ne 0 ]
 }
+
+# ---------------------------------------------------------------------------
+# pane liveness (dispatch addressing)
+# ---------------------------------------------------------------------------
+#
+# PANES.md is written once at launch, so it can name a pane that no longer
+# exists. dispatch checks liveness BEFORE it removes the previous run's
+# sentinels, so a dead pane fails cleanly instead of destroying the last result
+# and then dying on a bare "can't find pane".
+#
+# tmux never recycles a pane id, so "resolves" == "is the pane we recorded".
+# These tests stub tmux rather than starting a real server, keeping the suite
+# hermetic and fast.
+
+@test "pane_alive rejects an empty or unknown pane" {
+  stub_cli tmux 'echo "%0"; echo "%1"'
+  source_arkestra
+  run pane_alive ""
+  [ "$status" -ne 0 ]
+  run pane_alive "%99"
+  [ "$status" -ne 0 ]
+}
+
+@test "pane_alive accepts a listed pane" {
+  stub_cli tmux 'echo "%0"; echo "%1"'
+  source_arkestra
+  run pane_alive "%1"
+  [ "$status" -eq 0 ]
+}
+
+@test "pane_alive matches whole ids only" {
+  # A substring match would make %1 "alive" because %11 exists, and the dispatch
+  # would then send a worker's task to an unrelated pane.
+  stub_cli tmux 'echo "%11"'
+  source_arkestra
+  run pane_alive "%1"
+  [ "$status" -ne 0 ]
+}
+
+@test "pane_alive is false when tmux has no server" {
+  # `tmux list-panes` exits nonzero and prints to stderr with no server running;
+  # that must read as "not alive", never as an error that escapes the guard.
+  stub_cli tmux 'echo "no server running" >&2; exit 1'
+  source_arkestra
+  run pane_alive "%0"
+  [ "$status" -ne 0 ]
+}
