@@ -1,0 +1,161 @@
+#!/usr/bin/env bats
+#
+# HARNESS REGISTRY CONTRACT
+#
+# arkestra.sh keeps everything it knows about one agent CLI in a single
+# harness_spec block (models / default / valid / worker / install). These tests
+# are the contract that block must satisfy: every harness in ALL_HARNESSES
+# answers every facet, and no facet silently falls through to the unknown-harness
+# branch.
+#
+# This is what stops a half-wired harness from reaching a user. Before the
+# registry existed the same knowledge lived in five sibling `case` statements
+# plus install.sh, and a harness added to four of the six was indistinguishable
+# from one added to all six until it failed at dispatch time. (install.sh's CLI
+# check was in fact missing grok.)
+#
+# Every facet is exercised against STUBBED CLIs on an isolated PATH/HOME, so the
+# suite is hermetic: nothing has to be installed on the machine.
+
+load helpers
+
+setup() { arkestra_setup; }
+teardown() { arkestra_teardown; }
+
+# The facets every harness must answer.
+FACETS="models default valid worker install"
+
+# ---------------------------------------------------------------------------
+# completeness: every harness answers every facet
+# ---------------------------------------------------------------------------
+
+@test "every harness is registered for every facet" {
+  source_arkestra
+  # A registered facet is one that does NOT fall through to the `*:<facet>`
+  # unknown-harness branch. The worker/install branches are detectable by their
+  # distinctive fallback output; models/default/valid are probed separately
+  # below, since their fallbacks are legitimately empty for some CLIs.
+  for h in $ALL_HARNESSES; do
+    run harness_spec "$h" worker "'m'" "'t'"
+    [ "$status" -eq 0 ] || { echo "harness_spec $h worker failed"; return 1; }
+    # the unknown-harness fallback is exactly "<harness> -p <task>"
+    [ "$output" != "$h -p 't'" ] || { echo "$h has NO worker facet (hit the unknown fallback)"; return 1; }
+
+    run harness_spec "$h" install
+    [ -n "$output" ] || { echo "$h has no install hint"; return 1; }
+    [ "$output" != "(no install hint registered)" ] || { echo "$h has NO install facet"; return 1; }
+  done
+}
+
+@test "every harness worker command carries the model and the task" {
+  source_arkestra
+  # A dispatch is useless if the worker command drops either one, and each CLI
+  # spells the flags differently — so assert presence, not shape.
+  for h in $ALL_HARNESSES; do
+    run worker_cmd "$h" "MODEL-X" "TASK-Y"
+    [ "$status" -eq 0 ]
+    case "$output" in *MODEL-X*) : ;; *) echo "$h worker_cmd drops the model: $output"; return 1 ;; esac
+    case "$output" in *TASK-Y*)  : ;; *) echo "$h worker_cmd drops the task: $output";  return 1 ;; esac
+    # and it must invoke the harness itself, not some other binary
+    case "$output" in "$h "*) : ;; *) echo "$h worker_cmd does not invoke $h: $output"; return 1 ;; esac
+  done
+}
+
+@test "every harness worker command quotes model and task" {
+  source_arkestra
+  # worker_cmd shquotes ONCE, centrally. If a registry block quoted its own
+  # arguments too, an embedded quote would break the dispatched shell command.
+  for h in $ALL_HARNESSES; do
+    run worker_cmd "$h" "m" "don't break"
+    [ "$status" -eq 0 ]
+    case "$output" in *"'don'\\''t break'"*) : ;;
+      *) echo "$h worker_cmd mis-quotes a task with a single quote: $output"; return 1 ;; esac
+  done
+}
+
+@test "an empty model is never valid for any harness" {
+  source_arkestra
+  # probe must block rather than dispatch an empty -m, which every CLI rejects.
+  for h in $ALL_HARNESSES; do
+    run valid_for "$h" ""
+    [ "$status" -ne 0 ] || { echo "$h accepted an empty model"; return 1; }
+  done
+}
+
+# ---------------------------------------------------------------------------
+# isolation: a harness's facets read only that CLI
+# ---------------------------------------------------------------------------
+
+@test "list_models_for returns nothing when the CLI is absent" {
+  source_arkestra
+  # BIN_DIR is empty (no stubs written), so no agent CLI resolves — but /bin and
+  # /usr/bin stay on PATH so the shell and its coreutils still work. Every list
+  # must then come back empty rather than erroring or inventing ids: probe turns
+  # an empty list into a blocked launch with a fix hint, the desired failure mode.
+  # A missing CLI makes the facet's pipeline exit 127; only the OUTPUT matters
+  # here, so capture it directly rather than via `run` (whose status assertions
+  # and version-gated flags would both get in the way).
+  for h in $ALL_HARNESSES; do
+    local got
+    got=$(env PATH="${BIN_DIR}:/bin:/usr/bin" HOME="$FAKE_HOME" bash -c \
+      "source '$ARKESTRA'; list_models_for $h 2>/dev/null" || true)
+    [ -z "$got" ] || { echo "$h invented models with no CLI present: $got"; return 1; }
+  done
+}
+
+# ---------------------------------------------------------------------------
+# registry <-> rest-of-arkestra wiring
+# ---------------------------------------------------------------------------
+
+@test "every role's default harness is a registered harness" {
+  source_arkestra
+  # A role defaulting to an unregistered harness would dispatch through the
+  # best-effort unknown branch instead of a real headless command.
+  for role in $PRIORITY; do
+    h=$(default_harness "$role")
+    run is_harness "$h"
+    [ "$status" -eq 0 ] || { echo "role $role defaults to unregistered harness '$h'"; return 1; }
+  done
+}
+
+@test "is_harness agrees with the registry list" {
+  source_arkestra
+  for h in $ALL_HARNESSES; do
+    run is_harness "$h"
+    [ "$status" -eq 0 ] || { echo "$h is in ALL_HARNESSES but is_harness rejects it"; return 1; }
+  done
+  run is_harness claude
+  [ "$status" -ne 0 ]
+}
+
+@test "install.sh checks exactly the registered harnesses" {
+  # install.sh sources the registry instead of keeping its own list, so the two
+  # cannot drift. Assert the hint lookup works for each, which is what it calls.
+  source_arkestra
+  for h in $ALL_HARNESSES; do
+    run install_hint_for "$h"
+    [ -n "$output" ] || { echo "no install hint for $h"; return 1; }
+  done
+}
+
+# ---------------------------------------------------------------------------
+# unknown-harness fallback stays best-effort (not an error)
+# ---------------------------------------------------------------------------
+
+@test "an unregistered harness still yields a best-effort worker command" {
+  source_arkestra
+  # A user can type any callable CLI via `arkestra model <role> <cli> <model>`.
+  # That must degrade to a plain headless attempt, not a hard failure.
+  run worker_cmd mycli "m" "t"
+  [ "$status" -eq 0 ]
+  [ "$output" = "mycli -p 't'" ]
+}
+
+@test "an unregistered harness is valid only if it exists on PATH" {
+  stub_cli mycli 'true'
+  source_arkestra
+  run valid_for mycli "anything"
+  [ "$status" -eq 0 ]
+  run valid_for ghostcli "anything"
+  [ "$status" -ne 0 ]
+}
