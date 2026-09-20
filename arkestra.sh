@@ -37,9 +37,15 @@ ORCH="claude"        # orchestrator CLI for pane 0; claude (default) or codex (s
 # text, runtime hints, and the orchestrator brief render with this so
 # self-references (e.g. `<INVOKE> dispatch ...`) match how this install is driven.
 INVOKE="${ARKESTRA_INVOKE:-$(basename "$0" .sh)}"
+# The full terminal palette (colour1..8 + attrs). MAGENTA/WHITE are currently
+# unreferenced but kept so the set stays complete and a new call site can pick a
+# colour without re-deriving the escape — hence the SC2034 waiver.
+# shellcheck disable=SC2034
+{
 RED='\033[38;5;1m'; GREEN='\033[38;5;2m'; YELLOW='\033[38;5;3m'
 BLUE='\033[38;5;4m'; MAGENTA='\033[38;5;5m'; CYAN='\033[38;5;6m'
 WHITE='\033[38;5;7m'; GRAY='\033[38;5;8m'; B='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+}
 die() { printf "${RED}✗${NC} %s\n" "$*" >&2; exit 1; }
 
 PRIORITY="arch coding impl logs git"
@@ -756,7 +762,8 @@ When done, print a final line starting with SUMMARY: that states in <=15 words w
   # 124 (stall/cap), a late-finishing worker must NOT clobber it — first writer wins.
   # Strip, in order: CSI color/cursor escapes; carriage returns; backspace/EOT
   # bytes; and BSD script's leading literal "^D" session marker. Leaves clean text.
-  local cap="ESC=\$(printf '\\033'); $wrapped; ec=\$?; \
+  local cap
+  cap="ESC=\$(printf '\\033'); $wrapped; ec=\$?; \
 sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\010\\004')]//g; 1s/^\\^D//\" $(shquote "$oraw") > $(shquote "$o") 2>/dev/null; \
 [ -f $(shquote "$d") ] || { echo \$ec; (grep -m1 '^SUMMARY:' $(shquote "$o") || tail -n1 $(shquote "$o")) | sed 's/^SUMMARY: *//'; } > $(shquote "$d")"
   tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.runhdr-$role"); bash -c $(shquote "$cap"); echo '[$role done -> .done]'" Enter
