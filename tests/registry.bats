@@ -206,3 +206,55 @@ FACETS="models default valid worker install"
   run pane_alive "%0"
   [ "$status" -ne 0 ]
 }
+
+# ---------------------------------------------------------------------------
+# blocked-vs-hung classification
+# ---------------------------------------------------------------------------
+#
+# "No progress" has two causes that need different responses: a WEDGED worker
+# (retry it) and one BLOCKED on a prompt no headless worker can answer (a human
+# must approve something). pane_blocked_reason tells them apart by reading the
+# BOTTOM of the pane, where an interactive prompt always is — matching the whole
+# pane would turn narration that merely mentions a prompt into a false report.
+
+@test "pane_blocked_reason names common interactive prompts" {
+  source_arkestra
+  # one stub per shape; the classifier reads `tmux capture-pane` output.
+  check_reason() {
+    stub_cli tmux "printf '%s\n' \"$1\""
+    run pane_blocked_reason "%0"
+    [ "$status" -eq 0 ] || { echo "no reason for: $1"; return 1; }
+    [ -n "$output" ] || { echo "empty reason for: $1"; return 1; }
+  }
+  check_reason "Do you want to proceed?"
+  check_reason "Do you trust the contents of this directory?"
+  check_reason "Continue? [y/N]"
+  check_reason "Press enter to continue"
+  check_reason "Please login to continue"
+  check_reason "Update available! Update now"
+}
+
+@test "pane_blocked_reason ignores ordinary work output" {
+  stub_cli tmux 'printf "%s\n" "refactoring the parser module"'
+  source_arkestra
+  run pane_blocked_reason "%0"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}
+
+@test "pane_blocked_reason ignores a prompt scrolled above current work" {
+  # The words appear, but ten lines of real work follow them, so the worker is
+  # plainly not sitting on the prompt. Only the tail is examined.
+  stub_cli tmux 'printf "%s\n" "Do you want to proceed?"; for i in 1 2 3 4 5 6 7 8 9 10; do echo "editing file-$i"; done'
+  source_arkestra
+  run pane_blocked_reason "%0"
+  [ "$status" -ne 0 ]
+}
+
+@test "pane_blocked_reason is quiet when the pane cannot be read" {
+  stub_cli tmux 'exit 1'
+  source_arkestra
+  run pane_blocked_reason "%0"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}
