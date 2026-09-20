@@ -32,19 +32,21 @@ How one task flows — the orchestrator never touches the work, only the result:
         │   (blocks — no polling,    ┌───◀────┤  writes .done      │
         │    no token burn)          │        │  (exit + summary)  │
         ▼                            │        └─────────┬──────────┘
-   ┌──────────┐                      │                  │ silent?
+   ┌──────────┐                      │                  │ no progress?†
    │  .done   │◀─────────────────────┘                  ▼
    └────┬─────┘                                  ┌──────────────┐
         │                                        │  watchdog    │
    exit 0 ──▶ read summary · diff --stat ·       │  stall 90s   │
         │     integrate · next task              │  cap 300s*   │
         │                                        └──────┬───────┘
-   ≠0 / 124 ──▶ HALT · report · never DIY               │ hung → write 124
-        ▲                                               │ + reclaim pane
-        └───────────────────────────────────────────────┘  (SIGINT → respawn)
+   ≠0 / 124 ──▶ HALT · report · never DIY               │ write 124:
+        ▲                                               │  BLOCKED (on a
+        │                                               │  prompt) or STALL
+        └───────────────────────────────────────────────┘  + reclaim pane
 ```
 
-<sub>* cap is progress-aware: a worker still streaming output sails past it; it fires only once the worker is both past the cap and quiet.</sub>
+<sub>* cap is progress-aware: a worker still streaming output sails past it; it fires only once the worker is both past the cap and quiet.</sub><br>
+<sub>† progress = the pane's visible content changing **or** the output file growing. macOS `script` buffers the file, so the pane is the reliable signal.</sub>
 
 <details>
 <summary><b>Screenshots</b> — a 5-agent team across three windows</summary>
@@ -98,13 +100,23 @@ dispatches the right agents.
   live in the pane (easy to follow the reasoning). On completion each writes
   `.agent-out/<role>.done` — line 1 = exit code, line 2 = a one-line summary.
   Full output is in `.agent-out/<role>.out` (de-ANSI'd, clean for tooling).
-  A watchdog writes a failure sentinel (exit 124) if a worker hangs — detected
-  by an output **stall** (`.out` stops growing for `ARKESTRA_STALL`s, default
-  90). The `ARKESTRA_TIMEOUT` cap (default 300s) is a *progress-aware* backstop:
-  past the cap it fires only if the worker has *also* gone quiet, so a healthy
-  worker that keeps streaming output is never killed mid-task — only one that's
+  A watchdog writes a failure sentinel (exit 124) if a worker stops making
+  progress. **Progress is read from the pane itself** (`tmux capture-pane`), not
+  just from the output file: BSD `script` on macOS block-buffers its typescript,
+  so a worker printing a line a second can leave `.out.raw` at 0 bytes for
+  minutes while visibly working — watching the file alone killed healthy workers
+  as "hung". Either the pane changing or the file growing counts as alive.
+  A **stall** fires after `ARKESTRA_STALL`s (default 90) with no progress from
+  either source. The `ARKESTRA_TIMEOUT` cap (default 300s) is a *progress-aware*
+  backstop: past the cap it fires only if the worker has *also* gone quiet, so a
+  healthy worker that keeps streaming is never killed mid-task — only one that's
   blown the cap **and** fallen silent (the real "wedged" shape). Set
-  `ARKESTRA_HARD_STRICT=1` to restore an absolute wall-clock guillotine. On a
+  `ARKESTRA_HARD_STRICT=1` to restore an absolute wall-clock guillotine.
+  When it fires, the watchdog **distinguishes wedged from blocked**: if the
+  frozen pane is sitting on a prompt (trust-this-directory, a permission or
+  login prompt — the cases auto-approve flags don't cover), the sentinel says
+  `BLOCKED: …` and `wait` tells the lead a human must approve something, rather
+  than reporting a generic hang and inviting a retry that will block again. On a
   hang it also reclaims the pane (SIGINT, then respawn if needed) so the role is
   ready for the next dispatch.
 - **One shared workspace.** All agents work in the same tree (current checkout,
@@ -189,6 +201,29 @@ the only arkestra session detected for the current repo and exits without
 stopping anything if more than one matches. When it stops an arkestra session, it
 prunes that session's `.worktrees/agents-*` branches and clears `.agent-out`
 unless `--keep-out` is set. `--all` is literal: it stops every tmux session.
+
+## Development
+
+arkestra has no build step — it is one bash script. `make` is only for the
+checks:
+
+```bash
+make ci             # syntax + shellcheck + bats (exactly what CI runs)
+make test           # the bats suite
+make test-one F=registry   # one filter
+make install-hooks  # enable the repo-local git hooks
+```
+
+Everything a harness knows lives in **one registry block** per CLI in
+`arkestra.sh` (`harness_spec`): its model list, its configured default, how to
+validate a model, the headless command to run one task, and its install hint.
+Adding a CLI means adding one block and its id to `ALL_HARNESSES` —
+`tests/registry.bats` fails if any facet is missing, and `install.sh` picks the
+new CLI up automatically.
+
+The hooks (`make install-hooks`) run shellcheck before a commit and enforce the
+commit format: `<type>(<scope>): <description>`, single line, ≤50 chars,
+lowercase, types `feat fix docs style ref test chore`.
 
 ## Requirements
 
