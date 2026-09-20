@@ -143,6 +143,38 @@ pane_alive() {
   [ -n "${1:-}" ] || return 1
   tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qx -- "$1"
 }
+
+# pane_blocked_reason <pane_id> — if a stalled pane is sitting on an interactive
+# prompt, echo a short description of it; otherwise echo nothing.
+#
+# WHY: "no progress" has two very different causes, and the orchestrator needs
+# them apart. A WEDGED worker (deadlock, stuck network call) is arkestra's
+# problem — retry it, swap the model. A BLOCKED worker is waiting for a human
+# who is never coming, because dispatch runs headless. Workers get auto-approve
+# flags, but those do not cover every prompt a CLI can raise: trust-this-folder
+# dialogs, login/OAuth re-prompts, and update nags all still block. Reporting
+# both as a bare "hung" hides a fix the user could apply in seconds.
+#
+# We only look at the BOTTOM of the pane: an interactive prompt is always the
+# last thing drawn, whereas the same words scrolled past in narration ("I'll ask
+# whether to proceed…") are just text. Matching the whole pane would turn a
+# worker that merely *discussed* a prompt into a false blocked report.
+pane_blocked_reason() {
+  local tail
+  tail=$(tmux capture-pane -p -t "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -6) || return 1
+  [ -n "$tail" ] || return 1
+  # Lowercase once so the patterns stay readable (bash 3.2: use tr, not ${x,,}).
+  local low; low=$(printf '%s' "$tail" | tr '[:upper:]' '[:lower:]')
+  case "$low" in
+    *"do you trust"*|*"trust the contents"*) echo "a trust-this-directory prompt" ;;
+    *"do you want to proceed"*|*"do you want to allow"*) echo "a permission prompt" ;;
+    *"[y/n]"*|*"(y/n)"*|*"yes/no"*) echo "a yes/no prompt" ;;
+    *"press enter"*|*"enter to confirm"*|*"esc to cancel"*) echo "a confirmation prompt" ;;
+    *"login"*|*"sign in"*|*"authenticate"*|*"api key"*) echo "a login/auth prompt" ;;
+    *"update available"*|*"update now"*) echo "an update prompt" ;;
+    *) return 1 ;;
+  esac
+}
 canonical_dir() { (cd "$1" 2>/dev/null && pwd -P) || return 1; }
 path_under_root() {
   local path="$1" root="$2"
@@ -831,7 +863,16 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
       if [ "$sig" != "$last_sig" ]; then last_sig="$sig"; last_change="$now"; fi
       quiet=$(( now - last_change ))
       if [ "$quiet" -ge "$stall" ]; then
-        [ -f "$d" ] || printf '124\nSTALL: pane unchanged and no output for %ss (worker hung or blocked on a prompt)\n' "$stall" > "$d"
+        # Classify before writing: a pane frozen ON A PROMPT is blocked on a
+        # human, not wedged, and that is the difference between "retry it" and
+        # "go approve something". The sentinel's line 2 is what `wait` prints to
+        # the orchestrator, so the distinction has to be carried there.
+        reason=$(pane_blocked_reason "$pane") || reason=""
+        if [ -n "$reason" ]; then
+          [ -f "$d" ] || printf '124\nBLOCKED: waiting on %s after %ss (headless worker: no one can answer it)\n' "$reason" "$stall" > "$d"
+        else
+          [ -f "$d" ] || printf '124\nSTALL: pane unchanged and no output for %ss (worker hung)\n' "$stall" > "$d"
+        fi
         fired=1; break
       fi
       # Past the cap: fire only if also quiet (wedged), unless STRICT forces the
@@ -892,12 +933,21 @@ cmd_wait() {
   ec=$(sed -n '1p' "$d"); sum=$(sed -n '2p' "$d")
   case "$ec" in
     0)   printf "${GREEN}✓ %s done${NC}  %s\n" "$role" "$sum" ;;
-    124) printf "${RED}✗ %s TIMED OUT/HUNG${NC}  %s\n" "$role" "$sum" >&2
-         if [ "${ARKESTRA_ORCH:-}" = codex ]; then
-           printf "  ${YELLOW}↳ Decide next step: inspect .agent-out/%s.out, retry narrower, swap model, or ask.${NC}\n" "$role" >&2
-         else
-           printf "  ${YELLOW}↳ HALT: do NOT do this work yourself. Report it; inspect .agent-out/%s.out only if needed.${NC}\n" "$role" >&2
-         fi ;;
+    124) # A 124 is either BLOCKED (sitting on a prompt no headless worker can
+         # answer) or wedged. They need different responses from the lead, so
+         # say which one it is instead of a generic "hung".
+         case "$sum" in
+           BLOCKED:*)
+             printf "${RED}✗ %s BLOCKED ON A PROMPT${NC}  %s\n" "$role" "$sum" >&2
+             printf "  ${YELLOW}↳ The worker is waiting for input nobody can give. Tell the user what to approve (check the %s pane); retrying the same task will block again.${NC}\n" "$role" >&2 ;;
+           *)
+             printf "${RED}✗ %s TIMED OUT/HUNG${NC}  %s\n" "$role" "$sum" >&2
+             if [ "${ARKESTRA_ORCH:-}" = codex ]; then
+               printf "  ${YELLOW}↳ Decide next step: inspect .agent-out/%s.out, retry narrower, swap model, or ask.${NC}\n" "$role" >&2
+             else
+               printf "  ${YELLOW}↳ HALT: do NOT do this work yourself. Report it; inspect .agent-out/%s.out only if needed.${NC}\n" "$role" >&2
+             fi ;;
+         esac ;;
     *)   printf "${RED}✗ %s FAILED (exit %s)${NC}  %s\n" "$role" "$ec" "$sum" >&2
          if [ "${ARKESTRA_ORCH:-}" = codex ]; then
            printf "  ${YELLOW}↳ Decide next step: inspect .agent-out/%s.out, retry narrower, swap model, or ask.${NC}\n" "$role" >&2
