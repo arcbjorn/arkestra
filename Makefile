@@ -1,0 +1,67 @@
+# arkestra task runner
+#
+# ONE entry point for syntax/lint/test, used by both humans and CI. The point is
+# that the two cannot drift: .github/workflows/ci.yml runs the same targets, and
+# the pre-commit hook runs `make syntax lint`, so "it passed locally" and "it
+# passed in CI" mean the same commands ran.
+#
+# make (not just/task/etc) on purpose: arkestra is a single bash script with no
+# build step, and make ships with macOS and every Linux distro. A fresh clone can
+# run `make ci` with nothing installed but the test tools themselves.
+#
+# Kept to GNU Make 3.81 syntax — that is what macOS ships.
+
+SHELL := /bin/bash
+SCRIPTS := arkestra.sh install.sh
+
+.PHONY: help ci lint syntax test test-one install-hooks
+
+help:
+	@echo "arkestra targets:"
+	@echo "  make ci             syntax + lint + test (what CI runs)"
+	@echo "  make syntax         parse every script without executing it"
+	@echo "  make lint           shellcheck every script"
+	@echo "  make test           run the bats suite"
+	@echo "  make test-one F=x   run bats tests matching filter x"
+	@echo "  make install-hooks  enable the repo-local git hooks"
+
+# Everything CI runs, in CI's order. Run this before pushing.
+ci: syntax lint test
+
+# Parse every script without executing it. The cheapest possible gate, and it
+# catches syntax errors shellcheck may not reach.
+syntax:
+	@for f in $(SCRIPTS); do bash -n "$$f" && echo "syntax ok: $$f"; done
+
+# Shell-lint. shellcheck is the one gate that catches the whole class of bugs a
+# 1200-line bash script is prone to: unquoted expansions, masked exit codes,
+# bash-3.2 incompatibilities. Skipped (not failed) when absent locally, because
+# CI enforces it — a missing linter must not block a commit on someone's laptop.
+lint:
+	@if command -v shellcheck >/dev/null 2>&1; then \
+		shellcheck --severity=warning $(SCRIPTS) && echo "shellcheck: clean"; \
+	else \
+		echo "shellcheck not installed — skipping (CI enforces it)."; \
+		echo "  install: brew install shellcheck | pacman -S shellcheck"; \
+	fi
+
+# The bats suite is hermetic: it stubs every agent CLI onto an isolated PATH and
+# HOME, so it never reads the real config or needs a CLI installed.
+test:
+	@if ! command -v bats >/dev/null 2>&1; then \
+		echo "bats not installed." >&2; \
+		echo "  install: brew install bats-core | pacman -S bats" >&2; \
+		exit 1; \
+	fi
+	@bats tests/
+
+# Run a subset, e.g. `make test-one F=registry`
+test-one:
+	@test -n "$(F)" || { echo "usage: make test-one F=<filter>" >&2; exit 1; }
+	@bats tests/ --filter '$(F)'
+
+# Point git at the repo-local hooks (conventional-commit + pre-commit lint).
+install-hooks:
+	@git config core.hooksPath .githooks
+	@chmod +x .githooks/commit-msg .githooks/pre-commit
+	@echo "installed git hooks from .githooks"
