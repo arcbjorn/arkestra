@@ -132,6 +132,17 @@ set_prefix() {
 
 # ---- tmux session inventory ----
 list_sessions() { tmux list-sessions -F '#{session_name}' 2>/dev/null || true ; }
+
+# pane_alive <pane_id> — does this tmux pane still exist?
+# tmux never recycles a pane id (%1 is retired when its pane dies; the next pane
+# gets %2), so an id that still resolves is the SAME pane arkestra recorded —
+# there is no risk of addressing a different worker by a reused id. A pane the
+# watchdog respawned keeps its id and stays valid, which is what we want: same
+# slot, fresh shell. Anything else means the pane is gone for good.
+pane_alive() {
+  [ -n "${1:-}" ] || return 1
+  tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qx -- "$1"
+}
 canonical_dir() { (cd "$1" 2>/dev/null && pwd -P) || return 1; }
 path_under_root() {
   local path="$1" root="$2"
@@ -724,6 +735,14 @@ cmd_dispatch() {
   pane=$(echo "$line"    | sed -E 's/.*pane=([^ ]+).*/\1/')
   harness=$(echo "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
   model=$(echo "$line"   | sed -E 's/.*model=(.+)$/\1/')   # model is last; may contain spaces
+  # VERIFY THE PANE IS STILL THERE before touching any state. PANES.md is written
+  # once at launch, so it can outlive the pane it names (a human closed it,
+  # `tmux kill-pane`, the window was closed). Without this check the dispatch
+  # below would first rm the PREVIOUS run's .done/.out — destroying the last
+  # result — and only then fail on send-keys with a bare "can't find pane: %3",
+  # leaving the role with no sentinel at all for the orchestrator to read.
+  # Checking first keeps a failed dispatch side-effect-free and actionable.
+  pane_alive "$pane" || die "role '$role' pane $pane is gone (closed or killed) — nothing dispatched; restart the team ($INVOKE stop, then $INVOKE)"
   # GIT ROLE: the worker has no /commit slash-command, and the orchestrator must
   # NOT reason about messages/branches. So we bake the commit contract into the
   # task here: ONE commit per file/folder (NOT git add -A into one lump),
