@@ -262,11 +262,14 @@ OTHER COMMANDS:
   @ wait <role>               (block until the role's .done; print
                                          exit code + summary. orchestrator's only
                                          move after dispatch — no polling.)
-  @ stop [--all] [--current] [--keep-out]
+  @ stop [--all] [--current] [--keep-out] [--yes]
                                          stop a tmux session (picks which if several;
                                          --all stops every tmux session).
                                          --current stops this repo's only matching team.
-                                         prunes arkestra worktrees.
+                                         prunes arkestra worktrees/branches, but ASKS
+                                         first if one holds uncommitted or unmerged
+                                         agent work (and keeps it if unattended).
+                                         --yes deletes it without asking.
   @ install                   check/install deps (macOS + Arch/Linux)
   @ uninstall                 remove arkestra's own files (config dir)
 EOF

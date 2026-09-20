@@ -190,7 +190,7 @@ arkestra set <role>                  # set harness + model for a role (saved)
 arkestra model [role] [[harness] model]   # hot-swap a LIVE worker's model
 arkestra dispatch <role> "<task>"    # (the orchestrator uses this)
 arkestra wait <role>                 # (orchestrator) block on a worker's result
-arkestra stop [--all] [--current] [--keep-out]
+arkestra stop [--all] [--current] [--keep-out] [--yes]
                                       # stop a tmux session (picks if several)
 arkestra install                     # check/install deps (macOS + Arch/Linux)
 arkestra uninstall                   # remove arkestra's own files
@@ -201,6 +201,15 @@ the only arkestra session detected for the current repo and exits without
 stopping anything if more than one matches. When it stops an arkestra session, it
 prunes that session's `.worktrees/agents-*` branches and clears `.agent-out`
 unless `--keep-out` is set. `--all` is literal: it stops every tmux session.
+
+**Stopping never silently discards agent work.** Pruning uses `worktree remove
+--force` and `branch -D`, so before deleting anything arkestra checks each
+worktree for uncommitted files and each `agents/*` branch for commits that exist
+nowhere else. If it finds either, it shows what is at risk and asks. With no
+terminal to ask (a script, a hook, CI) it keeps the work and says so — the
+session still stops. Pass `--yes` to delete without being asked. Uncommitted
+files in a worktree are genuinely unrecoverable once removed (they never reach
+git's object store), which is why this defaults to keeping them.
 
 ## Development
 
