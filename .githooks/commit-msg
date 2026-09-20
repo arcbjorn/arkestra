@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#
+# Enforce arkestra's commit convention, so it is a gate rather than a habit:
+#
+#   <type>(<scope>): <description>
+#
+#   - types: feat fix docs style ref test chore
+#   - SINGLE LINE. No body, no description paragraph.
+#   - 50 characters max, lowercase, no trailing period.
+#
+# This is the same contract the `git` role's dispatch bakes into its task, so a
+# human and a dispatched agent are held to identical rules.
+#
+# Install with: just install-hooks   (sets core.hooksPath to .githooks)
+set -euo pipefail
+
+msg_file="$1"
+
+# The subject is the first non-empty, non-comment line. `|| [ -n "$line" ]`
+# keeps the last line when the file has no trailing newline (git always writes
+# one, but an editor or a test harness may not).
+subject=""
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    '#'*) continue ;;
+    '') continue ;;
+    *) subject="$line"; break ;;
+  esac
+done < "$msg_file"
+
+fail() {
+  printf 'commit-msg: %s\n\n' "$1" >&2
+  printf '  subject: %s\n\n' "$subject" >&2
+  printf '  required: <type>(<scope>): <description>\n' >&2
+  printf '    types:  feat fix docs style ref test chore\n' >&2
+  printf '    single line, <=50 chars, lowercase, no trailing period\n' >&2
+  printf '    e.g.    ref(harness): unify per-CLI knowledge in registry\n' >&2
+  exit 1
+}
+
+[ -n "$subject" ] || fail "empty commit message"
+
+# A merge or revert commit has its own generated shape; let it through.
+case "$subject" in
+  "Merge "*|"Revert "*|"fixup!"*|"squash!"*) exit 0 ;;
+esac
+
+# shape: type(scope): description  — scope optional, ! (breaking) allowed
+if ! printf '%s' "$subject" \
+  | grep -qE '^(feat|fix|docs|style|ref|test|chore)(\([a-z0-9._/-]+\))?!?: .+'; then
+  fail "subject does not match <type>(<scope>): <description>"
+fi
+
+# length: 50 chars max, counted in characters (not bytes) so a non-ASCII
+# description is not penalized for its encoding.
+len=$(printf '%s' "$subject" | wc -m | tr -d ' ')
+[ "$len" -le 50 ] || fail "subject is $len chars (max 50)"
+
+# no trailing period
+case "$subject" in
+  *.) fail "subject ends with a period" ;;
+esac
+
+# description must not start uppercase: check the first char after ": ".
+# NB: a `[A-Z]` glob is locale-collated and matches lowercase letters in many
+# locales (en_US.UTF-8 sorts aAbB…), so spell the set out explicitly.
+desc="${subject#*: }"
+first="$(printf '%s' "$desc" | cut -c1)"
+case "$first" in
+  [ABCDEFGHIJKLMNOPQRSTUVWXYZ]) fail "description starts uppercase ('$first')" ;;
+esac
+
+# single line: anything after the subject other than comments/blanks is a body.
+if awk 'NR>1 && $0 !~ /^#/ && NF {found=1} END {exit !found}' "$msg_file"; then
+  fail "commit message has a body (single line only)"
+fi
+
+exit 0

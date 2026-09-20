@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#
+# Fast local gate before a commit lands: parse the scripts, then shell-lint
+# them. Kept to the cheap checks so committing stays instant — the full bats
+# suite runs in `just ci` and in CI.
+#
+# Install with: just install-hooks
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+# Only run when a shell script is actually being committed.
+if git diff --cached --quiet -- '*.sh' '.githooks/*'; then
+  exit 0
+fi
+
+echo "pre-commit: syntax + lint"
+if command -v make >/dev/null 2>&1; then
+  make syntax
+  make lint
+else
+  for f in arkestra.sh install.sh; do bash -n "$f"; done
+  if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck --severity=warning arkestra.sh install.sh
+  fi
+fi
