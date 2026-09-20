@@ -791,12 +791,22 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
   # failed to suppress, a deadlock, a stuck network call) — then .done never appears
   # and the orchestrator waits forever. Two complementary triggers, whichever hits
   # first writes a 124 sentinel so `wait` returns and the orchestrator can escalate:
-  #   STALL — the live typescript (.out.raw, written by script during the run)
-  #           stopped growing for ARKESTRA_STALL seconds. A live worker streams
-  #           narration/diffs, so a silent raw file == stuck. This catches a hang
-  #           FAST (default 90s) without waiting out the full hard cap, and without
-  #           false-positives on a slow-but-working task (it keeps emitting). NB: we
-  #           watch .out.raw (grows live), not .out (written only after exit).
+  #   STALL — the worker produced NO progress for ARKESTRA_STALL seconds. A live
+  #           worker streams narration/diffs, so total silence == stuck. This
+  #           catches a hang FAST (default 90s) without waiting out the full hard
+  #           cap, and without false-positives on a slow-but-working task.
+  #           PROGRESS IS MEASURED FROM TWO SOURCES, and either one counts:
+  #             1. the pane's visible content (tmux capture-pane), and
+  #             2. the size of the live typescript (.out.raw).
+  #           Source 1 is the reliable one and is why this is not file-only.
+  #           BSD `script` (macOS) BLOCK-buffers its typescript: a worker printing
+  #           a line a second leaves .out.raw at 0 bytes for minutes, flushing only
+  #           at exit or once ~64KB accumulates. Watching the file alone therefore
+  #           killed healthy macOS workers as "hung" — measured: 20s of visible
+  #           per-second output with .out.raw still empty. The pane, by contrast,
+  #           always shows the truth, so we hash it and treat any change as
+  #           progress. .out.raw is kept as a second opinion: it still moves for a
+  #           worker whose output is scrolling past faster than we sample.
   #   HARD  — wall-clock cap (ARKESTRA_TIMEOUT), but PROGRESS-AWARE: it is a
   #           backstop for a worker still dribbling output past the cap, NOT a
   #           guillotine for a healthy verbose one. Past the cap we additionally
@@ -805,17 +815,23 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
   #           that has both blown the cap AND gone quiet (the real "wedged" shape).
   #           Set ARKESTRA_HARD_STRICT=1 to restore the old absolute guillotine.
   local hard="${ARKESTRA_TIMEOUT:-300}"   # seconds, wall-clock cap; env-overridable
-  local stall="${ARKESTRA_STALL:-90}"     # seconds of no .out growth = hung
+  local stall="${ARKESTRA_STALL:-90}"     # seconds with no progress at all = hung
   local hard_quiet=$(( stall / 2 )); [ "$hard_quiet" -ge 1 ] || hard_quiet=1
   ( deadline=$(( $(date +%s) + hard ))
-    last_sz=-1; last_change=$(date +%s); fired=0
+    last_sig=""; last_change=$(date +%s); fired=0
     while [ ! -f "$d" ]; do
       now=$(date +%s)
+      # PROGRESS SIGNATURE: the pane's visible content plus the typescript size.
+      # cksum over capture-pane is cheap and changes on any redraw — including a
+      # spinner tick, which is exactly the "still thinking" evidence a
+      # size-based check misses while script buffers.
       sz=$(wc -c < "$oraw" 2>/dev/null | tr -d ' '); sz="${sz:-0}"
-      if [ "$sz" != "$last_sz" ]; then last_sz="$sz"; last_change="$now"; fi
+      pane_sig=$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum 2>/dev/null) || pane_sig=""
+      sig="$sz|$pane_sig"
+      if [ "$sig" != "$last_sig" ]; then last_sig="$sig"; last_change="$now"; fi
       quiet=$(( now - last_change ))
       if [ "$quiet" -ge "$stall" ]; then
-        [ -f "$d" ] || printf '124\nSTALL: no output for %ss (worker hung or blocked on a prompt)\n' "$stall" > "$d"
+        [ -f "$d" ] || printf '124\nSTALL: pane unchanged and no output for %ss (worker hung or blocked on a prompt)\n' "$stall" > "$d"
         fired=1; break
       fi
       # Past the cap: fire only if also quiet (wedged), unless STRICT forces the
