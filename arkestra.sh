@@ -236,38 +236,172 @@ harness_for() {
   default_harness "$role"
 }
 
-# ---- per-HARNESS: that CLI's configured default model ----
-default_for() { case "$1" in   # $1 = harness
-  codex)    grep -iE '^[[:space:]]*model[[:space:]]*=' "$HOME/.codex/config.toml" 2>/dev/null \
-              | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
-  opencode) # opencode's ACTIVE model = recent[0] in its state file (what the TUI launches
-            # with), NOT opencode.jsonc's "model" (a stale profile). Fall back to jsonc.
-            local mj="${XDG_STATE_HOME:-$HOME/.local/state}/opencode/model.json"
-            if [ -f "$mj" ]; then
-              sed -E 's/.*"recent":\[\{"providerID":"([^"]+)","modelID":"([^"]+)".*/\1\/\2/' "$mj" 2>/dev/null | head -1
-            else
-              grep -iE '"model"[[:space:]]*:' "$HOME/.config/opencode/opencode.jsonc" 2>/dev/null \
-                | head -1 | sed -E 's/.*"model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/'
-            fi ;;
-  pi)       pi_default ;;
-  agy)      agy_default ;;
-  reasonix) # default_model from doctor's redacted json (authoritative; resolves
-            # flag>./reasonix.toml>~/.reasonix/config.toml itself). Field is a
-            # provider NAME (what -model takes), e.g. deepseek-flash.
-            reasonix doctor --json 2>/dev/null \
-              | sed -E -n 's/.*"default_model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -1 ;;
-  grok)     # `grok models` prints "Default model: <id>" (works unauthenticated).
-            grok models 2>/dev/null \
-              | sed -E -n 's/^Default model:[[:space:]]*(.+)$/\1/p' | head -1 ;;
-  kimi)     # kimi's active model = default_model in its config.toml. `/login` in the
-            # TUI synthesizes the managed provider + model aliases into that file;
-            # until then it is empty and kimi has NO usable model (see valid_for).
-            grep -iE '^[[:space:]]*default_model[[:space:]]*=' "$HOME/.kimi-code/config.toml" 2>/dev/null \
-              | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
-esac; }
+# ---- shquote: wrap a string in single quotes, escaping any inner ' safely.
+# Without this, a task/model containing a single quote breaks shell parsing
+# (the worker sees stray flags -> "Unknown option: -"). Idiom: ' -> '\''
+shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
-# agy's active model: it stores no user default, but logs the selected model
-# label on each run. Read the newest cli log; fall back to "agy default".
+# =====================================================================
+# HARNESS REGISTRY
+# =====================================================================
+# ONE block per agent CLI holds EVERYTHING arkestra knows about it. Before this,
+# the same knowledge was smeared across five sibling `case` statements
+# (default_for / valid_for / list_models_for / worker_cmd) plus install.sh's
+# hints, so adding a harness meant editing six places and a miss was silent.
+#
+# Each harness answers a fixed set of FACETS via harness_spec <harness> <facet>:
+#
+#   models   one callable model id per line, sourced from the CLI itself.
+#            Empty output = the CLI has no usable model (e.g. kimi logged out),
+#            which `valid` treats as unavailable so probe blocks with a fix.
+#   default  that CLI's own configured active model (the fallback when the user
+#            set neither a --flag nor an agents.conf entry).
+#   valid    is $2 callable for this CLI? Return 0/1. Runs with $2 = model.
+#   worker   the HEADLESS command that runs ONE task and exits, echoed as a
+#            string. Runs with $2 = pre-shquoted model, $3 = pre-shquoted task.
+#            Must be non-interactive AND auto-approve permissions: no human
+#            watches a worker pane mid-dispatch, so a prompt = a hang.
+#   install  a one-line "how do I get this CLI" hint, shown by `arkestra install`.
+#
+# To ADD a harness: append one block here and add its id to ALL_HARNESSES below.
+# `tests/registry.bats` fails if any harness is missing any facet, so a
+# half-wired CLI cannot reach a user.
+#
+# bash 3.2: no associative arrays, so the dispatch key is a "$harness:$facet"
+# case. Facets that need multi-line logic call a helper defined below.
+
+# The harnesses arkestra can run a WORKER on. claude is deliberately absent: it
+# orchestrates (pane 0) and is never dispatched to.
+ALL_HARNESSES="codex opencode pi agy reasonix grok kimi"
+
+harness_spec() {
+  local h="$1" facet="$2" m="${3:-}" t="${4:-}"
+  case "$h:$facet" in
+
+  # ---- codex -------------------------------------------------------------
+  codex:models)  # codex ships no model list; pi knows the openai-codex ids.
+                 pi --list-models 2>/dev/null | awk '/openai-codex/{print $2}' ;;
+  codex:default) grep -iE '^[[:space:]]*model[[:space:]]*=' "$HOME/.codex/config.toml" 2>/dev/null \
+                   | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
+  codex:valid)   codex --help >/dev/null 2>&1 ;;              # trust config/-m
+  codex:worker)  echo "codex exec -s workspace-write -m $m $t" ;;  # already non-interactive in-workspace
+  codex:install) echo "npm i -g @openai/codex  (arch role / alt orchestrator)" ;;
+
+  # ---- opencode ----------------------------------------------------------
+  opencode:models)  opencode models 2>/dev/null ;;
+  opencode:default) opencode_default ;;
+  opencode:valid)   opencode models 2>/dev/null | grep -qx "$m" ;;
+  opencode:worker)  echo "opencode run --dangerously-skip-permissions -m $m $t" ;;
+  opencode:install) echo "https://opencode.ai  (coding role)" ;;
+
+  # ---- pi ----------------------------------------------------------------
+  pi:models)  pi --list-models 2>/dev/null | sed -n '2,$p' | awk '{print $1"/"$2}' ;;
+  pi:default) pi_default ;;
+  pi:valid)   pi --list-models 2>/dev/null | grep -q "${m##*/}" ;;
+  pi:worker)  echo "pi --approve --model $m -p $t" ;;
+  pi:install) echo "pi CLI  (impl/git roles)" ;;
+
+  # ---- agy ---------------------------------------------------------------
+  agy:models)  agy models 2>/dev/null ;;
+  agy:default) agy_default ;;
+  agy:valid)   command -v agy >/dev/null 2>&1 ;;              # agy takes any label
+  agy:worker)  echo "agy --dangerously-skip-permissions --model $m -p $t" ;;
+  agy:install) echo "curl -fsSL https://antigravity.google/cli/install.sh | bash  (logs role)" ;;
+
+  # ---- reasonix ----------------------------------------------------------
+  # doctor --json is authoritative: it resolves flag > ./reasonix.toml >
+  # ~/.reasonix/config.toml itself. Its "name" fields are provider NAMES, which
+  # is exactly what -model takes.
+  reasonix:models)  reasonix doctor --json 2>/dev/null \
+                      | sed -E -n 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' ;;
+  reasonix:default) reasonix doctor --json 2>/dev/null \
+                      | sed -E -n 's/.*"default_model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -1 ;;
+  reasonix:valid)   harness_spec reasonix models | grep -qx "$m" ;;
+  # Any GLOBAL flag before `run` (--dangerously-skip-permissions / --yolo)
+  # launches the interactive UI instead, so pass nothing but `run`.
+  reasonix:worker)  echo "reasonix run --model $m $t" ;;
+  reasonix:install) echo "npm i -g reasonix  |  brew install esengine/reasonix/reasonix  (any role)" ;;
+
+  # ---- grok --------------------------------------------------------------
+  # `grok models` bullet lines: "  * <id> (default)" / "  - <id>". Works
+  # unauthenticated, so it is safe to probe before login.
+  grok:models)  grok models 2>/dev/null \
+                  | sed -E -n 's/^[[:space:]]*[*-][[:space:]]+([^ ]+).*/\1/p' ;;
+  grok:default) grok models 2>/dev/null \
+                  | sed -E -n 's/^Default model:[[:space:]]*(.+)$/\1/p' | head -1 ;;
+  grok:valid)   harness_spec grok models | grep -qx "$m" ;;
+  # -p is single-turn headless; --permission-mode auto approves tool runs.
+  grok:worker)  echo "grok -p $t -m $m --permission-mode auto" ;;
+  grok:install) echo "npm i -g @vibe-kit/grok-cli  (any role)" ;;
+
+  # ---- kimi --------------------------------------------------------------
+  # kimi REFUSES any model absent from config.toml's [models.*], even a real
+  # alias (k3 / kimi-for-coding), so the configured list is the only truth.
+  # `provider list --json` -> {"providers":{…},"models":{"<alias>":{…}}}; the
+  # ALIASES are the keys of "models" (pretty-printed one per line at indent 4).
+  # Logged out it prints "models":{} -> empty list -> probe blocks with /login.
+  kimi:models)  kimi provider list --json 2>/dev/null \
+                  | sed -n '/"models"[[:space:]]*:/,/^  }/p' \
+                  | sed -E -n 's/^    "([^"]+)"[[:space:]]*:.*/\1/p' ;;
+  kimi:default) grep -iE '^[[:space:]]*default_model[[:space:]]*=' "$HOME/.kimi-code/config.toml" 2>/dev/null \
+                  | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
+  kimi:valid)   harness_spec kimi models | grep -qx "$m" ;;
+  # -p runs one prompt non-interactively; -y (yolo) auto-approves every action.
+  kimi:worker)  echo "kimi -p $t -m $m -y" ;;
+  kimi:install) echo "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash  (any role; then /login)" ;;
+
+  # ---- unknown harness ---------------------------------------------------
+  # Not in ALL_HARNESSES: best-effort so a user-typed CLI still does something
+  # sane rather than failing cryptically.
+  *:models)  : ;;
+  *:default) : ;;
+  *:valid)   command -v "$h" >/dev/null 2>&1 ;;
+  *:worker)  echo "$h -p $t" ;;
+  *:install) echo "(no install hint registered)" ;;
+  esac
+}
+
+# ---- facet accessors: the names the rest of arkestra calls. Each is a thin
+# wrapper so call sites read intentionally and the registry stays the one
+# place that knows per-CLI specifics.
+
+# that CLI's own configured active model (empty if it has none)
+default_for() { harness_spec "$1" default; }
+
+# one callable model id per line, straight from the CLI; nothing invented
+list_models_for() { harness_spec "$1" models; }
+
+# is $2 callable for harness $1? An empty model is never valid.
+valid_for() { [ -n "${2:-}" ] || return 1; harness_spec "$1" valid "$2"; }
+
+# the headless one-task command for a dispatch (model/task are quoted here, once)
+worker_cmd() {
+  local harness="$1" model="$2" task="$3" m t
+  m=$(shquote "$model"); t=$(shquote "$task")
+  harness_spec "$harness" worker "$m" "$t"
+}
+
+# "how do I install this CLI" hint (used by install.sh)
+install_hint_for() { harness_spec "$1" install; }
+
+suggest_for() { list_models_for "$1" | head -6 | sed 's/^/      /'; }
+
+# ---- multi-line default-model helpers (facets above delegate here) ----
+
+# opencode's ACTIVE model = recent[0] in its state file (what the TUI launches
+# with), NOT opencode.jsonc's "model" (a stale profile). Fall back to jsonc.
+opencode_default() {
+  local mj="${XDG_STATE_HOME:-$HOME/.local/state}/opencode/model.json"
+  if [ -f "$mj" ]; then
+    sed -E 's/.*"recent":\[\{"providerID":"([^"]+)","modelID":"([^"]+)".*/\1\/\2/' "$mj" 2>/dev/null | head -1
+  else
+    grep -iE '"model"[[:space:]]*:' "$HOME/.config/opencode/opencode.jsonc" 2>/dev/null \
+      | head -1 | sed -E 's/.*"model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/'
+  fi
+}
+
+# agy stores no user default, but logs the selected model label on each run.
+# Read the newest cli log; fall back to "agy default".
 agy_default() {
   local log; log=$(ls -t "$HOME/.gemini/antigravity-cli/log/"cli-*.log 2>/dev/null | head -1)
   if [ -n "$log" ]; then
@@ -287,78 +421,6 @@ pi_default() {
   mdl=$(sed -E -n 's/.*"defaultModel"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$s" | head -1)
   [ -n "$mdl" ] || { pi --list-models 2>/dev/null | sed -n '2p' | awk '{print $1"/"$2}'; return; }
   if [ -n "$prov" ]; then echo "$prov/$mdl"; else echo "$mdl"; fi
-}
-
-# ---- per-HARNESS: is model valid / callable for that CLI? ----
-valid_for() { local h="$1" m="$2"; [ -n "$m" ] || return 1; case "$h" in   # $1 = harness
-  codex)     codex --help >/dev/null 2>&1 ;;                       # trust config/-m
-  opencode)  opencode models 2>/dev/null | grep -qx "$m" ;;
-  pi)        pi --list-models 2>/dev/null | grep -q "${m##*/}" ;;
-  agy)       command -v agy >/dev/null 2>&1 ;;
-  reasonix)  reasonix doctor --json 2>/dev/null \
-               | sed -E -n 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | grep -qx "$m" ;;
-  grok)      list_models_for grok | grep -qx "$m" ;;
-  kimi)      # kimi REFUSES any model absent from config.toml's [models.*], even a
-             # real alias (k3 / kimi-for-coding), so the configured list is the only
-             # truth. Empty list = not logged in -> block with the /login fix.
-             list_models_for kimi | grep -qx "$m" ;;
-  *)         command -v "$h" >/dev/null 2>&1 ;;                     # unknown harness: just exists
-esac; }
-
-# ---- per-HARNESS: the REAL model list from that CLI (one id per line) ----
-# Sourced straight from each CLI; nothing invented.
-list_models_for() { case "$1" in   # $1 = harness
-  opencode)  opencode models 2>/dev/null ;;
-  pi)        pi --list-models 2>/dev/null | sed -n '2,$p' | awk '{print $1"/"$2}' ;;
-  codex)     pi --list-models 2>/dev/null | awk '/openai-codex/{print $2}' ;;  # gpt-5.x ids
-  agy)       agy models 2>/dev/null ;;
-  reasonix)  reasonix doctor --json 2>/dev/null \
-               | sed -E -n 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' ;;  # provider names
-  grok)      # `grok models` bullet lines: "  * <id> (default)" / "  - <id>"; take the id.
-             grok models 2>/dev/null \
-               | sed -E -n 's/^[[:space:]]*[*-][[:space:]]+([^ ]+).*/\1/p' ;;
-  kimi)      # `provider list --json` -> {"providers":{…},"models":{"<alias>":{…}}}.
-             # The model ALIASES are the keys of "models" (what -m takes); pretty-printed
-             # one per line at indent 4. Emit those keys only, from "models" to its close.
-             # Prints nothing when not logged in ("models":{}) — valid_for treats an
-             # empty list as unavailable, so probe blocks with the /login fix.
-             kimi provider list --json 2>/dev/null \
-               | sed -n '/"models"[[:space:]]*:/,/^  }/p' \
-               | sed -E -n 's/^    "([^"]+)"[[:space:]]*:.*/\1/p' ;;
-esac; }
-
-suggest_for() { list_models_for "$1" | head -6 | sed 's/^/      /'; }
-
-# ---- shquote: wrap a string in single quotes, escaping any inner ' safely.
-# Without this, a task/model containing a single quote breaks shell parsing
-# (the worker sees stray flags -> "Unknown option: -"). Idiom: ' -> '\''
-shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-
-# ---- per-HARNESS: the headless command that runs ONE task and exits ----
-# Used by `dispatch`. Each runs NON-INTERACTIVE with auto-approved permissions so
-# a worker never hangs waiting for a prompt no one will answer (no human watches a
-# pane mid-dispatch). codex stays sandboxed to the workspace; the rest skip prompts.
-worker_cmd() {
-  local harness="$1" model="$2" task="$3" m t
-  m=$(shquote "$model"); t=$(shquote "$task")
-  case "$harness" in
-    codex)    echo "codex exec -s workspace-write -m $m $t";;   # already non-interactive in-workspace
-    opencode) echo "opencode run --dangerously-skip-permissions -m $m $t";;
-    pi)       echo "pi --approve --model $m -p $t";;
-    agy)      echo "agy --dangerously-skip-permissions --model $m -p $t";;
-    reasonix) # `run` executes one task and exits, already non-interactive and
-              # auto-approving tools. Any GLOBAL flag before `run` (e.g.
-              # --dangerously-skip-permissions / --yolo) instead launches the
-              # interactive UI, so pass nothing but `run`.
-              echo "reasonix run --model $m $t";;
-    grok)     # `-p` is single-turn headless (prints to stdout and exits);
-              # --permission-mode auto approves tool runs so it never hangs.
-              echo "grok -p $t -m $m --permission-mode auto";;
-    kimi)     # `-p` runs one prompt non-interactively and prints the response;
-              # -y (yolo) auto-approves every action so it never blocks on a prompt.
-              echo "kimi -p $t -m $m -y";;
-    *)        echo "$harness -p $t";;   # unknown: best-effort headless
-  esac
 }
 
 # ---- banner_for: a compact, fancy idle banner for a worker pane (no echoed cmd).
@@ -1056,8 +1118,6 @@ cmd_sessions() {
   if [ -n "${TMUX:-}" ]; then exec tmux switch-client -t "=$target"
   else exec tmux attach -t "=$target"; fi
 }
-
-ALL_HARNESSES="codex opencode pi agy reasonix grok kimi"   # claude excluded (it is the orchestrator)
 
 is_harness() {
   case " $ALL_HARNESSES " in *" $1 "*) return 0 ;; *) return 1 ;; esac

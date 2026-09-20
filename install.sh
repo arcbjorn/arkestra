@@ -80,17 +80,21 @@ for dep in tmux git script; do
 done
 
 # ---- agent CLIs: checked, not auto-installed (each has its own installer) ----
+# The worker CLIs and their install hints come from arkestra.sh's HARNESS
+# REGISTRY (sourced, not executed — a BASH_SOURCE guard keeps main from running),
+# so this list can never drift from the harnesses arkestra can actually dispatch
+# to. Adding a harness there makes it show up here automatically.
+. "$(cd "$(dirname "$0")" && pwd)/arkestra.sh"
+
 printf "\n${BLUE}agent CLIs${NC} (install via their own docs if missing):\n"
 check_cli() {  # name  hint
   if command -v "$1" >/dev/null 2>&1; then ok "$1"; else miss "$1  ${GRAY}-> $2${NC}"; fi
 }
-check_cli claude   "https://docs.claude.com/claude-code  (default orchestrator)"
-check_cli codex    "npm i -g @openai/codex  (arch role / alt orchestrator)"
-check_cli opencode "https://opencode.ai  (coding role)"
-check_cli pi       "pi CLI  (impl/git roles)"
-check_cli agy      "curl -fsSL https://antigravity.google/cli/install.sh | bash  (logs role)"
-check_cli reasonix "npm i -g reasonix  |  brew install esengine/reasonix/reasonix  (any role)"
-check_cli kimi     "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash  (any role; then /login)"
+# claude is not a worker harness (it orchestrates), so it is checked explicitly.
+check_cli claude "https://docs.claude.com/claude-code  (default orchestrator)"
+for h in $ALL_HARNESSES; do
+  check_cli "$h" "$(install_hint_for "$h")"
+done
 
 # ---- offer to install the system deps via the detected PM ----
 if [ -n "$SYS_MISSING" ]; then
