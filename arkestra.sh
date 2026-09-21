@@ -1465,6 +1465,14 @@ main() {
   local roles; roles=$(order_roles $want)
   [ -n "$roles" ] || die "no valid roles"
 
+  # Validate an EXPLICIT --orch before anything prompts. resolve_session asks for
+  # a team name, and making someone answer that only to be told their --orch was
+  # a typo wastes the answer; a flag we can reject without asking is rejected
+  # first. (Without --orch, pick_orchestrator is itself a prompt and stays below,
+  # after the name, so the launch questions keep their natural order.)
+  case "$orch" in ""|claude|codex) : ;;
+    *) die "--orch must be claude or codex (got '$orch')" ;; esac
+
   SESSION=$(resolve_session "$name")         # unique <repo>-<name|N>; no collision
   ORCH=$(pick_orchestrator "$orch")          # claude (default) or codex for pane 0
   command -v "$ORCH" >/dev/null 2>&1 || die "$ORCH (orchestrator) is required"
