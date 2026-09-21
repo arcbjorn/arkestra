@@ -41,6 +41,9 @@ setup() {
 teardown() {
   if [ -n "${TMUX_SOCK:-}" ]; then
     command tmux -L "$TMUX_SOCK" kill-server 2>/dev/null || true
+    # kill-server leaves the socket file behind; remove it so repeated runs do
+    # not litter the tmux socket dir with hundreds of dead entries.
+    rm -f "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$TMUX_SOCK" 2>/dev/null || true
   fi
   [ -n "${REPO:-}" ] && rm -rf "$REPO"
   arkestra_teardown
