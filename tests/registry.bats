@@ -258,3 +258,47 @@ FACETS="models default valid worker install"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
 }
+
+# ---------------------------------------------------------------------------
+# agents.conf round-trip
+# ---------------------------------------------------------------------------
+#
+# The conf line is `<role> <harness> <model>`, and the MODEL IS THE REST OF THE
+# LINE. Reading it as field 3 silently truncated any id containing a space —
+# including agy's own default, the literal "agy default" — so a saved value
+# reached the CLI as `--model agy`. PANES.md's reader always took the rest of
+# the line; these tests pin the two to the same rule.
+
+@test "a saved model survives a conf round-trip" {
+  source_arkestra
+  conf_set coding opencode "anthropic/claude-opus-4-8"
+  [ "$(conf_harness coding)" = "opencode" ]
+  [ "$(conf_get coding)" = "anthropic/claude-opus-4-8" ]
+}
+
+@test "a model id containing spaces is not truncated" {
+  source_arkestra
+  conf_set logs agy "agy default"
+  [ "$(conf_harness logs)" = "agy" ]
+  [ "$(conf_get logs)" = "agy default" ]
+}
+
+@test "an unset role reads back empty" {
+  source_arkestra
+  conf_set coding opencode m1
+  [ -z "$(conf_get impl)" ]
+  [ -z "$(conf_harness impl)" ]
+}
+
+@test "setting one role leaves the others intact" {
+  # Roles share prefixes (git/impl/coding), and conf_set rewrites the file by
+  # filtering the old line out — a loose match would drop a sibling.
+  source_arkestra
+  conf_set git pi m1
+  conf_set impl pi m2
+  conf_set coding opencode m3
+  conf_set git pi CHANGED
+  [ "$(conf_get git)" = "CHANGED" ]
+  [ "$(conf_get impl)" = "m2" ]
+  [ "$(conf_get coding)" = "m3" ]
+}
