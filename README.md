@@ -25,8 +25,8 @@ How one task flows — the orchestrator never touches the work, only the result:
 ```
   orchestrator                          worker pane (headless)
         │
-        │   dispatch <role> "task"           ┌────────────────────┐
-        ├───────────────────────────────────▶│  runs the CLI      │
+        │   dispatch <role> "task"            ┌────────────────────┐
+        ├────────────────────────────────────▶│  runs the CLI      │
         │                                     │  streams → .out    │
         │   wait <role>                       │                    │
         │   (blocks — no polling,    ┌───◀────┤  writes .done      │
