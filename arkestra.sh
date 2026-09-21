@@ -101,8 +101,15 @@ CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/arkestra"
 CONF="$CONF_DIR/agents.conf"
 
 # conf line format: <role> <harness> <model>
-# saved harness's model (field 3); empty if role unset
-conf_get()     { [ -f "$CONF" ] || return 0; awk -v r="$1" '$1==r{print $3; exit}' "$CONF"; }
+# The MODEL IS THE REST OF THE LINE, not field 3: a model id can contain spaces
+# (agy's own default resolves to the literal "agy default"), and taking $3 alone
+# silently truncated it — the saved value then reached the CLI as `--model agy`.
+# PANES.md's reader has always taken the rest of the line; these now agree.
+# saved harness's model; empty if role unset
+conf_get() {
+  [ -f "$CONF" ] || return 0
+  awk -v r="$1" '$1==r{ sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, ""); print; exit }' "$CONF"
+}
 # saved harness (field 2); empty if role unset
 conf_harness() { [ -f "$CONF" ] || return 0; awk -v r="$1" '$1==r{print $2; exit}' "$CONF"; }
 # write/replace a role's harness+model in agents.conf
