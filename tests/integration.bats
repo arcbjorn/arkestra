@@ -45,6 +45,9 @@ teardown() {
     # not litter the tmux socket dir with hundreds of dead entries.
     rm -f "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$TMUX_SOCK" 2>/dev/null || true
   fi
+  # A test that added worktrees leaves git admin data behind; prune before the
+  # rm so a stale entry cannot confuse a later `git worktree` call.
+  [ -n "${REPO:-}" ] && git -C "$REPO" worktree prune 2>/dev/null
   [ -n "${REPO:-}" ] && rm -rf "$REPO"
   arkestra_teardown
 }
@@ -298,4 +301,47 @@ await_done() {
   # it ran to completion instead of being declared hung at 5s
   [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "0" ]
   [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "finished" ]
+}
+
+# ---------------------------------------------------------------------------
+# worktree workspace
+# ---------------------------------------------------------------------------
+#
+# A team can run in a fresh worktree instead of the current checkout — the mode
+# that keeps agent edits off your branch. It is also the one place where
+# "workspace" and "repo root" are different directories: launch writes
+# .agent-out into the WORKSPACE, while dispatch/wait resolve it from the current
+# directory. Those agree only because the panes are opened with -c <workspace>,
+# so the orchestrator's cwd is the worktree and `rev-parse --show-toplevel`
+# returns the worktree, not the main checkout. If that ever drifts, dispatch
+# silently looks for PANES.md in the wrong tree.
+
+@test "a team in a worktree keeps its state in the worktree" {
+  git -C "$REPO" worktree add -q -b agents/wt "$REPO/.worktrees/agents-wt" master
+  local ws="$REPO/.worktrees/agents-wt"
+
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "cwd=$PWD" > cwd.txt; echo "SUMMARY: ran in the worktree"; exit 0'
+
+  run env PATH="$PATH" HOME="$HOME" bash -c "
+    source '$ARKESTRA'
+    SESSION='$SESSION_UNDER_TEST'; ORCH='claude'; HAS_GUM=0
+    RESOLVED_impl=m1; RESOLVED_H_impl=fakecli
+    launch impl '$REPO' '$ws' >/dev/null 2>&1
+  "
+  [ "$status" -eq 0 ]
+
+  # state belongs to the workspace, not the main checkout
+  [ -f "$ws/.agent-out/PANES.md" ]
+  [ ! -f "$REPO/.agent-out/PANES.md" ]
+
+  # the orchestrator dispatches from the workspace
+  ( cd "$ws" && env PATH="$PATH" HOME="$HOME" bash "$ARKESTRA" dispatch impl "task" >/dev/null 2>&1 )
+  local i=0
+  while [ "$i" -lt 30 ] && [ ! -f "$ws/.agent-out/impl.done" ]; do sleep 1; i=$((i+1)); done
+
+  [ "$(sed -n 1p "$ws/.agent-out/impl.done")" = "0" ]
+  # and the worker really ran inside the worktree, not the main checkout
+  grep -q "agents-wt" "$ws/cwd.txt"
+  [ ! -f "$REPO/cwd.txt" ]
 }
