@@ -223,6 +223,15 @@ make test-one F=registry   # one filter
 make install-hooks  # enable the repo-local git hooks
 ```
 
+The suite has two halves. `harness.bats` and `registry.bats` test pure
+functions against stubbed CLIs. `cleanup.bats` and `integration.bats` drive the
+real thing — real git repos with worktrees and branches, and a real tmux server
+on a private socket with real panes and PTY capture — because the wiring they
+cover (a pane id reaching `PANES.md`, a task surviving `shquote` → `send-keys`,
+an exit code making it back out, a `--force` delete not eating agent work) is
+invisible to a unit test. The agent CLIs are stubbed throughout, so no model is
+ever called; tmux and git are not.
+
 Everything a harness knows lives in **one registry block** per CLI in
 `arkestra.sh` (`harness_spec`): its model list, its configured default, how to
 validate a model, the headless command to run one task, and its install hint.
