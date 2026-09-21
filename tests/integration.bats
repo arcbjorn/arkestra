@@ -230,3 +230,72 @@ await_done() {
   [ -f "$REPO/.agent-out/impl.done" ]
   [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "first run" ]
 }
+
+# ---------------------------------------------------------------------------
+# watchdog: hang detection and pane recovery
+# ---------------------------------------------------------------------------
+#
+# A worker that blocks on a prompt no one can answer is arkestra's worst case:
+# without the watchdog the orchestrator waits forever. These drive the whole
+# recovery — detect, classify, write the sentinel, reclaim the pane — and then
+# prove the role is usable again, which is the part that actually matters. A
+# reclaimed pane that still holds a zombie would silently eat the next
+# dispatch's keystrokes.
+#
+# ARKESTRA_STALL is turned down so the test does not wait out the 90s default.
+
+@test "a worker blocked on a prompt is detected and reported as BLOCKED" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "Do you want to proceed? [y/N]"; sleep 600'
+  launch_team "impl"
+
+  ARKESTRA_STALL=6 ARKESTRA_TIMEOUT=60 ark_in_repo dispatch impl "hang" >/dev/null 2>&1
+  await_done impl 40
+
+  [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "124" ]
+  # classified as a prompt, not a generic wedge — this is what tells the lead a
+  # human must approve something rather than to retry.
+  [[ "$(sed -n 2p "$REPO/.agent-out/impl.done")" == BLOCKED:* ]]
+}
+
+@test "a hung worker's pane is reclaimed and serves the next dispatch" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "Do you want to proceed? [y/N]"; sleep 600'
+  launch_team "impl"
+
+  ARKESTRA_STALL=6 ARKESTRA_TIMEOUT=60 ark_in_repo dispatch impl "hang" >/dev/null 2>&1
+  await_done impl 40
+
+  # give the reclaim (C-c, then respawn if needed) time to land
+  sleep 4
+  local pane
+  pane=$(sed -n 's/^impl .*pane=\([^ ]*\).*/\1/p' "$REPO/.agent-out/PANES.md")
+  # back to an idle shell, not still inside the worker
+  local cur
+  cur=$(command tmux -L "$TMUX_SOCK" display -p -t "$pane" '#{pane_current_command}')
+  case "$cur" in bash|zsh|sh|-bash|-zsh) : ;; *) echo "pane still running: $cur"; return 1 ;; esac
+
+  # and the role really is usable again
+  stub_worker 'echo "SUMMARY: recovered"; exit 0'
+  ark_in_repo dispatch impl "second task" >/dev/null 2>&1
+  await_done impl 30
+  [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "0" ]
+  [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "recovered" ]
+}
+
+@test "a slow but working worker is not killed as hung" {
+  # The regression that mattered on macOS: BSD `script` block-buffers its
+  # typescript, so a worker printing a line a second leaves .out.raw at 0 bytes
+  # and a file-only stall check kills it mid-task. Progress is read from the
+  # pane, so steady visible output must survive well past the stall window.
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo "thinking $i"; sleep 1; done; echo "SUMMARY: finished"; exit 0'
+  launch_team "impl"
+
+  ARKESTRA_STALL=5 ARKESTRA_TIMEOUT=120 ark_in_repo dispatch impl "slow work" >/dev/null 2>&1
+  await_done impl 45
+
+  # it ran to completion instead of being declared hung at 5s
+  [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "0" ]
+  [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "finished" ]
+}
