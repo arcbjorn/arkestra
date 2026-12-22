@@ -6,6 +6,8 @@
 # processes. The server is private to this file (own socket, state and config,
 # throwaway HOME). Skipped when Rex is not installed; ARKESTRA_TEST_REX=<path>
 # runs it against a particular build.
+#
+# shards: 8
 
 load helpers
 
@@ -39,7 +41,7 @@ teardown_file() {
 }
 
 setup() {
-  [ -n "${REX_LAB:-}" ] || skip "Rex not installed"
+  [ -n "${REX_LAB:-}" ] || need rex
   arkestra_setup
   export ARKESTRA_MUX=rex
   # The only rex the code under test can find is pinned to the private server and
@@ -53,13 +55,7 @@ exec '$REAL_REX' -S 'unix://$REX_LAB/s' \"\$@\""
   stub_cli tmux 'exit 1'
   stub_cli claude 'exec sleep 600'
 
-  REPO="$(cd "$(mktemp -d)" && pwd -P)"
-  git -C "$REPO" init -q -b master .
-  git -C "$REPO" config user.email t@example.com
-  git -C "$REPO" config user.name tester
-  echo base > "$REPO/f.txt"
-  git -C "$REPO" add -A
-  git -C "$REPO" commit -q -m "chore: init"
+  make_repo
   WS="$REPO"
   TEAM="arktest-${BATS_TEST_NUMBER:-0}"
 }
@@ -75,7 +71,7 @@ teardown() {
 }
 
 lab() { "$REAL_REX" --autostart=false -S "unix://$REX_LAB/s" "$@"; }
-ark() { ( cd "$WS" && bash "$ARKESTRA" "$@" ); }
+ark() { ( let_go_of_bats; cd "$WS" && bash "$ARKESTRA" "$@" ); }
 stub_worker() { stub_cli fakecli "$1"; }
 
 # launch_team <roles> — drive launch() with resolved roles, skipping the pickers
@@ -100,12 +96,6 @@ session_gone() { ! session_live "$1"; }
 runs_sleep() { lab block call -s "$(team)" -b "$1" process | grep -q '"sleep"'; }
 shows() { lab capture -s "$(team)" -b "$1" | grep -q -- "$2"; }
 process_gone() { ! kill -0 "$1" 2>/dev/null; }
-
-# within <secs> <command...> — retry until it succeeds.
-within() {
-  local n=$(( $1 * 5 )); shift
-  while ! "$@"; do n=$((n-1)); [ "$n" -gt 0 ] || return 1; sleep 0.2; done
-}
 
 # ---------------------------------------------------------------------------
 # launch
@@ -283,6 +273,72 @@ second line"
   [ "$status" -ne 0 ]
 }
 
+@test "all of a long output is kept, and the last summary counts" {
+  stub_worker 'echo "SUMMARY: an early guess"; i=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo "line $i"; done
+printf "%0300d\n" 7; echo "SUMMARY: the real one"'
+  launch_team "impl"
+  ark dispatch impl "task"
+  run ark wait impl
+  [[ "$output" == *"the real one"* ]]
+  [ "$(grep -c '^line ' "$WS/.agent-out/impl.out")" -eq 3000 ]
+  # a line wider than the pane is one line again
+  [ "$(awk 'length == 300' "$WS/.agent-out/impl.out" | grep -c '^0.*7$')" -eq 1 ]
+}
+
+@test "without a summary the last line is used" {
+  stub_worker 'echo first; echo "last words"; echo'
+  launch_team "impl"
+  ark dispatch impl "task"
+  run ark wait impl
+  [[ "$output" == *"last words"* ]]
+}
+
+@test "a worker killed from outside counts as failed" {
+  stub_worker 'echo "$PPID" > runner.pid; sleep 300'
+  launch_team "impl"
+  ark dispatch impl "task"
+  within 10 test -s "$WS/runner.pid"
+  kill -9 "$(cat "$WS/runner.pid")"
+  run ark wait impl
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAILED"* ]]
+}
+
+@test "a server that is briefly unreachable does not cost the run" {
+  stub_worker 'sleep 3; echo "SUMMARY: made it"'
+  launch_team "impl"
+  ark dispatch impl "task"
+  cp "$BIN_DIR/rex" "$BIN_DIR/rex.real"; stub_cli rex 'exit 4'
+  sleep 2
+  mv "$BIN_DIR/rex.real" "$BIN_DIR/rex"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"made it"* ]]
+}
+
+@test "a server that stays away ends the wait, and dispatch changes nothing" {
+  stub_worker 'sleep 300'
+  launch_team "impl"
+  ARKESTRA_STALL=3 ark dispatch impl "task"
+  cp "$BIN_DIR/rex" "$BIN_DIR/rex.real"; stub_cli rex 'exit 4'
+  run ark wait impl
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"LOST"* ]]
+  run ark dispatch impl "again"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not answering"* ]]
+  [[ "$(sed -n 2p "$WS/.agent-out/impl.done")" == LOST* ]]
+  mv "$BIN_DIR/rex.real" "$BIN_DIR/rex"
+}
+
+@test "wait before any dispatch says so instead of hanging" {
+  stub_worker 'exit 0'
+  launch_team "impl"
+  run ark wait impl
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"nothing has been dispatched to 'impl' yet"* ]]
+}
+
 # ---------------------------------------------------------------------------
 # prompts and hangs
 # ---------------------------------------------------------------------------
@@ -305,12 +361,13 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   [[ "$output" == *"answered yes"* ]]
 }
 
+# 6s and not less: the prompt has to appear within it, also on a busy machine.
 @test "a prompt that is only visible on screen is recognized too" {
   stub_worker 'echo "Do you want to proceed? [y/N]"; read -r a; echo "SUMMARY: got $a"'
   launch_team "impl"
-  ARKESTRA_STALL=3 ark dispatch impl "task"
+  ARKESTRA_STALL=6 ark dispatch impl "task"
   run ark wait impl
-  [ "$status" -eq 75 ]
+  [ "$status" -eq 75 ] || { echo "exit $status: $output"; return 1; }
   [[ "$output" == *"a permission prompt"* ]]
   type_in "$(pane_of impl)" "y"
   run ark wait impl
@@ -321,8 +378,8 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
 @test "an answered prompt is not reported again after its supervisor died" {
   stub_worker 'echo "Do you want to proceed? [y/N]"; read -r a; echo "SUMMARY: got $a"'
   launch_team "impl"
-  ARKESTRA_STALL=3 ark dispatch impl "task"
-  within 15 test -f "$WS/.agent-out/impl.blocked"
+  ARKESTRA_STALL=6 ark dispatch impl "task"
+  within 20 test -f "$WS/.agent-out/impl.blocked"
   kill -9 "$(cat "$WS/.agent-out/.sup-impl")"
   type_in "$(pane_of impl)" "y"
   run ark wait impl
@@ -333,8 +390,8 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
 @test "a worker waiting for a human can be given up on by dispatching again" {
   stub_worker 'echo "Do you want to proceed? [y/N]"; read -r a'
   launch_team "impl"
-  ARKESTRA_STALL=3 ark dispatch impl "task"
-  within 15 test -f "$WS/.agent-out/impl.blocked"
+  ARKESTRA_STALL=6 ark dispatch impl "task"
+  within 20 test -f "$WS/.agent-out/impl.blocked"
   stub_worker 'echo "SUMMARY: other task"'
   ark dispatch impl "something else"
   run ark wait impl
@@ -375,6 +432,51 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   run ark wait impl
   [ "$status" -eq 0 ]
   [[ "$output" == *"finished"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# the whole thing, as a person runs it
+# ---------------------------------------------------------------------------
+
+@test "from the command line to a finished task to stop" {
+  # Nothing is bypassed here: arguments, prompts, pre-flight, a real harness's
+  # command line, the result, and the cleanup.
+  stub_cli opencode 'case "$1" in
+  models) echo good/model ;;
+  run) printf "%s\n" "$@" > oc.args; echo "SUMMARY: did it" ;;
+esac'
+  launch() { printf '\ny\n' | ark --coding good/model --name api --orch claude --mux rex "$@"; }
+  ARKESTRA_MUX=auto run launch --start
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  local s label; s=$(team); label="$(basename "$REPO" | tr '.:' '__')-api"
+  session_live "$s"
+  # no app is connected here, so --start says where to look
+  [[ "$output" == *"open "*"$label"*"session list in Rex"* ]]
+  grep -q '^You orchestrate a team' "$WS/.agent-out/ORCHESTRATOR.md"
+  grep -q 'coding (opencode · good/model)' "$WS/.agent-out/ORCHESTRATOR.md"
+
+  ark dispatch coding "do the thing"
+  run ark wait coding
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"did it"* ]]
+  grep -qx 'good/model' "$WS/oc.args"
+
+  run launch
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"already running"* ]]
+
+  run ark sessions "$label"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"open "*"$label"* ]]
+  run ark sessions nope
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no session 'nope'"* ]]
+
+  run ark stop --current --keep-out
+  [ "$status" -eq 0 ]
+  session_gone "$s"
+  # --keep-out: the results stay for inspection
+  [ "$(sed -n 2p "$WS/.agent-out/coding.done")" = "did it" ]
 }
 
 # ---------------------------------------------------------------------------
