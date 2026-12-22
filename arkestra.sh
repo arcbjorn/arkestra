@@ -1136,7 +1136,7 @@ supervisor_alive() {
 # rex_wait <role> <out> — block until .done exists. Returns 75 instead if the
 # worker is waiting for a human: the lead has to say so, not sit on it.
 rex_wait() {
-  local role="$1" out="$2" pane pid why i
+  local role="$1" out="$2" pane pid why i tick=0
   local d="$out/$role.done" b="$out/$role.blocked"
   [ -f "$out/.block-$role" ] || die "nothing has been dispatched to '$role' yet"
   rex_load_team "$out"
@@ -1144,15 +1144,18 @@ rex_wait() {
     pane=$(cat "$out/.block-$role" 2>/dev/null) || die "the team was stopped while waiting for '$role'"
     # Nothing else would ever write .done, or notice an answered prompt, if the
     # supervisor died (a reboot, a killed process group). Make sure there is one
-    # before believing what the last one left behind.
-    pid=$(cat "$out/.sup-$role" 2>/dev/null || true)
-    if ! supervisor_alive "$pid"; then
-      [ -f "$d" ] || { rm -f "${out:?}/$role.blocked"; rex_start_supervisor "$role" "$pane" "$out"; }
+    # before believing what the last one left behind, then look every 5s or so.
+    if [ $(( tick % 25 )) -eq 0 ]; then
+      pid=$(cat "$out/.sup-$role" 2>/dev/null || true)
+      if ! supervisor_alive "$pid"; then
+        [ -f "$d" ] || { rm -f "${out:?}/$role.blocked"; rex_start_supervisor "$role" "$pane" "$out"; }
+      fi
     fi
+    tick=$(( tick + 1 ))
     if [ -f "$b" ]; then
-      # outlast a supervisor tick, so a prompt answered a moment ago is not reported
+      # outlast a supervisor tick (2s), so a prompt answered a moment ago is not reported
       i=0
-      while [ "$i" -lt 5 ] && [ -f "$b" ] && [ ! -f "$d" ]; do sleep 1; i=$((i+1)); done
+      while [ "$i" -lt 15 ] && [ -f "$b" ] && [ ! -f "$d" ]; do sleep 0.2; i=$((i+1)); done
       if [ -f "$b" ] && [ ! -f "$d" ]; then
         why=$(cat "$b" 2>/dev/null || true)
         printf "${YELLOW}? %s IS WAITING FOR A HUMAN${NC}  %s\n" "$role" "$why" >&2
@@ -1161,7 +1164,7 @@ rex_wait() {
       fi
       continue
     fi
-    sleep 1
+    sleep 0.2
   done
 }
 
