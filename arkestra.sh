@@ -165,6 +165,13 @@ pane_alive() {
   tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qx -- "$1"
 }
 
+# shell_in_front <pid> — is this shell at its prompt, with nothing running in front?
+shell_in_front() {
+  # shellcheck disable=SC2046
+  set -- $(ps -o pgid= -o tpgid= -p "$1" 2>/dev/null)
+  [ "$#" -eq 2 ] && [ "$1" = "$2" ]
+}
+
 # pane_blocked_reason <pane_id> — if a stalled pane is sitting on an interactive
 # prompt, echo a short description of it; otherwise echo nothing.
 #
@@ -1563,16 +1570,16 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
     if same_pane; then
       tmux send-keys -t "$pane" C-c 2>/dev/null || true
       sleep 2
-      # is the pane back at its shell? pane_current_command is the foreground proc.
-      cur=$(tmux display -p -t "$pane" '#{pane_current_command}' 2>/dev/null || true)
-      case "$cur" in
-        bash|zsh|sh|-bash|-zsh|"") : ;;   # idle shell -> reusable, leave it
-        *)  # still wedged in a non-shell command -> hard reclaim: respawn the pane
-            # to a fresh idle shell that re-shows the role's banner (same as launch).
-            banner="$out/.banner-$role"
-            tmux respawn-pane -k -t "$pane" \
-              "clear; cat $(shquote "$banner") 2>/dev/null; exec ${SHELL:-/bin/zsh}" 2>/dev/null || true ;;
-      esac
+      # Is the pane back at its shell? Ask the terminal which process group is in
+      # front. The NAME of the front process will not do: the worker's wrapper is a
+      # bash as well, so a worker that ignores Ctrl-C used to pass for an idle shell.
+      if same_pane && ! shell_in_front "$pane_pid"; then
+        # still wedged -> hard reclaim: respawn the pane to a fresh idle shell that
+        # re-shows the role's banner (same as launch).
+        banner="$out/.banner-$role"
+        tmux respawn-pane -k -t "$pane" \
+          "clear; cat $(shquote "$banner") 2>/dev/null; exec ${SHELL:-/bin/zsh}" 2>/dev/null || true
+      fi
     fi
     [ "$(cat "$mark" 2>/dev/null)" = "ended $run" ] || exit 0
     printf '%b' "$verdict" > "$dtmp" && mv -f "$dtmp" "$d"
