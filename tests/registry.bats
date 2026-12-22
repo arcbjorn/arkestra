@@ -242,6 +242,22 @@ FACETS="models default valid worker install"
   [ -z "$output" ]
 }
 
+@test "work about logins and prompts is not taken for one" {
+  source_arkestra
+  local t
+  for t in "edit src/auth/login.ts" "Checking how the API key is loaded" "running the authenticate() tests" \
+           "the sign in page renders now" "added an api key: field to the form, tests next"; do
+    run prompt_reason <<< "$t"
+    [ "$status" -ne 0 ] || { echo "'$t' was called: $output"; return 1; }
+  done
+  # the header repeats the task, which is not what the worker is showing
+  header() { run_banner_for impl pi m1 "$1" | sed "s/$(printf '\033')\[[0-9;]*m//g"; }   # as a pane is read
+  run prompt_reason <<< "$(header 'make it ask: do you want to proceed? [y/N]')"
+  [ "$status" -ne 0 ]
+  run prompt_reason <<< "$(header 'task'; echo 'Not logged in. Run pi login.')"
+  [ "$output" = "a login/auth prompt" ]
+}
+
 @test "pane_blocked_reason ignores a prompt scrolled above current work" {
   # The words appear, but ten lines of real work follow them, so the worker is
   # plainly not sitting on the prompt. Only the tail is examined.
@@ -301,4 +317,45 @@ FACETS="models default valid worker install"
   [ "$(conf_get git)" = "CHANGED" ]
   [ "$(conf_get impl)" = "m2" ]
   [ "$(conf_get coding)" = "m3" ]
+}
+
+# ---------------------------------------------------------------------------
+# how long a worker may be silent
+# ---------------------------------------------------------------------------
+
+@test "the silence limit fits what a CLI shows, and a setting beats it" {
+  source_arkestra
+  local out="$FAKE_HOME"
+  limits impl "$out";                              [ "$L_STALL $L_LATE $L_SOON" = "600 600 90" ]
+  echo codex > "$out/.view-impl"; limits impl "$out"; [ "$L_STALL $L_LATE $L_SOON" = "600 600 90" ]
+  echo grok > "$out/.view-impl";  limits impl "$out"; [ "$L_STALL $L_LATE $L_SOON" = "90 45 90" ]
+  ARKESTRA_STALL=20; limits impl "$out";           [ "$L_STALL $L_LATE $L_SOON" = "20 10 20" ]
+  ARKESTRA_STALL=300; limits impl "$out";          [ "$L_STALL $L_LATE $L_SOON" = "300 150 90" ]
+}
+
+@test "a thinking worker is ended sooner than one that runs a command" {
+  source_arkestra
+  local out="$FAKE_HOME"
+  echo grok > "$out/.view-impl"; echo '{"type":"thought","data":"hm"}' > "$out/impl.events.jsonl"
+  limits impl "$out"
+  run hang_verdict impl "$out" 89 0;  [ "$status" -ne 0 ]
+  run hang_verdict impl "$out" 90 0;  [[ "$output" == "STALL: no sign of life"* ]]
+  run hang_verdict impl "$out" 45 1;  [[ "$output" == TIMEOUT:* ]]
+  echo '{"type":"tool_call","toolCallId":"a","kind":"execute","rawInput":{"command":"make test"}}' >> "$out/impl.events.jsonl"
+  run hang_verdict impl "$out" 599 1; [ "$status" -ne 0 ]
+  run hang_verdict impl "$out" 600 0; [[ "$output" == *"no result for 600s from: make test" ]]
+}
+
+@test "a CLI with events has a translator, and the other way round" {
+  source_arkestra
+  local h t
+  for h in $ALL_HARNESSES; do
+    if grep -q "^def $h:" "$BATS_TEST_DIRNAME/../render.jq"; then t=yes; else t=no; fi
+    if [ -n "$(harness_spec "$h" events m t)" ]; then
+      [ "$t" = yes ] || { echo "no translator for $h"; return 1; }
+      # same command, plus the switch: it must still carry the model and the task
+      case "$(harness_spec "$h" events MODEL TASK)" in "$h "*MODEL*TASK*|"$h "*TASK*MODEL*) : ;; *) return 1 ;; esac
+      has_view "$h"
+    else [ "$t" = no ] || { echo "$h has a translator but no events"; return 1; }; fi
+  done
 }
