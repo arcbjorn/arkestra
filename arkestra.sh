@@ -1840,8 +1840,10 @@ cleanup_plan() {
 
 # plan_at_risk <plan> — succeed if the plan would destroy unsaved work.
 # .agent-out never counts: it is arkestra's own scratch, rebuilt every launch.
+# The tab has to be a real one: BSD grep reads \t as a tab, GNU grep as a plain
+# "t", and a check that never matches here deletes unsaved work without asking.
 plan_at_risk() {
-  printf '%s\n' "$1" | grep -qE '\t(dirty:[0-9]+|unmerged)$'
+  printf '%s\n' "$1" | grep -qE "$(printf '\t')(dirty:[0-9]+|unmerged)\$"
 }
 
 # plan_render <plan> — print the plan for a human, worst first, with the
