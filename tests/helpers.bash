@@ -18,7 +18,8 @@ arkestra_setup() {
   unset REX_SERVER REX_SESSION REX_BLOCK REX_CLIENT REX_BIN_DIR ARKESTRA_BLOCK TMUX
   # The developer's settings must not decide whether a test passes either.
   unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_BIN_HOME ARKESTRA_INVOKE ARKESTRA_ORCH \
-        ARKESTRA_STALL ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT
+        ARKESTRA_STALL ARKESTRA_COMMAND ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT \
+        ARKESTRA_VIEW NO_COLOR
   export ARKESTRA_NO_GUM=1      # plain prompts, answered on stdin
 }
 
@@ -36,6 +37,13 @@ stub_cli() {
   } > "${BIN_DIR}/${name}"
   chmod +x "${BIN_DIR}/${name}"
 }
+
+# Events as `codex exec --json` sends them, for fake workers: they are put into the
+# environment, so a stub just says  echo "$RUNS"; sleep 5; echo "$RAN"; echo "$SAYS"
+export RUNS='{"type":"item.started","item":{"id":"c","type":"command_execution","command":"npm test","status":"in_progress"}}'
+export RAN='{"type":"item.completed","item":{"id":"c","type":"command_execution","command":"npm test","aggregated_output":"","exit_code":0,"status":"completed"}}'
+export SAYS='{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"All good.\nSUMMARY: tests pass"}}'
+export ENDS='{"type":"turn.completed","usage":{"input_tokens":1200,"output_tokens":34}}'
 
 # need <command> — skip the test without it, or fail where it is supposed to be
 # there (CI names those in ARKESTRA_TEST_REQUIRE). A silent skip in CI would hide
