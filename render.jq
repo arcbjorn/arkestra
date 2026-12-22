@@ -1,0 +1,273 @@
+# render.jq — turn the event stream of an agent CLI into lines a person can follow.
+#
+#   cli --json ... | jq -nRj --unbuffered ARGS -f render.jq        (see render() in arkestra.sh)
+#
+# $mode  view    the pane: header, one line per step, a closing card
+#        result  after the run: "ok" or "fail", then a one-line summary (empty if unknown)
+#        state   during the run: the command in progress, or nothing
+# $cli   whose events these are; each CLI has a translator below
+# $ws    the workspace, cut off the front of paths
+# $cols  width of the pane      $color  1 or 0      $role $model $task  for the header
+#
+# Two rules for the view. It only ever APPENDS: redrawing makes a terminal flicker
+# and jump while somebody is reading. A step is shown when it STARTS, and its
+# result is added to the same line, so a long command is visible while it runs.
+#
+# Tested with jq 1.7. arkestra tries it before relying on it, and otherwise shows the
+# CLI's own output.
+
+# ---- text ---------------------------------------------------------------------
+def paint($code; $s): if $color == 1 then "\u001b[\($code)m\($s)\u001b[0m" else $s end;
+def dim: paint("38;5;8"; .);
+# what an agent prints must not be able to steer the terminal
+def clean:
+  tostring
+  | gsub("\u001b\\[[0-9;?]*[ -/]*[@-~]"; "")
+  | gsub("\u001b\\][^\u0007\u001b]*(\u0007|\u001b\\\\)?"; "")
+  | gsub("\t"; "  ") | gsub("[\u0000-\u0009\u000b-\u001f\u007f]"; "");
+def among($list): . as $x | $list | index($x) != null;
+def flat: clean | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
+def cut($w): if length > $w then .[:([$w - 1, 1] | max)] + "…" else . end;
+# a path that is too long loses its beginning: the file name is what counts
+def cut($w; $verb): if ($verb | among(["read", "list", "edit", "write", "del"])) and length > $w then "…" + .[length - $w + 1:] else cut($w) end;
+def rpad($w): . + (" " * ([$w - length, 0] | max) // "");
+def lpad($w): (" " * ([$w - length, 0] | max) // "") + .;
+def two: tostring | if length < 2 then "0" + . else . end;
+def clock: floor | if . >= 3600 then "\(. / 3600 | floor):\(. % 3600 / 60 | floor | two):\(. % 60 | two)"
+  else "\(. / 60 | floor):\(. % 60 | two)" end;
+def dur: if . < 1 then "" elif . < 10 then "\(. * 10 | floor | . / 10)s" elif . < 60 then "\(floor)s"
+  elif . < 3600 then "\(. / 60 | floor)m \(floor % 60 | two)s"
+  else "\(. / 3600 | floor)h \(floor % 3600 / 60 | floor | two)m" end;
+def amount: if . >= 1000000 then "\(. / 100000 | floor | . / 10)M" elif . >= 1000 then "\(. / 1000 | floor)k" else tostring end;
+def count($n; $one): "\($n) \($one)\(if $n == 1 then "" else "s" end)";
+def lines: split("\n") | map(select(test("\\S")));
+def wrap($w):
+  reduce (flat | split(" ")[]) as $word ([];
+    if length > 0 and ((.[-1] | length) + 1 + ($word | length)) <= $w then .[-1] += " " + $word else . + [$word] end);
+
+def path: tostring | if . == $ws then "." else ltrimstr($ws + "/") | ltrimstr("./") end;
+# `/bin/zsh -lc 'npm test'` -> npm test, without the workspace's long path
+def command:
+  ((capture("^(/[^ ]*/)?(ba|z|da)?sh +-l?c +(?<b>[\\s\\S]*)$") | .b
+    | [scan("\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'[^']*'|[^'\"]+")]
+    | map(if startswith("\"") then .[1:-1] | gsub("\\\\(?<c>[\"\\\\$`])"; .c)
+          elif startswith("'") then .[1:-1] else . end)
+    | join("")) // .)
+  | ltrimstr("cd " + $ws + " && ") | split($ws + "/") | join("") | split($ws) | join(".") | flat;
+# the lines of a failed command's output that say why
+def why:
+  clean | lines
+  # not source code that happens to contain the word "error"
+  | map(select(test("^\\s*(import|export|const|let|var|function|def|class|return|if|//|#)\\b|=>|[;{]\\s*$") | not))
+  | (map(select(test("error|fail|assert|cannot|not found|no such|denied|panic|unexpected|undefined|✖|✗"; "i"))) | .[:3]) as $hits
+  | if ($hits | length) > 0 then $hits else .[-3:] end;
+# lines added and removed, counted without caring where they moved
+def tally: reduce split("\n")[] as $l ({}; .[$l + "\n"] += 1);
+def changed($old; $new):
+  ($old // "" | tally) as $o | ($new // "" | tally) as $n
+  | def beyond($a; $b): [$a | to_entries[] | .value - ($b[.key] // 0) | select(. > 0)] | add // 0;
+    {add: (beyond($n; $o) - (if ($old // "") == "" and ($new // "" | endswith("\n")) then 1 else 0 end)), del: beyond($o; $n)}
+  | if ($old // "") == "" then .del = 0 else . end;
+
+# ---- one translator per CLI ----------------------------------------------------
+# Each turns one event of its CLI into any number of these:
+#   {k: "say", text}                  a whole message        {k: "chunk", text}   a piece of one
+#   {k: "start", id, verb, label}     a step begins
+#   {k: "end", id, ok, word, why, file, add, del}            ... and ends
+#   {k: "step", verb, label, word, ok, file}                 a step that is already over
+#   {k: "note", text, bad}            worth a dim line; bad: the reason, if nothing follows
+#   {k: "fatal", text}                the run failed
+#   {k: "usage", tokens, cost}        so far, in total       {k: "done"}          the run finished
+
+def codex:
+  .item as $i
+  | if .type == "item.started" then
+      if $i.type == "command_execution" then {k: "start", id: $i.id, verb: "run", label: ($i.command | command)}
+      elif $i.type == "mcp_tool_call" then {k: "start", id: $i.id, verb: "tool", label: "\($i.server).\($i.tool)"}
+      elif $i.type == "web_search" then {k: "start", id: $i.id, verb: "web", label: ($i.query // "" | flat)}
+      else empty end
+    elif .type == "item.completed" or .type == "item.updated" then
+      if $i.type == "agent_message" and .type == "item.completed" then {k: "say", text: $i.text}
+      elif $i.type == "command_execution" and .type == "item.completed" then
+        {k: "end", id: $i.id, ok: ($i.exit_code == 0), why: $i.aggregated_output, verb: "run", label: ($i.command | command),
+         word: (if $i.status == "declined" then "denied" elif $i.exit_code == 0 then "ok" else "exit \($i.exit_code // "?")" end)}
+      elif $i.type == "file_change" and .type == "item.completed" then
+        $i.changes[] | {k: "step", verb: ({add: "write", delete: "del"}[.kind] // "edit"), label: (.path | path), file: (.path | path),
+                        ok: ($i.status != "failed"), word: (if $i.status == "failed" then "failed" else "" end)}
+      elif ($i.type == "mcp_tool_call" or $i.type == "web_search") and .type == "item.completed" then
+        {k: "end", id: $i.id, ok: ($i.status != "failed"), word: (if $i.status == "failed" then "failed" else "ok" end),
+         why: ($i.error.message? // ""), verb: "tool", label: ($i.tool // $i.query // "")}
+      elif $i.type == "todo_list" then
+        ($i.items | map(select(.completed)) | length) as $n | ($i.items | map(select(.completed | not)) | .[0].text // "all done") as $next
+        | {k: "step", verb: "plan", label: "\($n)/\($i.items | length)  \($next | flat)", word: "", ok: true}
+      elif $i.type == "error" then {k: "note", text: $i.message}
+      else empty end
+    elif .type == "error" then {k: "note", text: .message, bad: true}   # may be a retry; what follows decides
+    elif .type == "turn.failed" then {k: "fatal", text: (.error.message // "the run failed")}
+    elif .type == "turn.completed" then
+      {k: "usage", tokens: ((.usage.input_tokens // 0) + (.usage.output_tokens // 0))}, {k: "done"}
+    else empty end;
+
+def grok:
+  if .type == "text" then {k: "chunk", text: .data}
+  elif .type == "tool_call" then
+    (.rawInput // {}) as $in
+    | ({execute: "run", read: "read", list: "list", search: "find", fetch: "web", edit: "edit", write: "write", delete: "del"}[.kind // ""] // "tool") as $verb
+    | {k: "start", id: .toolCallId, verb: $verb,
+       label: (if $verb == "run" then $in.command // .title | command
+               elif $verb == "find" then ($in.pattern // $in.query // .title | flat)
+               elif $verb == "tool" or $verb == "web" then ($in.url // $in.query // .toolName // .title // "" | flat)
+               else ($in.target_file // $in.file_path // $in.path // $in.target_directory // .title | path) end)}
+  elif .type == "tool_call_update" and (.status == "completed" or .status == "failed") then
+    (.rawOutput | if type == "object" then . else {} end) as $out
+    | (.content // [] | map(select(.type == "diff")) | .[0]) as $diff
+    | (.content // [] | map(.content.text? // empty) | join("\n")) as $text
+    | (if .status == "completed" then ($out.exit_code // 0) else ($out.exit_code // 1) end) as $code
+    | {k: "end", id: .toolCallId, ok: ($code == 0),
+       why: (if ($out.output_for_prompt // "") != "" then $out.output_for_prompt | sub("^exit: -?[0-9]+\n"; "") else $text end),
+       word: (if $out.timed_out == true then "timed out" elif $code == 0 then "ok" elif $out.exit_code then "exit \($code)" else "failed" end)}
+      + (if $diff then {file: ($diff.path | path)} + changed($diff.oldText; $diff.newText) else {} end)
+  elif .type == "error" then {k: "fatal", text: .message}
+  elif .type == "max_turns_reached" then {k: "note", text: "stopped at the limit of turns"}
+  elif .type == "end" then
+    {k: "usage", tokens: ((.usage.total_tokens // 0)), cost: .total_cost_usd}, {k: "done"}
+  else empty end;
+
+def translate: if $cli == "codex" then codex elif $cli == "grok" then grok else empty end;
+
+# ---- the view ------------------------------------------------------------------
+def narrow: $cols < 56;                               # no space for the clock
+def gutter: if narrow then 8 else 14 end;             # "  0:07 run    "
+def room: $cols - gutter - 15;                        # for a label, leaving space for its result
+def put($s): .out += $s;
+def close: if .open then put("\n") | .open = null else . end;
+def lead($verb; $code): (if narrow then " " else .t | clock | lpad(6) | dim end) + " " + paint($code; $verb | rpad(5)) + (if narrow then " " else "  " end);
+def shade($verb): {run: "38;5;6", edit: "38;5;3", write: "38;5;3", del: "38;5;3"}[$verb] // "38;5;8";
+def body: split("\n") | map(select(test("^\\W*SUMMARY:") | not)) | join("\n") | sub("^\\s+"; "") | sub("\\s+$"; "");
+def prose: gsub("\\*\\*|`"; "");
+
+# The answer in full: text wrapped, list items hanging, code left exactly as it is.
+def answer:
+  reduce split("\n")[] as $l ({code: false, out: ""};
+    if $l | test("^\\s*```") then .code |= not
+    elif .code then .out += "    " + $l + "\n"
+    elif $l | test("\\S") | not then .out += "\n"
+    else ($l | capture("^(?<in>\\s*)(?<mark>([-*+]|[0-9]+[.)]) +)?(#+ +)?(?<text>.*)$")) as $p
+      | (($p.in + ($p.mark // "")) | .[:12]) as $m
+      | .out += ([$p.text | prose | wrap([$cols - 3 - ($m | length), 16] | max)] | .[0] | to_entries
+          | map("  " + (if .key == 0 then $m else " " * ($m | length) // "" end) + .value + "\n") | join("")) end)
+  | .out;
+
+# A message is shown at once if it is short. A long one is held back: if more work
+# follows, its beginning is enough; if it turns out to be the answer, all of it counts.
+def paragraph($all):
+  (.text | split("\n") | map(select(test("\\S")) | prose | wrap($cols - 3)[])) as $l
+  | if ($l | length) == 0 then .
+    else close | put(if .said then "\n" else "" end) | .said = true
+      | put(($l[:$all] | map("  " + . + "\n") | join(""))
+            + (if ($l | length) > $all then "  … \(($l | length) - $all) more lines\n" | dim else "" end)) end;
+def release: if .held then .text = (.held | body | clean) | .held = null | paragraph(4) else . end;
+def message($text):
+  release | .last = $text | .noted = null | .text = ($text | body | clean)
+  | if (.text | split("\n") | map(wrap($cols - 3) | length) | add // 0) <= 6 then paragraph(6) else .held = $text end;
+def settle: if (.chunks | test("\\S")) then .chunks as $c | .chunks = "" | message($c) else . end;
+
+def begin($e):
+  settle | release | .noted = null
+  | ($e.label // "" | cut((if $e.verb == "read" then $cols - gutter - 1 else room end); $e.verb)) as $label
+  | if $e.verb == "read" and .open.verb? == "read" and .open.used + 2 + ($label | length) < $cols
+    then put(", " + $label) | .open.used += 2 + ($label | length)
+    else close | put(lead($e.verb; shade($e.verb)) + $label)
+      | .open = {id: $e.id, verb: $e.verb, used: (gutter + ($label | length)), label: $label} end
+  | .running[$e.id] = {verb: $e.verb, label: $label, since: .t};
+
+def finish($e):
+  (.running[$e.id] // {verb: $e.verb, label: ($e.label // "" | cut(room)), since: .t}) as $r
+  | .running |= del(.[$e.id])
+  | (.t - $r.since | dur) as $took
+  | (if $e.add then [if $e.add > 0 then "+\($e.add)" else empty end, if $e.del > 0 then "-\($e.del)" else empty end] | join(" ") else $e.word end) as $word
+  | (if $took == "" or ($word + $took | length) > 12 then $word else "\($word) \($took)" end) as $result
+  | (if $e.ok then (if $e.add then "38;5;3" else "38;5;2" end) else "38;5;1" end) as $shade
+  | if $r.verb == "run" then .commands += 1 | (if $e.ok then . else .failed += 1 end) else . end
+  | if $e.file then .files[$e.file] = true | .add += ($e.add // 0) | .del += ($e.del // 0) else . end
+  | if $e.ok and ($r.verb | among(["read", "list", "find"])) then .
+    elif .open.id? == $e.id then put((" " * ([room - ($r.label | length), 0] | max) // "") + " " + paint($shade; $result) + "\n") | .open = null
+    else close | put(lead(if $e.ok then "done" else "FAIL" end; $shade) + ($r.label | rpad(room)) + " " + paint($shade; $result) + "\n") end
+  | if $e.ok then . else put($e.why // "" | why | map(" " * gutter + (flat | cut($cols - gutter - 1) | dim) + "\n") | join("")) end;
+
+def header:
+  ($task | wrap([$cols - 4, 20] | max)) as $l
+  | paint("38;5;8"; "╭─ ") + paint("1;38;5;2"; "▶ " + $role) + paint("38;5;8"; " · ") + paint("38;5;6"; $cli) + paint("38;5;8"; " · " + $model) + "\n"
+    + ($l[:3] | to_entries | map(paint("38;5;8"; "│  ") + .value + (if .key == 2 and ($l | length) > 3 then " …" else "" end) + "\n") | join(""))
+    + paint("38;5;8"; "╰─") + "\n";
+
+def verdict:
+  if .fatal then {ok: false, sum: .fatal}
+  elif .done | not then {ok: false, sum: (.noted // "")}
+  elif .last | test("\\S") | not then {ok: false, sum: "EMPTY: the worker ended without an answer"}
+  else {ok: true, sum: ((.last | clean | lines) as $l
+    | ($l | map(select(test("^\\W*SUMMARY:"))) | .[-1] // null) as $s
+    | if $s then $s | sub("^\\W*SUMMARY:\\W{0,3}"; "") else $l[-1] end), said: (.last | test("(^|\n)\\W*SUMMARY:"))} end
+  | .sum |= (flat | cut(300));
+
+def card:
+  settle
+  | if .held then .held as $h | .held = null | close | put((if .said then "\n" else "" end) + ($h | body | clean | answer)) else . end
+  | close | verdict as $v | (.files | length) as $files
+  | [ (if $files > 0 then count($files; "file") + (if .add + .del > 0 then (if .add > 0 then " +\(.add)" else "" end) + (if .del > 0 then " -\(.del)" else "" end) else "" end) else empty end),
+      (if .commands > 0 then count(.commands; "command") + (if .failed > 0 then ", \(.failed) failed" else "" end) else empty end),
+      (if .tokens > 0 then "\(.tokens | amount) tokens" else empty end),
+      (if .cost then "$\(.cost * 1000 | floor | . / 1000)" else empty end) ] as $facts
+  | (if $v.ok then "DONE" else "FAILED" end) as $word | (.t | if . < 1 then "0s" else dur end) as $took
+  | ($facts | join(" · ")) as $line
+  | (if ($word + $took + $line | length) + 8 <= $cols then "   " + ($line | dim) + "\n"
+     else "\n" + ($line | wrap($cols - 3) | map("  " + dim + "\n") | join("")) end) as $tail
+  | put("  " + ("─" * ([$cols - 4, 10] | max) | dim) + "\n"
+      + "  " + paint(if $v.ok then "1;38;5;2" else "1;38;5;1" end; $word) + "  " + $took
+      + (if $line == "" then "\n" else $tail end)
+      + (if $v.ok and ($v.said | not) then "" else ($v.sum | if . == "" then "The worker stopped before it was finished." else prose end | wrap($cols - 3) | map("  " + . + "\n") | join("")) end));
+
+def step($e):
+  if $e.k == "chunk" then .chunks += $e.text
+  elif $e.k == "say" then settle | message($e.text)
+  elif $e.k == "start" then begin($e)
+  elif $e.k == "end" then finish($e)
+  elif $e.k == "step" then
+    begin($e + {id: "now"}) | .running |= del(.now) | if $e.file then .files[$e.file] = true else . end
+    | put((if $e.word != "" then (" " * ([room - ($e.label | cut(room) | length), 0] | max) // "") + " " + paint(if $e.ok then "38;5;2" else "38;5;1" end; $e.word) else "" end) + "\n") | .open = null
+  elif $e.k == "note" then settle | close | put("  " + ($e.text | flat | cut($cols - 3) | dim) + "\n") | if $e.bad then .noted = ($e.text | flat) else . end
+  elif $e.k == "fatal" then settle | .fatal = $e.text
+  elif $e.k == "usage" then settle | .tokens = $e.tokens | .cost = ($e.cost // null)
+  elif $e.k == "done" then .done = true
+  else . end;
+
+def fresh: {out: "", t: 0, t0: now, open: null, running: {}, chunks: "", text: "", last: "", held: null, said: false, commands: 0, failed: 0,
+  files: {}, add: 0, del: 0, tokens: 0, cost: null, noted: null, fatal: null, done: false};
+# One odd event must not end the view, so whatever goes wrong in it is skipped.
+def feed($raw):
+  .out = "" | .t = now - .t0 | . as $before
+  | try (reduce ($raw | fromjson | translate) as $e (.; step($e))) catch $before;
+
+if $mode == "view" then
+  header, (foreach (inputs, null) as $raw (fresh; if $raw == null then .out = "" | .t = now - .t0 | card else feed($raw) end; .out | select(. != "")))
+else
+  # Both are asked about runs of any length, one of them again and again, so they skip
+  # what the view needs: a model's thoughts are most of the lines and say nothing here.
+  def events: inputs | select(startswith("{\"type\":\"thought\"") | not) | try (fromjson | translate) catch empty;
+  if $mode == "state" then
+    reduce (events | select(.k == "start" or .k == "end")) as $e ({};
+      if $e.k == "end" then del(.[$e.id]) elif $e.verb | among(["run", "tool", "web"]) then .[$e.id] = $e.label else . end)
+    | [.[]] | .[0] // empty | cut(200)
+  else
+    def heard: if .chunks | test("\\S") then .last = .chunks | .chunks = "" else . end;
+    reduce events as $e ({chunks: "", last: "", noted: null, fatal: null, done: false};
+      if $e.k == "chunk" then .chunks += $e.text
+      elif $e.k == "say" then heard | .last = $e.text | .noted = null
+      elif $e.k == "note" then if $e.bad then .noted = ($e.text | flat) else . end
+      elif $e.k == "fatal" then .fatal = $e.text
+      elif $e.k == "done" then .done = true
+      elif $e.k == "start" or $e.k == "step" then heard | .noted = null
+      else . end)
+    | heard | verdict | (if .ok then "ok" else "fail" end) + "\n" + .sum + "\n"
+  end
+end
