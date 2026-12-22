@@ -1426,7 +1426,7 @@ cmd_dispatch() {
   [ -n "$role" ] && [ -n "$task" ] || die "dispatch <role> \"<task>\""
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   local out="$repo/.agent-out"
-  local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$out/PANES.md" 2>/dev/null)
+  local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$out/PANES.md" 2>/dev/null || true)
   [ -n "$line" ] || die "role '$role' not found in PANES.md (is the team running?)"
   local pane harness model
   pane=$(echo "$line"    | sed -E 's/.*pane=([^ ]+).*/\1/')
