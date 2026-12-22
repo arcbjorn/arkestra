@@ -115,8 +115,8 @@ said() { printf '{"type":"item.completed","item":{"id":"m","type":"agent_message
 }
 
 @test "a failed command shows why, not the code it printed" {
-  local e='{"type":"item.completed","item":{"id":"c","type":"command_execution","command":"/bin/zsh -lc '"'cat a.js \&\& npm test'"'","aggregated_output":"import assert from x;\nfunction fail() {\n12 passed\nError: expected 2, got 3\n","exit_code":1,"status":"failed"}}'
-  run view codex <<< "${e//\\&/&}"
+  local e='{"type":"item.completed","item":{"id":"c","type":"command_execution","command":"/bin/zsh -lc '"'cat a.js && npm test'"'","aggregated_output":"import assert from x;\nfunction fail() {\n12 passed\nError: expected 2, got 3\n","exit_code":1,"status":"failed"}}'
+  run view codex <<< "$e"
   [[ "$output" == *"cat a.js && npm test"*"exit 1"* ]] || { echo "$output"; return 1; }
   [[ "$output" == *"Error: expected 2, got 3"* ]]
   [[ "$output" != *"import assert"* ]]
