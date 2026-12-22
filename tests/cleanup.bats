@@ -17,13 +17,7 @@ load helpers
 
 setup() {
   arkestra_setup
-  REPO="$(mktemp -d)"
-  git -C "$REPO" init -q .
-  git -C "$REPO" config user.email t@example.com
-  git -C "$REPO" config user.name tester
-  echo base > "$REPO/f.txt"
-  git -C "$REPO" add -A
-  git -C "$REPO" commit -q -m "chore: init"
+  make_repo
 }
 
 teardown() {
