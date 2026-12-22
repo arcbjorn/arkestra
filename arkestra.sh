@@ -1286,6 +1286,7 @@ launch() {
   ensure_gitignore "$repo"
   local out="$ws/.agent-out"; mkdir -p "$out"
   : > "$out/PANES.md"   # role -> pane map the orchestrator reads to dispatch
+  local r; for r in $PRIORITY; do rm -f "${out:?}/.current-$r"; done   # runs of an earlier team
 
   # ROSTER: the orchestrator must dispatch ONLY to roles actually on this team.
   # Each orchestrator gets its own brief shape; Claude keeps the original strict
@@ -1446,11 +1447,18 @@ cmd_dispatch() {
   pane_alive "$pane" || die "role '$role' pane $pane is gone (closed or killed) — nothing dispatched; restart the team ($INVOKE stop, then $INVOKE)"
   local ftask; ftask=$(compose_task "$role" "$task")
   local cmd; cmd=$(worker_cmd "$harness" "$model" "$ftask")
+  # Give this run a name, and write it down BEFORE the old result goes. The previous
+  # run's watchdog may still be around, and to it a missing .done means "my worker is
+  # still busy": it would report this run as hung, and interrupt it.
+  local mark="$out/.current-$role" run pane_pid
+  run="$$-$(date +%s)"
+  pane_pid=$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null || true)
+  echo "$run" > "$mark"
   rm -f "$out/$role.done" "$out/$role.out" "$out/$role.out.raw"
   # capture full output to <role>.out; write structured <role>.done:
   #   line1 = exit code   line2 = SUMMARY (the worker's summary line, or last line)
   # Orchestrator reads .done (tiny); opens .out only when it needs detail.
-  local d="$out/$role.done" o="$out/$role.out" oraw="$out/$role.out.raw"
+  local d="$out/$role.done" o="$out/$role.out" oraw="$out/$role.out.raw" dtmp="$out/.done-$role.tmp"
   # Show arkestra's styled header in the pane, then run the worker UNDER A PTY
   # (pty_wrap → script) so the CLI keeps its NATIVE COLORS live in the pane. script
   # tees a raw typescript to $oraw AND echoes it to the pane (its normal behavior).
@@ -1459,14 +1467,16 @@ cmd_dispatch() {
   run_banner_for "$role" "$harness" "$model" "$task" > "$out/.runhdr-$role"
   local wrapped; wrapped=$(pty_wrap "$cmd 2>&1" "$(shquote "$oraw")")
   # run capture logic in bash explicitly (pane shell may be zsh; PIPESTATUS is bash).
-  # ESC built at runtime: BSD sed has no \x1b. Guard: if the watchdog already wrote a
-  # 124 (stall/cap), a late-finishing worker must NOT clobber it — first writer wins.
+  # ESC built at runtime: BSD sed has no \x1b. Guard: once the watchdog has given up on
+  # this run (stall/cap), a late-finishing worker must NOT report over it. The result is
+  # moved into place, so `wait` never reads half of one.
   # Strip, in order: CSI color/cursor escapes; carriage returns; backspace/EOT
   # bytes; and BSD script's leading literal "^D" session marker. Leaves clean text.
   local cap
   cap="ESC=\$(printf '\\033'); $wrapped; ec=\$?; \
 sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\010\\004')]//g; 1s/^\\^D//\" $(shquote "$oraw") > $(shquote "$o") 2>/dev/null; \
-[ -f $(shquote "$d") ] || { echo \$ec; (grep -m1 '^SUMMARY:' $(shquote "$o") || tail -n1 $(shquote "$o")) | sed 's/^SUMMARY: *//'; } > $(shquote "$d")"
+[ -f $(shquote "$d") ] || [ \"\$(cat $(shquote "$mark") 2>/dev/null)\" = 'ended $run' ] || \
+{ { echo \$ec; (grep -m1 '^SUMMARY:' $(shquote "$o") || tail -n1 $(shquote "$o")) | sed 's/^SUMMARY: *//'; } > $(shquote "$dtmp") && mv -f $(shquote "$dtmp") $(shquote "$d"); }"
   tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.runhdr-$role"); bash -c $(shquote "$cap"); echo '[$role done -> .done]'" Enter
 
   # WATCHDOG: even with auto-approve flags, a worker can hang (a prompt the flag
@@ -1500,8 +1510,16 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
   local stall="${ARKESTRA_STALL:-90}"     # seconds with no progress at all = hung
   local hard_quiet=$(( stall / 2 )); [ "$hard_quiet" -ge 1 ] || hard_quiet=1
   ( deadline=$(( $(date +%s) + hard ))
-    last_sig=""; last_change=$(date +%s); fired=0
-    while [ ! -f "$d" ]; do
+    last_sig=""; last_change=$(date +%s); verdict=""
+    same_pane() { [ "$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null)" = "$pane_pid" ]; }
+    # Over when the run has its result, or is no longer the role's current one (the
+    # role got a new task, or the team was stopped).
+    while [ ! -f "$d" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ]; do
+      # A new tmux server hands out the same pane numbers again, so go by the process:
+      # what looks like our pane may be another team's.
+      if ! same_pane; then
+        verdict='1\nCLOSED: the pane was closed before the worker finished\n'; break
+      fi
       now=$(date +%s)
       # PROGRESS SIGNATURE: the pane's visible content plus the typescript size.
       # cksum over capture-pane is cheap and changes on any redraw — including a
@@ -1519,31 +1537,34 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
         # the orchestrator, so the distinction has to be carried there.
         reason=$(pane_blocked_reason "$pane") || reason=""
         if [ -n "$reason" ]; then
-          [ -f "$d" ] || printf '124\nBLOCKED: waiting on %s after %ss (headless worker: no one can answer it)\n' "$reason" "$stall" > "$d"
+          verdict="124\\nBLOCKED: waiting on $reason after ${stall}s (headless worker: no one can answer it)\\n"
         else
-          [ -f "$d" ] || printf '124\nSTALL: pane unchanged and no output for %ss (worker hung)\n' "$stall" > "$d"
+          verdict="124\\nSTALL: pane unchanged and no output for ${stall}s (worker hung)\\n"
         fi
-        fired=1; break
+        break
       fi
       # Past the cap: fire only if also quiet (wedged), unless STRICT forces the
       # old absolute behavior. A still-streaming worker sails past the cap freely.
       if [ "$now" -ge "$deadline" ] && { [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ] || [ "$quiet" -ge "$hard_quiet" ]; }; then
-        [ -f "$d" ] || printf '124\nTIMEOUT: exceeded %ss cap and quiet %ss (worker wedged)\n' "$hard" "$quiet" > "$d"
-        fired=1; break
+        verdict="124\\nTIMEOUT: exceeded ${hard}s cap and quiet ${quiet}s (worker wedged)\\n"
+        break
       fi
       sleep 3
     done
     # If WE declared the hang (not a clean finish), reclaim the pane: SIGINT the
     # stuck process so the pane's shell survives and returns to its idle banner —
-    # otherwise a zombie worker would eat the next dispatch's keystrokes. The 124
-    # sentinel is already written (first-writer guard), so a worker that was a
-    # hair from finishing loses nothing. Escalate to respawn only if C-c doesn't
-    # land the pane back at idle within a couple seconds.
-    if [ "$fired" = 1 ]; then
+    # otherwise a zombie worker would eat the next dispatch's keystrokes. Marking the
+    # run as ended first keeps the interrupted worker from writing a result of its own.
+    # Escalate to respawn only if C-c doesn't land the pane back at idle within a
+    # couple seconds. The result comes LAST: the lead may dispatch the moment it is
+    # there, and must not find a pane that is still being cleaned up.
+    [ -n "$verdict" ] && [ ! -f "$d" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ] || exit 0
+    echo "ended $run" > "$mark"
+    if same_pane; then
       tmux send-keys -t "$pane" C-c 2>/dev/null || true
       sleep 2
       # is the pane back at its shell? pane_current_command is the foreground proc.
-      cur=$(tmux display -p -t "$pane" '#{pane_current_command}' 2>/dev/null)
+      cur=$(tmux display -p -t "$pane" '#{pane_current_command}' 2>/dev/null || true)
       case "$cur" in
         bash|zsh|sh|-bash|-zsh|"") : ;;   # idle shell -> reusable, leave it
         *)  # still wedged in a non-shell command -> hard reclaim: respawn the pane
@@ -1553,6 +1574,8 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
               "clear; cat $(shquote "$banner") 2>/dev/null; exec ${SHELL:-/bin/zsh}" 2>/dev/null || true ;;
       esac
     fi
+    [ "$(cat "$mark" 2>/dev/null)" = "ended $run" ] || exit 0
+    printf '%b' "$verdict" > "$dtmp" && mv -f "$dtmp" "$d"
   ) >/dev/null 2>&1 &
 
   printf "${GREEN}dispatched${NC} %s -> %s  ${GRAY}(then: %s wait %s; stall %ss, cap %ss progress-aware)${NC}\n" \
