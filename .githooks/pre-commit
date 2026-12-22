@@ -2,9 +2,9 @@
 #
 # Fast local gate before a commit lands: parse the scripts, then shell-lint
 # them. Kept to the cheap checks so committing stays instant — the full bats
-# suite runs in `just ci` and in CI.
+# suite runs in `make ci` and in CI.
 #
-# Install with: just install-hooks
+# Install with: make install-hooks
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"

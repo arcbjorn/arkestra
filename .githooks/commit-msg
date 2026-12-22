@@ -11,7 +11,7 @@
 # This is the same contract the `git` role's dispatch bakes into its task, so a
 # human and a dispatched agent are held to identical rules.
 #
-# Install with: just install-hooks   (sets core.hooksPath to .githooks)
+# Install with: make install-hooks   (sets core.hooksPath to .githooks)
 set -euo pipefail
 
 msg_file="$1"
