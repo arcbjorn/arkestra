@@ -137,7 +137,7 @@ set_prefix() {
   [ -n "$b" ] && SESSION_PREFIX="$b"
 }
 
-# ---- tmux session inventory ----
+# ---- session inventory and prompt detection ----
 list_sessions() { tmux list-sessions -F '#{session_name}' 2>/dev/null || true ; }
 
 # pane_alive <pane_id> — does this tmux pane still exist?
@@ -661,6 +661,372 @@ ensure_gitignore() {
 }
 
 # =====================================================================
+# REX BACKEND
+# =====================================================================
+# Same contract as tmux (PANES.md, .agent-out/<role>.done and .out), reached
+# differently. On tmux a dispatch TYPES a command into a shell and infers the
+# outcome. On Rex the worker IS the pane's process, so:
+#   - the exit code is the program's own, reported by the server
+#   - .out is the pane's text: no script(1), no typescript, no de-ANSI pass
+#   - closing the pane kills the worker and its children, however stuck they are
+#     (only a process that moved to a session of its own, setsid, outlives it)
+#   - a worker waiting on a prompt stays alive and a human can answer it
+# The price: Rex cannot restart a program in an existing pane, so each dispatch
+# opens a new pane in the old one's place and records the new id in PANES.md.
+#
+# Scratch files, all in .agent-out:
+#   REX              session, server and rex binary of the team
+#   .run-<role>.sh   the program the worker pane runs
+#   .block-<role>    pane of the current run; a supervisor whose pane is no
+#                    longer named here has been superseded and writes nothing
+#   .sup-<role>      pid of that run's supervisor
+#   <role>.blocked   present while the worker waits for a human; holds the reason
+
+REX_BIN=""; REX_ENDPOINT=""; REX_SES=""
+
+# rex_find_bin — path of Superlogical's rex. Unrelated programs share the name
+# (a Perl deploy tool, an old GNU one), so ask it for its API revision.
+rex_find_bin() {
+  local c
+  for c in "$(command -v rex 2>/dev/null || true)" "${REX_BIN_DIR:+$REX_BIN_DIR/rex}"; do
+    [ -n "$c" ] && [ -x "$c" ] || continue
+    "$c" version 2>/dev/null | grep -q '^api: revision' && { printf '%s' "$c"; return 0; }
+  done
+  return 1
+}
+
+# rex_cli <args...> — rex, pinned to the server the team lives on. Naming the
+# server matters: a pane on a non-default server is not told which one it is on.
+rex_cli() {
+  if [ -n "$REX_ENDPOINT" ]; then "$REX_BIN" --autostart=false -S "$REX_ENDPOINT" "$@"
+  else "$REX_BIN" --autostart=false "$@"; fi
+}
+
+# rex_first_block — the block a create call made, from its JSON on stdin.
+rex_first_block() { tr -d '\n' | sed -n 's/.*"block_ids": *\[ *"\(block:[^"]*\)".*/\1/p'; }
+
+rex_blocks() {  # session -> one block id per line
+  rex_cli 'do' -s "$1" -e 'for _, b in ipairs(rex.session.list_blocks{}.blocks) do print(b.block_id) end' 2>/dev/null
+}
+
+# rex_load_team <out> — point rex_cli at the server and session of the team
+# whose .agent-out this is. The binary is recorded because an orchestrator may
+# run commands with a trimmed PATH and no REX_* variables (Codex does).
+rex_load_team() {
+  local f="$1/REX" b
+  [ -f "$f" ] || die "$f is missing — restart the team ($INVOKE stop, then $INVOKE)"
+  REX_SES=$(sed -n 's/^session=//p' "$f")
+  REX_ENDPOINT=$(sed -n 's/^server=//p' "$f")
+  b=$(sed -n 's/^bin=//p' "$f")
+  if [ -x "$b" ]; then REX_BIN="$b"
+  else REX_BIN=$(rex_find_bin) || die "the rex command is not on PATH"; fi
+}
+
+# rex_open <role> <workspace> <place> <anchor> [flags] -- <cmd...> — open a pane
+# and echo its id. place: right | below (split the anchor) or tab:<label>.
+rex_open() {
+  local role="$1" ws="$2" place="$3" anchor="$4" made id; shift 4
+  case "$place" in
+    tab:*) made=$(rex_cli window new -s "$REX_SES" "${place#tab:}" --focus=false -c "$ws" --json "$@") || return 1
+           id=$(printf '%s\n' "$made" | rex_first_block)
+           rex_cli block rename -s "$REX_SES" "$id" "$role" >/dev/null 2>&1 || true ;;
+    *)     made=$(rex_cli split -s "$REX_SES" -b "$anchor" --split="$place" --label "$role" \
+                    --focus=false -c "$ws" --json "$@") || return 1
+           id=$(printf '%s\n' "$made" | rex_first_block) ;;
+  esac
+  [ -n "$id" ] && printf '%s' "$id"
+}
+
+# rex_open_idle <role> <out> <place> <anchor> — a pane showing the role's banner
+# above a plain shell, same as an idle tmux worker.
+rex_open_idle() {
+  rex_open "$1" "${2%/.agent-out}" "$3" "$4" -- \
+    sh -c "cat $(shquote "$2/.banner-$1") 2>/dev/null; exec $(shquote "${SHELL:-/bin/sh}")"
+}
+
+# rex_probe <pane> — one snapshot of a pane, in one round trip. Sets:
+#   P_STATE  ok | gone (pane or session closed) | down (server did not answer)
+#   P_EXIT   exit code; empty while the program runs (negative = killed by signal)
+#   P_FG     name of the foreground program
+#   P_ASK    what the program itself says it is blocked on (OSC 7501); else empty
+#   P_SIG    checksum of the text, changes on any redraw — the progress signal
+#   P_TEXT   the end of the pane's text
+# Asking for the CURRENT state, not waiting for an event, is deliberate: a worker
+# can exit before anyone subscribes, and that event is never sent again.
+REX_PROBE='
+local T, id = "com.superlogical.terminal", rex.args.block
+local function call(m, a)
+  a = a or {}
+  a.block_id = id
+  return rex.block.call(T, m, a)
+end
+local p, err = call("process")
+if p == nil then
+  if tostring(err):find("not_found", 1, true) then rex.stop(3) end
+  rex.stop(4)
+end
+local code, fg, ask, text = "", "", "", ""
+if p.last_exit then code = tostring(p.last_exit.exit_code) end
+if p.foreground then fg = p.foreground.name end
+local st = call("program_status")
+if st and st.records then
+  for _, r in ipairs(st.records) do
+    if r.state == "blocked" then
+      ask = r.kind or "input"
+      if r.msg then ask = ask .. ": " .. r.msg end
+    end
+  end
+end
+local s = call("format", { trim = true, unwrap = true })
+if s and s.content then text = s.content end
+print(code) print(fg) print(ask) print(#text) print(text:sub(-20000))'
+rex_probe() {
+  local raw rc=0
+  P_STATE=ok; P_EXIT=""; P_FG=""; P_ASK=""; P_SIG=""; P_TEXT=""
+  raw=$(rex_cli 'do' -s "$REX_SES" -e "$REX_PROBE" "block=$1" 2>/dev/null) || rc=$?
+  case "$rc" in 0) : ;; 3) P_STATE=gone; return 0 ;; *) P_STATE=down; return 0 ;; esac
+  P_EXIT=$(printf '%s\n' "$raw" | sed -n 1p)
+  P_FG=$(printf '%s\n' "$raw" | sed -n 2p)
+  P_ASK=$(printf '%s\n' "$raw" | sed -n 3p)
+  P_SIG=$(printf '%s\n' "$raw" | tail -n +4 | cksum)
+  P_TEXT=$(printf '%s\n' "$raw" | tail -n +5)
+}
+
+is_shell_name() {
+  case "$1" in ""|sh|bash|zsh|fish|dash|ksh|nu|login) return 0 ;; *) return 1 ;; esac
+}
+
+# rex_dispatch <role> <pane> <harness> <model> <task> <out>
+rex_dispatch() {
+  local role="$1" old="$2" harness="$3" model="$4" task="$5" out="$6"
+  local ws="${6%/.agent-out}" new cmd title
+  rex_load_team "$out"
+
+  # Look before touching anything: a dispatch that cannot run must leave the last
+  # result alone, and must not kill something the user is doing in that pane.
+  rex_probe "$old"
+  case "$P_STATE" in
+    down) die "the Rex server is not answering — nothing dispatched" ;;
+    gone) rex_blocks "$REX_SES" | grep -q . \
+            || die "the team's Rex session is gone — nothing dispatched; restart the team ($INVOKE stop, then $INVOKE)"
+          old="" ;;                       # only the pane was closed: open a new one
+  esac
+  if [ -n "$old" ] && [ -z "$P_EXIT" ]; then
+    if [ "$(cat "$out/.block-$role" 2>/dev/null)" = "$old" ]; then
+      # A blocked worker may be replaced: dispatching again is how the lead gives up on it.
+      [ -f "$out/$role.blocked" ] || die "role '$role' is still working — nothing dispatched; run: $INVOKE wait $role"
+    elif ! is_shell_name "$P_FG"; then
+      die "the $role pane is running '$P_FG' — nothing dispatched; quit it first"
+    fi
+  fi
+
+  cmd=$(worker_cmd "$harness" "$model" "$(compose_task "$role" "$task")")
+  run_banner_for "$role" "$harness" "$model" "$task" > "$out/.runhdr-$role"
+  title="$role: $(printf '%s' "$task" | tr '\n\r\t' '   ' | cut -c1-72)"
+  # The pane's program. Its own status reports (OSC 7501) put the worker's state
+  # on the Rex tab: working while it runs, error if it failed. Success goes back
+  # to idle, not "done" — the orchestrator reads the result, so a finished worker
+  # is not something the human has to look at.
+  {
+    printf '#!/usr/bin/env bash\nexport PATH=%s\n' "$(shquote "$PATH")"
+    printf 'app=%s\ntitle=%s\nheader=%s\n' \
+      "$(shquote "$harness")" "$(shquote "$title")" "$(shquote "$out/.runhdr-$role")"
+    cat <<'EOF'
+say() { printf '\033]7501;state=%s:app=%s:msg=%s\033\\' "$1" "$app" "$(printf '%s' "$2" | base64 | tr -d '\n')"; }
+trap : INT    # Ctrl-C reaches the worker; its exit is still reported
+cat "$header"
+say working "$title"
+EOF
+    printf '%s\n' "$cmd"
+    cat <<'EOF'
+ec=$?
+if [ "$ec" = 0 ]; then say idle "$title"; else say error "$title"; fi
+exit "$ec"
+EOF
+  } > "$out/.run-$role.tmp"
+  mv -f "$out/.run-$role.tmp" "$out/.run-$role.sh"   # new inode: bash reads a running script as it goes
+
+  # --interactive reads ~/.zshrc and friends, where API keys often live; a tmux
+  # worker gets them from the interactive shell it is typed into.
+  if [ -n "$old" ]; then
+    new=$(rex_open "$role" "$ws" below "$old" --keep-open --interactive -- bash "$out/.run-$role.sh")
+  else
+    new=$(rex_open "$role" "$ws" "tab:$role" "" --keep-open --interactive -- bash "$out/.run-$role.sh")
+  fi || die "Rex could not open a pane for '$role' — nothing dispatched"
+
+  # From here the old run is history. Name the new pane first, so the old run's
+  # supervisor sees it was replaced and does not report its pane as closed.
+  printf '%s\n' "$new" > "$out/.block-$role"
+  rm -f "${out:?}/$role.done" "${out:?}/$role.out" "${out:?}/$role.out.raw" "${out:?}/$role.blocked"
+  panes_update "$role" "$new" - - "$out/PANES.md"
+  [ -z "$old" ] || rex_cli block close -s "$REX_SES" "$old" >/dev/null 2>&1 || true
+  rex_start_supervisor "$role" "$new" "$out"
+
+  printf "${GREEN}dispatched${NC} %s -> Rex  ${GRAY}(then: %s wait %s; stall %ss, cap %ss progress-aware)${NC}\n" \
+    "$role" "$INVOKE" "$role" "${ARKESTRA_STALL:-90}" "${ARKESTRA_TIMEOUT:-300}"
+}
+
+rex_start_supervisor() {  # role  pane  out
+  ( set +e; trap '' HUP; rex_supervise "$1" "$2" "$3" ) >/dev/null 2>&1 </dev/null &
+  echo "$!" > "$3/.sup-$1"
+}
+
+# rex_collect <role> <pane> <out> — save the pane's text as <role>.out, from
+# arkestra's own header on (shell startup noise comes before it).
+rex_collect() {
+  local o="$3/$1.out" t="$3/.out-$1.tmp"
+  rex_cli capture -s "$REX_SES" -b "$2" --trim --unwrap > "$t" 2>/dev/null || return 1
+  if grep -q '^╭─ ▶ ' "$t"; then sed '1,/^╰─$/d' "$t" > "$o"; else cp "$t" "$o"; fi
+  rm -f "${3:?}/.out-$1.tmp"
+}
+
+# rex_result <role> <pane> <out> <code> <summary> — write .done, once, and only
+# for the run that is still current. Moved into place so `wait` never reads half.
+rex_result() {
+  local d="$3/$1.done"
+  [ "$(cat "$3/.block-$1" 2>/dev/null)" = "$2" ] && [ ! -f "$d" ] || return 0
+  printf '%s\n%s\n' "$4" "$5" > "$3/.done-$1.tmp" && mv -f "$3/.done-$1.tmp" "$d"
+  rm -f "${3:?}/$1.blocked"
+}
+
+# rex_reclaim <role> <pane> <out> — keep the output, then swap the stuck worker
+# for an idle pane. Closing a pane also ends programs that ignore signals, so
+# there is nothing to escalate to.
+rex_reclaim() {
+  local idle
+  rex_collect "$1" "$2" "$3"
+  idle=$(rex_open_idle "$1" "$3" below "$2") && panes_update "$1" "$idle" - - "$3/PANES.md"
+  rex_cli block close -s "$REX_SES" "$2" >/dev/null 2>&1
+}
+
+# rex_supervise <role> <pane> <out> — follow one run to its result. Same limits
+# as the tmux watchdog (ARKESTRA_STALL, ARKESTRA_TIMEOUT, ARKESTRA_HARD_STRICT;
+# see cmd_dispatch), with one difference: a worker waiting on a prompt is not
+# killed. It is marked <role>.blocked, `wait` tells the lead, and once a human
+# answers in the pane the run simply goes on.
+rex_supervise() {
+  local role="$1" pane="$2" out="$3"
+  local d="$out/$role.done" b="$out/$role.blocked"
+  local hard="${ARKESTRA_TIMEOUT:-300}" stall="${ARKESTRA_STALL:-90}"
+  local hard_quiet=$(( stall / 2 )); [ "$hard_quiet" -ge 1 ] || hard_quiet=1
+  local now quiet code sum verdict reason asked="" last_sig=""
+  now=$(date +%s)
+  local deadline=$(( now + hard )) last_change="$now" last_ok="$now"
+
+  while [ ! -f "$d" ] && [ "$(cat "$out/.block-$role" 2>/dev/null)" = "$pane" ]; do
+    rex_probe "$pane"; now=$(date +%s)
+    if [ "$P_STATE" = gone ]; then
+      rex_result "$role" "$pane" "$out" 1 "CLOSED: the pane was closed before the worker finished"; break
+    elif [ "$P_STATE" = down ]; then      # a restart or a hiccup: give it a stall window
+      if [ $(( now - last_ok )) -ge "$stall" ]; then
+        rex_result "$role" "$pane" "$out" 1 "LOST: the Rex server stopped answering"; break
+      fi
+      sleep 2; continue
+    fi
+    last_ok="$now"
+
+    if [ -n "$P_EXIT" ]; then
+      rex_collect "$role" "$pane" "$out"
+      code="$P_EXIT"; case "$code" in -*) code=1 ;; esac
+      # the LAST summary line: a CLI that echoes its prompt shows our request first
+      sum=$(sed -n 's/^[[:space:]]*SUMMARY: *//p' "$out/$role.out" 2>/dev/null | tail -n 1)
+      [ -n "$sum" ] || sum=$(grep -v '^[[:space:]]*$' "$out/$role.out" 2>/dev/null | tail -n 1)
+      rex_result "$role" "$pane" "$out" "$code" "$sum"; break
+    fi
+
+    if [ "$P_SIG" != "$last_sig" ]; then
+      last_sig="$P_SIG"; last_change="$now"
+      if [ "$asked" = screen ]; then asked=""; rm -f "${out:?}/$role.blocked"; fi
+    fi
+    # The program's own word beats reading the screen, in both directions.
+    if [ -n "$P_ASK" ]; then
+      asked=program; last_change="$now"; printf '%s\n' "$P_ASK" > "$b"
+    elif [ "$asked" = program ]; then
+      asked=""; last_change="$now"; rm -f "${out:?}/$role.blocked"
+    fi
+
+    # a marker we did not write is a leftover of a run this one replaced
+    if [ -z "$asked" ] && [ -f "$b" ]; then rm -f "${out:?}/$role.blocked"; fi
+
+    quiet=$(( now - last_change )); verdict=""
+    if [ "$now" -ge "$deadline" ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
+      verdict="TIMEOUT: exceeded the ${hard}s cap"      # strict means strict, prompt or not
+    elif [ -z "$asked" ]; then                          # a human takes as long as they take
+      if [ "$quiet" -ge "$stall" ]; then
+        verdict="STALL: pane unchanged for ${stall}s (worker hung)"
+      elif [ "$now" -ge "$deadline" ] && [ "$quiet" -ge "$hard_quiet" ]; then
+        verdict="TIMEOUT: exceeded ${hard}s cap and quiet ${quiet}s (worker wedged)"
+      fi
+      if [ -n "$verdict" ] && reason=$(printf '%s\n' "$P_TEXT" | prompt_reason); then
+        asked=screen; printf '%s\n' "$reason" > "$b"; verdict=""
+      fi
+    fi
+    if [ -n "$verdict" ]; then
+      # reclaim BEFORE the result: the lead may dispatch the moment it reads it
+      rex_reclaim "$role" "$pane" "$out"
+      rex_result "$role" "$pane" "$out" 124 "$verdict"; break
+    fi
+    # returns the moment the worker exits; otherwise this is the tick
+    rex_cli wait -s "$REX_SES" "$pane" --for 2s >/dev/null 2>&1 || sleep 1
+  done
+}
+
+# supervisor_alive <pid> — and still one of ours: after a reboot the recorded pid
+# may belong to some other program, and trusting it would make `wait` hang.
+supervisor_alive() {
+  local args
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+  args=$(ps -o args= -p "$1" 2>/dev/null) || return 0      # cannot tell: believe it
+  case "$args" in ""|*dispatch*|*wait*) return 0 ;; *) return 1 ;; esac
+}
+
+# rex_wait <role> <out> — block until .done exists. Returns 75 instead if the
+# worker is waiting for a human: the lead has to say so, not sit on it.
+rex_wait() {
+  local role="$1" out="$2" pane pid why i
+  local d="$out/$role.done" b="$out/$role.blocked"
+  [ -f "$out/.block-$role" ] || die "nothing has been dispatched to '$role' yet"
+  rex_load_team "$out"
+  while [ ! -f "$d" ]; do
+    pane=$(cat "$out/.block-$role" 2>/dev/null) || die "the team was stopped while waiting for '$role'"
+    # Nothing else would ever write .done, or notice an answered prompt, if the
+    # supervisor died (a reboot, a killed process group). Make sure there is one
+    # before believing what the last one left behind.
+    pid=$(cat "$out/.sup-$role" 2>/dev/null || true)
+    if ! supervisor_alive "$pid"; then
+      [ -f "$d" ] || { rm -f "${out:?}/$role.blocked"; rex_start_supervisor "$role" "$pane" "$out"; }
+    fi
+    if [ -f "$b" ]; then
+      # outlast a supervisor tick, so a prompt answered a moment ago is not reported
+      i=0
+      while [ "$i" -lt 5 ] && [ -f "$b" ] && [ ! -f "$d" ]; do sleep 1; i=$((i+1)); done
+      if [ -f "$b" ] && [ ! -f "$d" ]; then
+        why=$(cat "$b" 2>/dev/null || true)
+        printf "${YELLOW}? %s IS WAITING FOR A HUMAN${NC}  %s\n" "$role" "$why" >&2
+        printf "  ${YELLOW}↳ It is alive, not failed. Tell the user to answer it in the %s pane, then run: %s wait %s${NC}\n" "$role" "$INVOKE" "$role" >&2
+        return 75
+      fi
+      continue
+    fi
+    sleep 1
+  done
+}
+
+# rex_refresh_banner <role> <out> — show a changed model on an idle pane. A pane
+# still showing a worker's output is left alone; its next run prints the model.
+rex_refresh_banner() {
+  local pane
+  rex_load_team "$2"
+  pane=$(awk -v r="$1" '$1==r{sub(/^pane=/, "", $2); print $2; exit}' "$2/PANES.md")
+  [ "$(cat "$2/.block-$1" 2>/dev/null)" != "$pane" ] || return 0
+  rex_probe "$pane"
+  if [ "$P_STATE" = ok ] && [ -z "$P_EXIT" ] && is_shell_name "$P_FG"; then
+    rex_cli send -s "$REX_SES" -b "$pane" "clear; cat $(shquote "$2/.banner-$1")" >/dev/null 2>&1 \
+      && rex_cli send-key -s "$REX_SES" -b "$pane" enter >/dev/null 2>&1 || true
+  fi
+}
+
+# =====================================================================
 # LAUNCH: build tmux structure; all workers run in the SHARED workspace.
 # =====================================================================
 launch() {
@@ -808,6 +1174,7 @@ cmd_dispatch() {
   pane=$(echo "$line"    | sed -E 's/.*pane=([^ ]+).*/\1/')
   harness=$(echo "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
   model=$(echo "$line"   | sed -E 's/.*model=(.+)$/\1/')   # model is last; may contain spaces
+  case "$pane" in block:*) rex_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out"; return ;; esac
   # VERIFY THE PANE IS STILL THERE before touching any state. PANES.md is written
   # once at launch, so it can outlive the pane it names (a human closed it,
   # `tmux kill-pane`, the window was closed). Without this check the dispatch
@@ -939,6 +1306,7 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
 # dispatch watchdog guarantees a .done appears within the timeout, so this can
 # never hang forever. Output is deliberately tiny and fixed-format.
 #   exit 0  -> success   nonzero -> the worker failed   124 -> timed out/hung
+#   exit 75 -> (Rex) alive, but waiting for a human to answer it in its pane
 # =====================================================================
 cmd_wait() {
   local role="${1:-}"
@@ -950,7 +1318,11 @@ cmd_wait() {
     || die "role '$role' not on the running team (no $role line in PANES.md)"
   # Block in this subprocess — NOT in the orchestrator's context. The watchdog
   # writes a 124 sentinel if the worker hangs, so this loop is bounded.
-  while [ ! -f "$d" ]; do sleep 2; done
+  if grep -q "^$role .*pane=block:" "$repo/.agent-out/PANES.md"; then
+    rex_wait "$role" "$repo/.agent-out" || return $?
+  else
+    while [ ! -f "$d" ]; do sleep 2; done
+  fi
   local ec sum
   ec=$(sed -n '1p' "$d"); sum=$(sed -n '2p' "$d")
   case "$ec" in
@@ -1086,7 +1458,10 @@ cmd_model() {
   # refresh the idle banner so the pane shows the new model (cosmetic but honest).
   local out="$repo/.agent-out"
   banner_for "$role" "$harness" "$model" > "$out/.banner-$role"
-  tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.banner-$role")" Enter 2>/dev/null || true
+  case "$pane" in
+    block:*) rex_refresh_banner "$role" "$out" ;;
+    *) tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.banner-$role")" Enter 2>/dev/null || true ;;
+  esac
 
   printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s  ${DIM}(next dispatch uses it; orchestrator context kept)${NC}\n" \
     "$role" "$harness" "$model" >&2
