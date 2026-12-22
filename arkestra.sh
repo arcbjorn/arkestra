@@ -1605,7 +1605,12 @@ cmd_wait() {
   if grep -q "^$role .*pane=block:" "$repo/.agent-out/PANES.md"; then
     rex_wait "$role" "$repo/.agent-out" || return $?
   else
-    while [ ! -f "$d" ]; do sleep 2; done
+    local mark="$repo/.agent-out/.current-$role"
+    [ -f "$d" ] || [ -f "$mark" ] || die "nothing has been dispatched to '$role' yet"
+    while [ ! -f "$d" ]; do
+      [ -f "$mark" ] || die "the team was stopped while waiting for '$role'"
+      sleep 2
+    done
   fi
   local ec sum
   ec=$(sed -n '1p' "$d"); sum=$(sed -n '2p' "$d")
