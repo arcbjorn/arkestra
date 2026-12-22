@@ -12,7 +12,7 @@
 # Kept to GNU Make 3.81 syntax — that is what macOS ships.
 
 SHELL := /bin/bash
-SCRIPTS := arkestra.sh install.sh
+SCRIPTS := arkestra.sh install.sh tests/run.sh
 
 .PHONY: help ci lint syntax test test-one install-hooks
 
@@ -21,8 +21,8 @@ help:
 	@echo "  make ci             syntax + lint + test (what CI runs)"
 	@echo "  make syntax         parse every script without executing it"
 	@echo "  make lint           shellcheck every script"
-	@echo "  make test           run the bats suite"
-	@echo "  make test-one F=x   run bats tests matching filter x"
+	@echo "  make test           run the bats suite, in parallel"
+	@echo "  make test-one F=x   run the test files or tests whose name matches x"
 	@echo "  make install-hooks  enable the repo-local git hooks"
 
 # Everything CI runs, in CI's order. Run this before pushing.
@@ -46,19 +46,15 @@ lint:
 	fi
 
 # The bats suite is hermetic: it stubs every agent CLI onto an isolated PATH and
-# HOME, so it never reads the real config or needs a CLI installed.
+# HOME, so it never reads the real config or needs a CLI installed. run.sh runs
+# the files side by side: most of their time is spent waiting, not computing.
 test:
-	@if ! command -v bats >/dev/null 2>&1; then \
-		echo "bats not installed." >&2; \
-		echo "  install: brew install bats-core | pacman -S bats" >&2; \
-		exit 1; \
-	fi
-	@bats tests/
+	@bash tests/run.sh
 
-# Run a subset, e.g. `make test-one F=registry`
+# Run a subset, by file or by test name: `make test-one F=registry`, `F='hung|stall'`
 test-one:
 	@test -n "$(F)" || { echo "usage: make test-one F=<filter>" >&2; exit 1; }
-	@bats tests/ --filter '$(F)'
+	@bash tests/run.sh '$(F)'
 
 # Point git at the repo-local hooks (conventional-commit + pre-commit lint).
 install-hooks:
