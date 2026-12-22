@@ -1,0 +1,409 @@
+#!/usr/bin/env bats
+#
+# THE COMMAND LINE: arguments, prompts, pre-flight, and what each command says
+#
+# Everything a person goes through before a team exists, plus the parts of
+# dispatch/wait/model/stop that need no live multiplexer. tmux and Rex are
+# stubbed, prompts are answered on stdin (ARKESTRA_NO_GUM=1, set by the helpers).
+#
+# shards: 3
+
+load helpers
+
+setup() {
+  arkestra_setup
+  make_repo
+  # Only stubs and system tools: which agent CLIs the developer has installed
+  # must not change what the pickers offer.
+  ln -s "$(command -v git)" "$BIN_DIR/git"
+  PATH="$BIN_DIR:/usr/bin:/bin"
+  stub_cli tmux 'exit 1'            # no server
+  stub_cli claude 'exit 0'
+  stub_cli opencode 'case "$1" in models) printf "good/model\nother/model\n" ;; esac'
+  stub_cli pi 'case "$1" in --list-models) printf "provider model\nopenai small\nopenai large\n" ;; esac'
+}
+teardown() { rm -rf "${REPO:?}"; arkestra_teardown; }
+
+ark() { ( cd "$REPO" && bash "$ARKESTRA" "$@" ); }
+# with <bash code> — run it in the repo with arkestra's functions loaded.
+with() { ( cd "$REPO" && bash -c "source '$ARKESTRA'; $1" ); }
+# team <line>... — pretend a team is running, with these PANES.md lines.
+team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PANES.md"; }
+
+# ---------------------------------------------------------------------------
+# help and arguments
+# ---------------------------------------------------------------------------
+
+@test "help names the command it was called as" {
+  ARKESTRA_INVOKE=ark run ark --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'ark dispatch <role> "<task>"'* ]]
+  # every placeholder was filled in
+  [[ "$output" != *"@"* ]]
+}
+
+@test "the links that install creates work like the script itself" {
+  # They used to look for the lead's brief and the installer next to the link.
+  # The code is copied: install.sh may offer to install packages, and links it.
+  stub_cli tmux '[ "$1" = -V ] && echo "tmux 3"'
+  local copy="$FAKE_HOME/src"; mkdir -p "$copy"
+  cp "$ARKESTRA" "$(dirname "$ARKESTRA")"/install.sh "$(dirname "$ARKESTRA")"/ORCHESTRATOR*.md "$copy/"
+  run bash "$copy/install.sh" </dev/null
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -L "$HOME/.local/bin/ark" ]
+  [[ "$output" != *'\033'* ]]              # colors, not their codes
+  # a link to the link, and a relative one, as package managers make them
+  ln -s ark "$HOME/.local/bin/ark2"
+  run "$HOME/.local/bin/ark2" install </dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"arkestra install"* ]]
+  run bash -c "source '$HOME/.local/bin/ark2'; self_dir"
+  [ "$(cd "$output" && pwd -P)" = "$(cd "$copy" && pwd -P)" ]
+  run "$HOME/.local/bin/ark" --help
+  [[ "$output" == *'ark dispatch <role> "<task>"'* ]]
+  # uninstall takes them away again
+  run bash -c "printf 'y\n' | '$HOME/.local/bin/ark' uninstall"
+  [ ! -e "$HOME/.local/bin/ark" ] && [ ! -e "$HOME/.local/bin/arkestra" ]
+  [ ! -d "$HOME/.config/arkestra" ]
+  [ -f "$copy/arkestra.sh" ]
+}
+
+@test "an unknown argument is named, and nothing is asked" {
+  run ark coding --frobnicate </dev/null
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown arg '--frobnicate'"* ]]
+}
+
+@test "an option without its value says which one" {
+  local o
+  for o in --name --orch --mux --coding; do
+    run ark "$o" </dev/null
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$o needs a "* ]] || { echo "$o: $output"; return 1; }
+  done
+}
+
+@test "a mistyped --orch is rejected before the first question" {
+  run ark coding --orch gemini </dev/null
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--orch must be claude or codex (got 'gemini')"* ]]
+  [[ "$output" != *"team name"* ]]
+}
+
+@test "launching outside a git repo is refused" {
+  run bash -c "cd '$FAKE_HOME' && bash '$ARKESTRA' coding </dev/null"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"run inside a git repository"* ]]
+}
+
+@test "roles come out in a fixed order, once each" {
+  run with 'order_roles git coding arch coding bogus'
+  [ "$output" = "arch coding git" ]
+}
+
+@test "no command ever fails without a word" {
+  # `set -e` ends the script at the first failing pipeline, silently. Whatever goes
+  # wrong, the person (or the lead) has to be told something.
+  try() {
+    run ark "$@" </dev/null
+    [ "$status" -eq 0 ] || [ -n "$output" ] || { echo "exit $status, no output: $*"; return 1; }
+  }
+  all() {
+    try dispatch; try dispatch impl; try dispatch impl task; try dispatch nope task
+    try wait; try wait impl; try wait nope
+    try model; try model impl; try model impl m; try model nope m; try model impl pi
+    try set; try set nope; try set impl
+    try sessions; try sessions nope; try stop; try stop --current; try stop --all
+  }
+  all                                                       # no team, no files
+  team; all                                                 # an empty team file
+  team 'impl    pane=%1  harness=pi  model=m'; all          # its tmux is gone
+  team 'impl    pane=block:x  harness=pi  model=m'; all     # its Rex is gone
+  stub_cli tmux 'case "$1" in list-sessions) echo other-1 ;; attach) echo "not a terminal" >&2; exit 1 ;; *) exit 1 ;; esac'
+  all                                                       # a session, but not ours
+}
+
+# ---------------------------------------------------------------------------
+# prompts
+# ---------------------------------------------------------------------------
+
+@test "a list accepts a number or a typed value" {
+  run with 'printf "2\n" | ui_choose pick "$(printf "one\ntwo\nthree")" 2>/dev/null'
+  [ "$output" = "two" ]
+  run with 'printf "my/own-model\n" | ui_choose pick "$(printf "one\ntwo")" 2>/dev/null'
+  [ "$output" = "my/own-model" ]
+  # nothing there: nothing chosen, rather than some other row
+  run with 'printf "9\n" | ui_choose pick "$(printf "one\ntwo")" 2>/dev/null'
+  [ -z "$output" ]
+}
+
+@test "the lead is Claude unless Codex is picked" {
+  run with 'printf "\n" | pick_orchestrator 2>/dev/null'
+  [ "$output" = "claude" ]
+  run with 'printf "2\n" | pick_orchestrator 2>/dev/null'
+  [ "$output" = "codex" ]
+  run with 'pick_orchestrator codex </dev/null'
+  [ "$output" = "codex" ]
+}
+
+@test "a team gets the lowest free number of its repo" {
+  stub_cli tmux 'case "$*" in "has-session -t =proj-1"|"has-session -t =proj-2") exit 0 ;; esac; exit 1'
+  run with 'SESSION_PREFIX=proj; printf "\n" | resolve_session "" 2>/dev/null'
+  [ "$output" = "proj-3" ]
+}
+
+@test "a team name that is taken is refused, on either multiplexer" {
+  stub_cli tmux 'case "$*" in "has-session -t =proj-api") exit 0 ;; esac; exit 1'
+  run with 'SESSION_PREFIX=proj; resolve_session api'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"a team named 'proj-api' is already running"* ]]
+  run with 'SESSION_PREFIX=proj; MUX=rex; rex_sessions() { printf "session:1\tproj-api\n"; }; resolve_session api'
+  [ "$status" -ne 0 ]
+  # a name that merely starts the same is free
+  run with 'SESSION_PREFIX=proj; MUX=rex; rex_sessions() { printf "session:1\tproj-api\n"; }; resolve_session ap'
+  [ "$output" = "proj-ap" ]
+}
+
+# ---------------------------------------------------------------------------
+# workspace
+# ---------------------------------------------------------------------------
+
+@test "Enter keeps the team in the current checkout" {
+  run with "printf '\n' | pick_workspace '$REPO' 2>/dev/null"
+  [ "$output" = "$REPO" ]
+}
+
+@test "picking a branch checks it out; throwaway agent branches are not offered" {
+  git -C "$REPO" branch feature
+  git -C "$REPO" branch agents/123
+  run with "printf '\n' | pick_workspace '$REPO'"
+  [[ "$output" == *"feature"* ]]
+  [[ "$output" != *"agents/123"* ]]
+  run with "printf '2\n' | pick_workspace '$REPO' 2>/dev/null"
+  [ "$output" = "$REPO" ]
+  [ "$(git -C "$REPO" symbolic-ref --short HEAD)" = "feature" ]
+}
+
+@test "a new worktree gets its own branch and leaves the checkout alone" {
+  run with "printf '2\n' | pick_workspace '$REPO' 2>/dev/null"
+  [[ "$output" == "$REPO/.worktrees/agents-"* ]]
+  [ -f "$output/f.txt" ]
+  [[ "$(git -C "$output" symbolic-ref --short HEAD)" == agents/* ]]
+  [ "$(git -C "$REPO" symbolic-ref --short HEAD)" = "master" ]
+}
+
+@test "a detached HEAD can be worked on in a new worktree" {
+  git -C "$REPO" checkout -q --detach
+  run with "printf '3\n' | pick_workspace '$REPO' 2>/dev/null"
+  [[ "$output" == "$REPO/.worktrees/agents-"* ]]
+  [ "$(git -C "$output" rev-parse HEAD)" = "$(git -C "$REPO" rev-parse HEAD)" ]
+}
+
+@test "the scratch folders are ignored once, below what was there" {
+  printf 'node_modules' > "$REPO/.gitignore"        # no newline at the end
+  with "ensure_gitignore '$REPO'; ensure_gitignore '$REPO'"
+  grep -qx 'node_modules' "$REPO/.gitignore"
+  [ "$(grep -cx '.agent-out/' "$REPO/.gitignore")" -eq 1 ]
+}
+
+# ---------------------------------------------------------------------------
+# pre-flight
+# ---------------------------------------------------------------------------
+
+@test "a model comes from the flag, then the saved setting, then the CLI" {
+  mkdir -p "$HOME/.config/opencode"
+  printf '{ "model": "good/model" }\n' > "$HOME/.config/opencode/opencode.jsonc"
+  run with 'probe coding <<< y; echo "got=$RESOLVED_coding"'
+  [[ "$output" == *"cli"*"got=good/model"* ]]
+  with 'conf_set coding opencode other/model'
+  run with 'probe coding <<< y; echo "got=$RESOLVED_coding"'
+  [[ "$output" == *"config"*"got=other/model"* ]]
+  run with 'OVR_coding=good/model; probe coding <<< y; echo "got=$RESOLVED_coding"'
+  [[ "$output" == *"flag"*"got=good/model"* ]]
+}
+
+@test "one unavailable model blocks the whole launch and suggests others" {
+  run with 'OVR_coding=gone/model; OVR_impl=openai/small; probe "coding impl" <<< y'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"gone/model"*"not available for opencode"*"good/model"* ]]
+  [[ "$output" == *"nothing launched"* ]]
+  [[ "$output" != *"launch this team?"* ]]
+}
+
+@test "anything but yes at the last question cancels" {
+  local a
+  for a in "" n x; do
+    run with "OVR_coding=good/model; probe coding <<< '$a'"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"cancelled"* ]]
+  done
+}
+
+# ---------------------------------------------------------------------------
+# set, model
+# ---------------------------------------------------------------------------
+
+@test "set saves the harness and model that were picked" {
+  # harnesses found: opencode, pi. Then pi's models: openai/small, openai/large.
+  ( cd "$REPO" && printf '2\n2\n' | bash "$ARKESTRA" set coding 2>/dev/null )
+  grep -qx 'coding pi openai/large' "$HOME/.config/arkestra/agents.conf"
+}
+
+@test "set takes a model the CLI does not list" {
+  ( cd "$REPO" && printf '1\nmy/preview\n' | bash "$ARKESTRA" set coding 2>/dev/null )
+  grep -qx 'coding opencode my/preview' "$HOME/.config/arkestra/agents.conf"
+}
+
+@test "set refuses a role that does not exist" {
+  run ark set designer </dev/null
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"arch coding impl logs git"* ]]
+}
+
+@test "model changes one role: the model alone, or the harness with it" {
+  team 'coding  pane=%1  harness=opencode  model=good/model' 'git     pane=%2  harness=pi  model=openai/small'
+  ark model coding other/model 2>/dev/null
+  grep -qx 'coding  pane=%1  harness=opencode  model=other/model' "$REPO/.agent-out/PANES.md"
+  ark model coding pi openai/large 2>/dev/null
+  grep -qx 'coding  pane=%1  harness=pi  model=openai/large' "$REPO/.agent-out/PANES.md"
+  # the harness alone asks for one of ITS models
+  ( cd "$REPO" && printf '1\n' | bash "$ARKESTRA" model coding opencode 2>/dev/null )
+  grep -qx 'coding  pane=%1  harness=opencode  model=good/model' "$REPO/.agent-out/PANES.md"
+  grep -qx 'git     pane=%2  harness=pi  model=openai/small' "$REPO/.agent-out/PANES.md"
+}
+
+@test "model asks for whatever was left out" {
+  team 'coding  pane=%1  harness=opencode  model=good/model' 'git     pane=%2  harness=pi  model=openai/small'
+  # role 2 (git), harness 2 (pi), model 3: after the current one, the others
+  ( cd "$REPO" && printf '2\n2\n2\n' | bash "$ARKESTRA" model 2>/dev/null )
+  grep -qx 'git     pane=%2  harness=pi  model=openai/large' "$REPO/.agent-out/PANES.md"
+}
+
+@test "model refuses a role that is not on the team" {
+  team 'git     pane=%2  harness=pi  model=openai/small'
+  run ark model coding x
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"'coding' not on the running team"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# dispatch, wait
+# ---------------------------------------------------------------------------
+
+@test "every task asks for a summary; only git gets the commit rule" {
+  run with 'compose_task impl "add a flag"'
+  [[ "$output" == "add a flag"* ]]
+  [[ "$output" == *"SUMMARY:"* ]]
+  [[ "$output" != *"COMMIT RULE"* ]]
+  run with 'compose_task git "commit all"'
+  [[ "$output" == *"COMMIT RULE"*"SUMMARY:"* ]]
+}
+
+@test "dispatch without a task, or without a team, says so" {
+  run ark dispatch impl
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'dispatch <role> "<task>"'* ]]
+  run ark dispatch impl "task"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is the team running?"* ]]
+}
+
+@test "wait tells a prompt, a hang and a failure apart, and keeps the exit code" {
+  team 'impl    pane=%1  harness=pi  model=m'
+  local d="$REPO/.agent-out/impl.done"
+  printf '124\nBLOCKED: waiting on a login/auth prompt after 90s\n' > "$d"
+  run ark wait impl
+  [ "$status" -eq 124 ]
+  [[ "$output" == *"BLOCKED ON A PROMPT"*"login/auth"* ]]
+  printf '124\nSTALL: pane unchanged for 90s\n' > "$d"
+  run ark wait impl
+  [ "$status" -eq 124 ]
+  [[ "$output" == *"TIMED OUT/HUNG"* ]]
+  printf '3\ntests are red\n' > "$d"
+  run ark wait impl
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"FAILED (exit 3)"*"tests are red"* ]]
+}
+
+@test "on failure Claude is told to stop, Codex to decide" {
+  team 'impl    pane=%1  harness=pi  model=m'
+  printf '1\nbroke\n' > "$REPO/.agent-out/impl.done"
+  run ark wait impl
+  [[ "$output" == *"HALT"* ]]
+  ARKESTRA_ORCH=codex run ark wait impl
+  [[ "$output" == *"Decide next step"* ]]
+  [[ "$output" != *"HALT"* ]]
+}
+
+@test "wait before any dispatch says so instead of hanging" {
+  team 'impl    pane=%1  harness=pi  model=m'
+  run ark wait impl
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"nothing has been dispatched to 'impl' yet"* ]]
+}
+
+@test "wait refuses a role that is not on the team" {
+  team 'impl    pane=%1  harness=pi  model=m'
+  run ark wait logs
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"'logs' not on the running team"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# stop, sessions
+# ---------------------------------------------------------------------------
+
+@test "stop and sessions with nothing running are not errors" {
+  run ark stop
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no running sessions"* ]]
+  run ark sessions
+  [ "$status" -eq 0 ]
+}
+
+@test "stop does not guess between --all and --current" {
+  run ark stop --all --current
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"cannot be combined"* ]]
+}
+
+@test "a Rex team and a tmux session of the same name are told apart" {
+  local both='list_sessions() { echo proj-1; }; rex_label() { echo proj-1; }; rex_team_field() { echo /w; }
+    tmux() { case "$1" in list-windows) echo w0 ;; *) echo 1 ;; esac; }
+    teams=$(printf "session:abc\nproj-1")'
+  run with "$both; printf '1\n' | team_pick stop \"\$teams\" 2>/dev/null"
+  [ "$output" = "session:abc" ]
+  run with "$both; printf '2\n' | team_pick stop \"\$teams\" 2>/dev/null"
+  [ "$output" = "proj-1" ]
+}
+
+@test "what stopping would destroy is spelled out, and kept without a yes" {
+  git -C "$REPO" worktree add -q -b agents/w "$REPO/.worktrees/agents-w" master
+  echo wip > "$REPO/.worktrees/agents-w/wip.txt"
+  run with "cleanup_arkestra_repo '$REPO' 0 0 </dev/null"
+  [[ "$output" == *"agents-w"*"1 uncommitted file(s)"*"unrecoverable"* ]]
+  [[ "$output" == *"kept"* ]]
+  [ -f "$REPO/.worktrees/agents-w/wip.txt" ]
+}
+
+# ---------------------------------------------------------------------------
+# reading Rex's JSON (without jq)
+# ---------------------------------------------------------------------------
+
+@test "ids are read from Rex's answers, spread out or on one line" {
+  local wide='{
+  "session_id": "session:aa",
+  "anchor_id": "block:zz",
+  "block_ids": [
+    "block:bb"
+  ]
+}' tight='{"session_id":"session:aa","anchor_id":"block:zz","block_ids":["block:bb"]}' j
+  for j in "$wide" "$tight"; do
+    export j
+    run with 'printf "%s\n" "$j" | json_field session_id'
+    [ "$output" = "session:aa" ]
+    # the new block, not the one it was split from
+    run with 'printf "%s\n" "$j" | rex_first_block'
+    [ "$output" = "block:bb" ]
+  done
+}
