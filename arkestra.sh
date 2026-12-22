@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 #
-# arkestra.sh - launch a tmux structure of CLI coding agents orchestrated by
-# Claude (or Codex), coordinated via file sentinels. Invoked as `arkestra` / `ark`.
+# arkestra.sh - launch a team of CLI coding agents in Rex (or tmux), orchestrated
+# by Claude (or Codex), coordinated via file sentinels. Invoked as `arkestra` / `ark`.
 #
 # Design (all pieces proven standalone before assembly):
 #   - orchestrator = Claude (default) or Codex, always left half of window 0;
 #     each gets a composed brief + roster (chosen at launch / --orch)
 #   - workers run HEADLESS (narration + diffs stream to pane, process exits,
-#     writes .agent-out/<role>.done with exit code). Zoom any pane: Ctrl-b z.
+#     .agent-out/<role>.done gets the exit code). Zoom any pane to watch it.
+#   - TWO MULTIPLEXERS: Rex is used whenever its server is reachable, tmux
+#     otherwise (see select_mux). The role's pane id says which one a team runs
+#     on (block:... = Rex, %N = tmux), so every later command follows the team.
 #   - all workers share ONE workspace (picked at launch); the orchestrator
 #     sequences writers (two editors on one tree collide); readers run parallel
 #   - PRE-FLIGHT PROBE: resolve model (override or CLI's own config default),
@@ -16,7 +19,7 @@
 #
 # Layout: orch always pane 0 left half.
 #   <=2 workers -> single window (orch left, workers stacked right, main-vertical)
-#   >2 workers  -> orch+worker1 in w0; remaining workers 2-per-window (Ctrl-b n)
+#   >2 workers  -> orch+worker1 in w0; remaining workers 2-per-window
 #
 # Roles (fixed priority, unused skipped, no gaps):
 #   1 arch    codex     architecture / 2nd opinion
@@ -194,7 +197,13 @@ path_under_root() {
 }
 
 # auto_name -> lowest free <repo>-<N>
-auto_name() { local i=1; while tmux has-session -t "=${SESSION_PREFIX}-$i" 2>/dev/null; do i=$((i+1)); done; echo "$i"; }
+auto_name() { local i=1; while session_exists "${SESSION_PREFIX}-$i"; do i=$((i+1)); done; echo "$i"; }
+
+# session_exists <name> — is the name taken on the multiplexer we launch on?
+session_exists() {
+  if [ "$MUX" = rex ]; then rex_sessions | cut -f2- | grep -qxF -- "$1"
+  else tmux has-session -t "=$1" 2>/dev/null; fi
+}
 
 # resolve_session [name] -> echoes a UNIQUE session name. Given a name, uses
 # <repo>-<name> (must be free). Otherwise prompts (default = next free number).
@@ -206,7 +215,7 @@ resolve_session() {
     [ -n "$want" ] || want="$def"
   fi
   local n="${SESSION_PREFIX}-${want}"
-  tmux has-session -t "=$n" 2>/dev/null && die "a team named '$n' is already running (stop it first, or pick another name)"
+  session_exists "$n" && die "a team named '$n' is already running (stop it first, or pick another name)"
   echo "$n"
 }
 
@@ -661,30 +670,16 @@ ensure_gitignore() {
 }
 
 # =====================================================================
-# REX BACKEND
+# MULTIPLEXER: Rex first, tmux as the fallback
 # =====================================================================
-# Same contract as tmux (PANES.md, .agent-out/<role>.done and .out), reached
-# differently. On tmux a dispatch TYPES a command into a shell and infers the
-# outcome. On Rex the worker IS the pane's process, so:
-#   - the exit code is the program's own, reported by the server
-#   - .out is the pane's text: no script(1), no typescript, no de-ANSI pass
-#   - closing the pane kills the worker and its children, however stuck they are
-#     (only a process that moved to a session of its own, setsid, outlives it)
-#   - a worker waiting on a prompt stays alive and a human can answer it
-# The price: Rex cannot restart a program in an existing pane, so each dispatch
-# opens a new pane in the old one's place and records the new id in PANES.md.
-#
-# Scratch files, all in .agent-out:
-#   REX              session, server and rex binary of the team
-#   .run-<role>.sh   the program the worker pane runs
-#   .block-<role>    pane of the current run; a supervisor whose pane is no
-#                    longer named here has been superseded and writes nothing
-#   .sup-<role>      pid of that run's supervisor
-#   <role>.blocked   present while the worker waits for a human; holds the reason
-
+# A team runs on Rex whenever a Rex server on this machine answers, and on tmux
+# otherwise. ARKESTRA_MUX=rex|tmux (or --mux) forces one. Only LAUNCH decides:
+# after that the pane ids in PANES.md say which multiplexer a team lives on, so
+# dispatch/wait/model follow the team whatever the variable says later.
+MUX="tmux"            # set by select_mux at launch
 REX_MIN_API=18        # oldest server API revision this was tested against
 REX_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/arkestra/rex"   # one file per team
-REX_BIN=""; REX_ENDPOINT=""; REX_SES=""; REX_OWN=""
+REX_BIN=""; REX_ENDPOINT=""; REX_SES=""; REX_WHY=""; REX_OWN=""
 
 # rex_find_bin — path of Superlogical's rex. Unrelated programs share the name
 # (a Perl deploy tool, an old GNU one), so ask it for its API revision.
@@ -712,23 +707,62 @@ json_field() {
 rex_first_block() { tr -d '\n' | sed -n 's/.*"block_ids": *\[ *"\(block:[^"]*\)".*/\1/p'; }
 
 # rex_detect [autostart] — is there a usable Rex server? Sets REX_BIN and
-# REX_ENDPOINT. By default it never STARTS a server: looking for Rex
+# REX_ENDPOINT, or REX_WHY. By default it never STARTS a server: looking for Rex
 # must not be the thing that launches it.
 rex_detect() {
   local who api
-  REX_ENDPOINT=""
-  REX_BIN=$(rex_find_bin) || return 1
+  REX_WHY=""; REX_ENDPOINT=""
+  REX_BIN=$(rex_find_bin) || { REX_WHY="the rex command is not on PATH"; return 1; }
   who=$("$REX_BIN" --autostart="${1:-false}" --timeout 5s whoami --json 2>/dev/null) \
-    || return 1
+    || { REX_WHY="no Rex server is running"; return 1; }
   REX_ENDPOINT=$(printf '%s\n' "$who" | json_field endpoint)
   api=$(printf '%s\n' "$who" | json_field api_revision)
   # the panes have to run where the repo is
   case "$REX_ENDPOINT" in unix://*) : ;;
-    *) return 1 ;; esac
+    *) REX_WHY="the Rex server at ${REX_ENDPOINT:-?} is not on this machine"; return 1 ;; esac
   case "$api" in ""|*[!0-9]*) api=0 ;; esac
   [ "$api" -ge "$REX_MIN_API" ] \
-    || return 1
+    || { REX_WHY="the Rex server is too old (API $api, need $REX_MIN_API)"; return 1; }
 }
+
+# select_mux — decide where this launch goes. Sets MUX.
+select_mux() {
+  case "${ARKESTRA_MUX:-auto}" in
+    rex)  rex_detect true || die "cannot use Rex: $REX_WHY"; MUX=rex ;;
+    tmux) command -v tmux >/dev/null 2>&1 || die "tmux is not installed"; MUX=tmux ;;
+    auto)
+      if rex_detect; then MUX=rex
+      elif command -v tmux >/dev/null 2>&1; then
+        MUX=tmux
+        # silent when Rex simply is not there; explain when it is but was passed over
+        [ -z "$REX_BIN" ] || printf "  ${YELLOW}!${NC} ${DIM}using tmux: %s${NC}\n" "$REX_WHY" >&2
+      elif [ -n "$REX_BIN" ] && rex_detect true; then MUX=rex      # the only option: start it
+      else die "needs Rex (https://www.superlogical.com/rex) or tmux — $REX_WHY"; fi ;;
+    *) die "the multiplexer must be rex, tmux or auto (got '$ARKESTRA_MUX')" ;;
+  esac
+}
+
+# =====================================================================
+# REX BACKEND
+# =====================================================================
+# Same contract as tmux (PANES.md, .agent-out/<role>.done and .out), reached
+# differently. On tmux a dispatch TYPES a command into a shell and infers the
+# outcome. On Rex the worker IS the pane's process, so:
+#   - the exit code is the program's own, reported by the server
+#   - .out is the pane's text: no script(1), no typescript, no de-ANSI pass
+#   - closing the pane kills the worker and its children, however stuck they are
+#     (only a process that moved to a session of its own, setsid, outlives it)
+#   - a worker waiting on a prompt stays alive and a human can answer it
+# The price: Rex cannot restart a program in an existing pane, so each dispatch
+# opens a new pane in the old one's place and records the new id in PANES.md.
+#
+# Scratch files, all in .agent-out:
+#   REX              session, server and rex binary of the team
+#   .run-<role>.sh   the program the worker pane runs
+#   .block-<role>    pane of the current run; a supervisor whose pane is no
+#                    longer named here has been superseded and writes nothing
+#   .sup-<role>      pid of that run's supervisor
+#   <role>.blocked   present while the worker waits for a human; holds the reason
 
 # rex_sessions — "session:<id> TAB <label>" for every session on the server.
 rex_sessions() {
@@ -771,6 +805,76 @@ rex_open() {
 rex_open_idle() {
   rex_open "$1" "${2%/.agent-out}" "$3" "$4" -- \
     sh -c "cat $(shquote "$2/.banner-$1") 2>/dev/null; exec $(shquote "${SHELL:-/bin/sh}")"
+}
+
+# launch_rex <roles> <repo> <workspace> <orch_cmd> — one Rex session per team.
+launch_rex() {
+  local roles="$1" repo="$2" ws="$3" orch_cmd="$4" out="$3/.agent-out"
+  local r v made orch pane label model harness
+  # A new worktree does not have the repo's uncommitted .gitignore entry, and our
+  # scratch files must not make it look like it holds unsaved work.
+  echo '*' > "$out/.gitignore"
+  for r in $roles; do
+    eval "model=\${RESOLVED_$r}"; eval "harness=\${RESOLVED_H_$r}"
+    banner_for "$r" "$harness" "$model" > "$out/.banner-$r"
+  done
+
+  # A Rex pane gets a fresh login environment, not ours. Hand over the PATH that
+  # passed pre-flight and arkestra's own settings, or `arkestra dispatch` could
+  # be missing, or behave differently, in the orchestrator's shell.
+  {
+    echo '#!/usr/bin/env bash'
+    printf 'export PATH=%s\n' "$(shquote "$PATH")"
+    # a pane is not told when it runs on a server other than the default one
+    printf 'export REX_SERVER=%s\n' "$(shquote "$REX_ENDPOINT")"
+    # REX_* is hidden from the commands some orchestrators run (Codex); `stop`
+    # needs to know which pane it is in.
+    echo 'export ARKESTRA_BLOCK="${REX_BLOCK:-}"'
+    for v in ARKESTRA_INVOKE ARKESTRA_STALL ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT \
+             XDG_CONFIG_HOME XDG_STATE_HOME; do
+      eval "r=\${$v:-}"
+      if [ -n "$r" ]; then printf 'export %s=%s\n' "$v" "$(shquote "$r")"; fi
+    done
+    echo 'trap : INT'      # Ctrl-C ends the orchestrator, not the pane
+    printf 'clear\n%s\nexec %s\n' "$orch_cmd" "$(shquote "${SHELL:-/bin/sh}")"
+  } > "$out/.orch.sh"
+
+  set -- $roles
+  label="orch·$1"; if [ "$#" -eq 2 ]; then label="${label}·$2"; fi
+  made=$(rex_cli new "$SESSION" --window "$label" -c "$ws" --interactive --json -- bash "$out/.orch.sh") \
+    || die "Rex could not create the session"
+  REX_SES=$(printf '%s\n' "$made" | json_field session_id)
+  orch=$(printf '%s\n' "$made" | rex_first_block)
+  [ -n "$REX_SES" ] && [ -n "$orch" ] || die "Rex returned no session or pane id"
+  printf 'session=%s\nserver=%s\nbin=%s\n' "$REX_SES" "$REX_ENDPOINT" "$REX_BIN" > "$out/REX"
+  # Rex sessions carry no metadata of ours, so remember what this one is for.
+  # `stop` only ever touches sessions that have a file here.
+  mkdir -p "$REX_STATE"
+  printf 'root=%s\nworkspace=%s\n' "$repo" "$ws" > "$REX_STATE/${REX_SES#session:}"
+
+  rex_place() {  # role  place  anchor -> sets pane, records it in PANES.md
+    pane=$(rex_open_idle "$1" "$out" "$2" "$3") || {
+      rex_cli kill "$REX_SES" >/dev/null 2>&1 || true
+      rm -f "${REX_STATE:?}/${REX_SES#session:}"
+      die "Rex could not open a pane for '$1' — nothing launched"
+    }
+    eval "model=\${RESOLVED_$1}"; eval "harness=\${RESOLVED_H_$1}"
+    printf '%-7s pane=%s  harness=%s  model=%s\n' "$1" "$pane" "$harness" "$model" >> "$out/PANES.md"
+  }
+  rex_place "$1" right "$orch"
+  if [ "$#" -eq 2 ]; then rex_place "$2" below "$pane"
+  else
+    shift
+    while [ "$#" -gt 0 ]; do
+      rex_place "$1" "tab:$1${2:+·$2}" ""
+      shift
+      if [ "$#" -gt 0 ]; then rex_place "$1" right "$pane"; shift; fi
+    done
+  fi
+
+  ui_title "team launched" "in Rex"
+  printf "  ${GREEN}✓${NC} session  ${B}%s${NC}  ${GRAY}(in Rex's session list, or: %s attach %s)${NC}\n" "$SESSION" "$INVOKE" "$SESSION" >&2
+  printf "  ${GRAY}·${NC} stop     ${DIM}%s stop${NC}\n" "$INVOKE" >&2
 }
 
 # rex_probe <pane> — one snapshot of a pane, in one round trip. Sets:
@@ -1151,7 +1255,8 @@ rex_cleanup_team() {
 }
 
 # =====================================================================
-# LAUNCH: build tmux structure; all workers run in the SHARED workspace.
+# LAUNCH: compose the brief, then build the panes (launch_rex, or the tmux
+# half below); all workers run in the SHARED workspace.
 # =====================================================================
 launch() {
   local roles="$1" repo="$2" ws="$3"
@@ -1189,7 +1294,7 @@ launch() {
   # (selected orchestrator brief + this team's roster) via each CLI's native
   # instruction surface. Claude has a system-prompt file flag. Codex runs in
   # auto mode (-a never) with full filesystem access so it can control the
-  # tmux socket for dispatch/model/stop, and uses
+  # multiplexer's socket for dispatch/model/stop, and uses
   # invocation-scoped developer_instructions so the TUI stays idle for the
   # human's actual first task instead of arkestra's control brief.
   local orch_cmd
@@ -1197,6 +1302,13 @@ launch() {
     codex)  orch_cmd="ARKESTRA_ORCH=codex codex -a never -s danger-full-access -c developer_instructions=\"\$(cat $(shquote "$brief"))\"" ;;
     *)      orch_cmd="claude --append-system-prompt-file $(shquote "$brief")" ;;
   esac
+
+  # Retire an earlier Rex team in this workspace: without these its supervisors
+  # stand down instead of reporting into the new team's files.
+  local r
+  for r in $PRIORITY; do rm -f "${out:?}/.block-$r" "${out:?}/.sup-$r" "${out:?}/$r.blocked"; done
+  rm -f "${out:?}/REX"
+  if [ "$MUX" = rex ]; then launch_rex "$roles" "$repo" "$ws" "$orch_cmd"; return; fi
 
   # SESSION is already a unique name (resolve_session); do NOT kill siblings.
   # Start the orchestrator as the pane command instead of typing it with
@@ -2016,7 +2128,6 @@ main() {
     install) exec bash "$(cd "$(dirname "$0")" && pwd)/install.sh" ;;
     uninstall) exec bash "$(cd "$(dirname "$0")" && pwd)/install.sh" --uninstall ;;
   esac
-  command -v tmux >/dev/null 2>&1 || die "tmux is required"
   git rev-parse --git-dir >/dev/null 2>&1 || die "run inside a git repository"
   local repo; repo=$(git rev-parse --show-toplevel)
 
@@ -2026,6 +2137,7 @@ main() {
     case "$1" in
       --name) shift; [ "$#" -gt 0 ] || die "--name needs a value"; name="$1" ;;
       --orch) shift; [ "$#" -gt 0 ] || die "--orch needs a value (claude|codex)"; orch="$1" ;;
+      --mux) shift; [ "$#" -gt 0 ] || die "--mux needs a value (rex|tmux)"; ARKESTRA_MUX="$1" ;;
       --start) start=1 ;;
       --arch|--coding|--impl|--logs|--git)
         local rr="${1#--}"; shift; [ "$#" -gt 0 ] || die "--$rr needs a model"
@@ -2048,6 +2160,7 @@ main() {
   case "$orch" in ""|claude|codex) : ;;
     *) die "--orch must be claude or codex (got '$orch')" ;; esac
 
+  select_mux                                 # Rex if usable, else tmux
   SESSION=$(resolve_session "$name")         # unique <repo>-<name|N>; no collision
   ORCH=$(pick_orchestrator "$orch")          # claude (default) or codex for pane 0
   command -v "$ORCH" >/dev/null 2>&1 || die "$ORCH (orchestrator) is required"
@@ -2058,6 +2171,7 @@ main() {
   # --start: jump straight into the team. Inside an existing tmux client we must
   # switch-client (attach refuses to nest); from a plain shell, attach.
   if [ "$start" -eq 1 ]; then
+    if [ "$MUX" = rex ]; then rex_show "$REX_SES" "$SESSION"; return; fi
     if [ -n "${TMUX:-}" ]; then exec tmux switch-client -t "=$SESSION"
     else exec tmux attach -t "=$SESSION"; fi
   fi
