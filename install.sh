@@ -18,12 +18,26 @@ note() { printf "  ${YELLOW}note${NC}  %s\n" "$*"; }
 
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/arkestra"
 
+# How arkestra finds Rex, and its HARNESS REGISTRY of worker CLIs, come from
+# arkestra.sh itself (sourced, not executed — a BASH_SOURCE guard keeps main from
+# running), so what is checked here cannot drift from what a launch really does.
+. "$(cd "$(dirname "$0")" && pwd)/arkestra.sh"
+
 # ---- uninstall: remove arkestra's OWN files only (not the agent CLIs, not the
 # submodule). Kills any running session first. ----
 if [ "${1:-}" = "--uninstall" ]; then
   printf "${BLUE}arkestra uninstall${NC} — removing arkestra's own files.\n"
   if command -v tmux >/dev/null 2>&1 && tmux has-session -t arkestra 2>/dev/null; then
     tmux kill-session -t arkestra && ok "killed running 'arkestra' session"
+  fi
+  # The list of Rex sessions that are ours. Running teams are left alone: they may
+  # hold agent work, and `arkestra stop` is what checks for that.
+  STATE_DIR="${REX_STATE%/rex}"
+  if [ -d "$STATE_DIR" ]; then
+    rex_look
+    if [ -n "$REX_ENDPOINT" ] && [ -n "$(rex_teams)" ]; then
+      note "teams are still running in Rex — end them with 'arkestra stop', then uninstall again."
+    else rm -rf "${STATE_DIR:?}" && ok "removed $STATE_DIR"; fi
   fi
   if [ -d "$CONF_DIR" ]; then
     printf "  remove config dir %s ? [y/N] " "$CONF_DIR"; read -r a || true
@@ -66,9 +80,17 @@ esac
 printf "${BLUE}arkestra install${NC}  platform: %s  package manager: %s\n\n" \
   "$PLATFORM" "${PM:-none found}"
 
+# ---- multiplexer: Rex is preferred, tmux is the fallback. One is enough. ----
+HAVE_REX=0
+if rex_detect; then ok "rex (server running) — teams launch in Rex"; HAVE_REX=1
+elif [ -n "$REX_BIN" ]; then note "rex is installed, but $REX_WHY — teams launch in tmux until that changes"
+else note "rex not found ${GRAY}-> https://www.superlogical.com/rex${NC} (preferred; tmux is used without it)"; fi
+
 # ---- system deps a package manager CAN provide ----
+# tmux, and script(1) which gives tmux workers a pseudo-terminal, are only
+# required when Rex is not usable.
 SYS_MISSING=""
-for dep in tmux git script; do
+for dep in git tmux script; do
   if command -v "$dep" >/dev/null 2>&1; then
     case "$dep" in
       tmux)   ver="$(tmux -V 2>/dev/null)" ;;
@@ -76,16 +98,13 @@ for dep in tmux git script; do
       *)      ver="$($dep --version 2>/dev/null | head -1)" ;;
     esac
     ok "$dep ($ver)"
+  elif [ "$HAVE_REX" = 1 ] && [ "$dep" != git ]; then
+    note "$dep not found (optional: only used when Rex is not running)"
   else miss "$dep"; SYS_MISSING="$SYS_MISSING $dep"; fi
 done
 
 # ---- agent CLIs: checked, not auto-installed (each has its own installer) ----
-# The worker CLIs and their install hints come from arkestra.sh's HARNESS
-# REGISTRY (sourced, not executed — a BASH_SOURCE guard keeps main from running),
-# so this list can never drift from the harnesses arkestra can actually dispatch
-# to. Adding a harness there makes it show up here automatically.
-. "$(cd "$(dirname "$0")" && pwd)/arkestra.sh"
-
+# Adding a harness to the registry in arkestra.sh makes it show up here.
 printf "\n${BLUE}agent CLIs${NC} (install via their own docs if missing):\n"
 check_cli() {  # name  hint
   if command -v "$1" >/dev/null 2>&1; then ok "$1"; else miss "$1  ${GRAY}-> $2${NC}"; fi
