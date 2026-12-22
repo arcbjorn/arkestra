@@ -166,9 +166,13 @@ pane_alive() {
 # last thing drawn, whereas the same words scrolled past in narration ("I'll ask
 # whether to proceed…") are just text. Matching the whole pane would turn a
 # worker that merely *discussed* a prompt into a false blocked report.
-pane_blocked_reason() {
+pane_blocked_reason() { tmux capture-pane -p -t "$1" 2>/dev/null | prompt_reason; }
+
+# prompt_reason — the classifier itself: terminal text on stdin, reason on stdout.
+# Shared by both multiplexers; only how the text is read differs.
+prompt_reason() {
   local tail
-  tail=$(tmux capture-pane -p -t "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -6) || return 1
+  tail=$(grep -v '^[[:space:]]*$' | tail -6) || return 1
   [ -n "$tail" ] || return 1
   # Lowercase once so the patterns stay readable (bash 3.2: use tr, not ${x,,}).
   local low; low=$(printf '%s' "$tail" | tr '[:upper:]' '[:lower:]')
