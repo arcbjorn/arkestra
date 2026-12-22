@@ -11,20 +11,16 @@
 #
 # The agent CLIs are stubbed, so nothing here needs claude/codex/pi installed and
 # no model is ever called. tmux itself is real; the tests skip without it.
+#
+# shards: 9
 
 load helpers
 
 setup() {
-  command -v tmux >/dev/null 2>&1 || skip "tmux not installed"
+  command -v tmux >/dev/null 2>&1 || need tmux
   arkestra_setup
 
-  REPO="$(mktemp -d)"
-  git -C "$REPO" init -q .
-  git -C "$REPO" config user.email t@example.com
-  git -C "$REPO" config user.name tester
-  echo base > "$REPO/f.txt"
-  git -C "$REPO" add -A
-  git -C "$REPO" commit -q -m "chore: init"
+  make_repo
 
   # A tmux server private to this test: its own socket name, so a developer's
   # own sessions are never listed, targeted, or killed by the suite.
@@ -56,7 +52,7 @@ teardown() {
 # wait resolve the repo from the current directory (the orchestrator always runs
 # in the workspace), so the tests have to honor that too.
 ark_in_repo() {
-  ( cd "$REPO" && env PATH="$PATH" HOME="$HOME" bash "$ARKESTRA" "$@" )
+  ( let_go_of_bats; cd "$REPO" && env PATH="$PATH" HOME="$HOME" bash "$ARKESTRA" "$@" )
 }
 
 # stub_worker <body> — the agent CLI a dispatched worker runs.
@@ -81,12 +77,7 @@ launch_team() {
 
 # await_done <role> [secs] — block until the sentinel lands, like `wait` does.
 await_done() {
-  local role="$1" limit="${2:-30}" i=0
-  while [ "$i" -lt "$limit" ]; do
-    [ -f "$REPO/.agent-out/$role.done" ] && return 0
-    sleep 1; i=$((i+1))
-  done
-  return 1
+  within "${2:-30}" test -f "$REPO/.agent-out/$1.done"
 }
 
 # ---------------------------------------------------------------------------
@@ -269,21 +260,101 @@ await_done() {
   ARKESTRA_STALL=6 ARKESTRA_TIMEOUT=60 ark_in_repo dispatch impl "hang" >/dev/null 2>&1
   await_done impl 40
 
-  # give the reclaim (C-c, then respawn if needed) time to land
-  sleep 4
-  local pane
-  pane=$(sed -n 's/^impl .*pane=\([^ ]*\).*/\1/p' "$REPO/.agent-out/PANES.md")
-  # back to an idle shell, not still inside the worker
-  local cur
-  cur=$(command tmux -L "$TMUX_SOCK" display -p -t "$pane" '#{pane_current_command}')
-  case "$cur" in bash|zsh|sh|-bash|-zsh) : ;; *) echo "pane still running: $cur"; return 1 ;; esac
-
-  # and the role really is usable again
+  # Right away, with no pause: the result must not be out before the pane is
+  # ready, or the clean-up hits the task that the lead sends next.
   stub_worker 'echo "SUMMARY: recovered"; exit 0'
   ark_in_repo dispatch impl "second task" >/dev/null 2>&1
   await_done impl 30
   [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "0" ]
   [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "recovered" ]
+}
+
+@test "a hung worker that ignores Ctrl-C does not keep the pane" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'trap "" INT; while :; do sleep 1; done'
+  launch_team "impl"
+  ARKESTRA_STALL=4 ark_in_repo dispatch impl "hang" >/dev/null 2>&1
+  await_done impl 30
+  [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "124" ]
+  stub_worker 'echo "SUMMARY: recovered"'
+  ark_in_repo dispatch impl "second task" >/dev/null 2>&1
+  await_done impl 15
+  [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "recovered" ]
+}
+
+# A watchdog outlives its run by up to a stall window. It used to know only a file
+# name and a pane number, and both get used again. In these tests the second worker
+# is silent long enough for the FIRST run's watchdog (4s) to go off.
+
+@test "the watchdog of an earlier task leaves the next one alone" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: quick"'
+  launch_team "impl"
+  ARKESTRA_STALL=4 ark_in_repo dispatch impl "one" >/dev/null 2>&1
+  await_done impl 20
+  stub_worker 'sleep 9; echo "SUMMARY: slow"'
+  ark_in_repo dispatch impl "two" >/dev/null 2>&1
+  run ark_in_repo wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"slow"* ]]
+}
+
+@test "the watchdog of a stopped team leaves the next team alone" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 600'
+  launch_team "impl"
+  ARKESTRA_STALL=4 ark_in_repo dispatch impl "one" >/dev/null 2>&1
+  ark_in_repo stop --yes >/dev/null 2>&1
+  stub_worker 'sleep 9; echo "SUMMARY: slow"'
+  launch_team "impl"
+  ark_in_repo dispatch impl "two" >/dev/null 2>&1
+  run ark_in_repo wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "the watchdog of a stopped team leaves another repo's team alone" {
+  # With --keep-out the old run's files stay, and once the server has gone the new
+  # one hands out the same pane numbers again.
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 600'
+  launch_team "impl"
+  ARKESTRA_STALL=4 ark_in_repo dispatch impl "one" >/dev/null 2>&1
+  ark_in_repo stop --keep-out >/dev/null 2>&1
+  local first="$REPO"
+  make_repo
+  stub_worker 'sleep 9; echo "SUMMARY: slow"'
+  launch_team "impl"
+  [ "$(cat "$REPO/.agent-out/PANES.md")" = "$(cat "$first/.agent-out/PANES.md")" ]
+  ark_in_repo dispatch impl "two" >/dev/null 2>&1
+  run ark_in_repo wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  rm -rf "${first:?}"
+}
+
+@test "closing a worker's pane ends its run at once" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 600'
+  launch_team "impl"
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1       # default limits: 90s
+  command tmux -L "$TMUX_SOCK" kill-pane -t "$(sed -n 's/^impl .*pane=\([^ ]*\).*/\1/p' "$REPO/.agent-out/PANES.md")"
+  await_done impl 10
+  run ark_in_repo wait impl
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"CLOSED"* ]]
+}
+
+@test "stopping the team ends a wait" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 600'
+  launch_team "impl"
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  ( let_go_of_bats; cd "$REPO" && exec bash "$ARKESTRA" wait impl ) > "$FAKE_HOME/wait.log" 2>&1 &
+  local waiter=$!
+  sleep 1
+  ark_in_repo stop --yes >/dev/null 2>&1
+  wait_over() { ! kill -0 "$waiter" 2>/dev/null; }
+  within 10 wait_over || { kill "$waiter"; echo "still waiting"; return 1; }
+  grep -qE 'team was stopped|CLOSED' "$FAKE_HOME/wait.log"
 }
 
 @test "a slow but working worker is not killed as hung" {
@@ -292,7 +363,7 @@ await_done() {
   # and a file-only stall check kills it mid-task. Progress is read from the
   # pane, so steady visible output must survive well past the stall window.
   stub_cli claude 'exec sleep 600'
-  stub_worker 'for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo "thinking $i"; sleep 1; done; echo "SUMMARY: finished"; exit 0'
+  stub_worker 'for i in 1 2 3 4 5 6 7 8 9 10; do echo "thinking $i"; sleep 1; done; echo "SUMMARY: finished"; exit 0'
   launch_team "impl"
 
   ARKESTRA_STALL=5 ARKESTRA_TIMEOUT=120 ark_in_repo dispatch impl "slow work" >/dev/null 2>&1
@@ -301,6 +372,65 @@ await_done() {
   # it ran to completion instead of being declared hung at 5s
   [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "0" ]
   [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "finished" ]
+}
+
+# ---------------------------------------------------------------------------
+# the whole thing, as a person runs it
+# ---------------------------------------------------------------------------
+
+@test "from the command line to a finished task to stop" {
+  # Nothing is bypassed here: arguments, prompts, pre-flight, a real harness's
+  # command line, the result, and the cleanup.
+  stub_cli claude 'exec sleep 600'
+  stub_cli opencode 'case "$1" in
+  models) echo good/model ;;
+  run) printf "%s\n" "$@" > oc.args; echo "SUMMARY: did it" ;;
+esac'
+  ln -s "$ARKESTRA" "$BIN_DIR/ark"        # installed, it is a link too
+  # answers: Enter = this checkout, y = launch
+  run bash -c "printf '\ny\n' | ( cd '$REPO' && '$BIN_DIR/ark' --coding good/model --name api --orch claude )"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  local s; s="$(basename "$REPO" | tr '.:' '__')-api"
+  command tmux -L "$TMUX_SOCK" has-session -t "=$s"
+  # the lead has its instructions, knows who is on the team, and what to type
+  grep -q '^You orchestrate a team' "$REPO/.agent-out/ORCHESTRATOR.md"
+  grep -q '^    ark dispatch <role>' "$REPO/.agent-out/ORCHESTRATOR.md"
+  grep -q 'coding (opencode · good/model)' "$REPO/.agent-out/ORCHESTRATOR.md"
+  run grep -c '{{' "$REPO/.agent-out/ORCHESTRATOR.md"
+  [ "$output" = 0 ]
+
+  ark_in_repo dispatch coding "do the thing" >/dev/null 2>&1
+  run ark_in_repo wait coding
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"did it"* ]]
+  grep -qx -- '--dangerously-skip-permissions' "$REPO/oc.args"
+  grep -qx 'good/model' "$REPO/oc.args"
+
+  # the same name again is refused while it runs
+  run bash -c "printf '\ny\n' | ( cd '$REPO' && '$BIN_DIR/ark' --coding good/model --name api --orch claude )"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"already running"* ]]
+
+  run ark_in_repo stop --current
+  [ "$status" -eq 0 ]
+  run command tmux -L "$TMUX_SOCK" has-session -t "=$s"
+  [ "$status" -ne 0 ]
+  [ ! -d "$REPO/.agent-out" ]
+}
+
+@test "stop --current leaves the team of another repo alone" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'exit 0'
+  launch_team "impl"
+  local first="$REPO"
+  make_repo; SESSION_UNDER_TEST="$SESSION_UNDER_TEST-b"; launch_team "impl"
+  run ark_in_repo stop --current --keep-out
+  [ "$status" -eq 0 ] || { echo "rc=$status $output"; return 1; }
+  run command tmux -L "$TMUX_SOCK" list-sessions -F '#{session_name}'
+  [ "$output" = "${SESSION_UNDER_TEST%-b}" ]
+  # --keep-out: the results stay for inspection
+  [ -f "$REPO/.agent-out/PANES.md" ]
+  rm -rf "${first:?}"
 }
 
 # ---------------------------------------------------------------------------
@@ -336,9 +466,8 @@ await_done() {
   [ ! -f "$REPO/.agent-out/PANES.md" ]
 
   # the orchestrator dispatches from the workspace
-  ( cd "$ws" && env PATH="$PATH" HOME="$HOME" bash "$ARKESTRA" dispatch impl "task" >/dev/null 2>&1 )
-  local i=0
-  while [ "$i" -lt 30 ] && [ ! -f "$ws/.agent-out/impl.done" ]; do sleep 1; i=$((i+1)); done
+  ( let_go_of_bats; cd "$ws" && env PATH="$PATH" HOME="$HOME" bash "$ARKESTRA" dispatch impl "task" >/dev/null 2>&1 )
+  within 30 test -f "$ws/.agent-out/impl.done"
 
   [ "$(sed -n 1p "$ws/.agent-out/impl.done")" = "0" ]
   # and the worker really ran inside the worktree, not the main checkout
