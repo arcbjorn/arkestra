@@ -1262,7 +1262,13 @@ cleanup_execute() {
 cleanup_arkestra_repo() {
   local repo="$1" keep_out="$2" assume_yes="${3:-0}"
   [ -n "$repo" ] || return 0
-  local plan; plan=$(cleanup_plan "$repo" "$keep_out")
+  cleanup_apply "$repo" "$(cleanup_plan "$repo" "$keep_out")" "$assume_yes"
+}
+
+# cleanup_apply <repo> <plan> <assume_yes> — confirm if anything is at risk, then
+# execute exactly that plan.
+cleanup_apply() {
+  local repo="$1" plan="$2" assume_yes="$3"
   [ -n "$plan" ] || return 0
 
   if [ "$assume_yes" != 1 ] && plan_at_risk "$plan"; then
