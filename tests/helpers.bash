@@ -12,6 +12,10 @@ arkestra_setup() {
   FAKE_HOME="$(mktemp -d)"
   export HOME="$FAKE_HOME"
   PATH="${BIN_DIR}:${PATH}"
+  # Never let a test reach the developer's own Rex server: tests use tmux (or
+  # stubs) unless they opt in, and the variables a Rex pane exports are dropped.
+  export ARKESTRA_MUX=tmux
+  unset REX_SERVER REX_SESSION REX_BLOCK REX_CLIENT REX_BIN_DIR ARKESTRA_BLOCK XDG_STATE_HOME
 }
 
 arkestra_teardown() {
