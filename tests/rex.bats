@@ -7,7 +7,7 @@
 # throwaway HOME). Skipped when Rex is not installed; ARKESTRA_TEST_REX=<path>
 # runs it against a particular build.
 #
-# shards: 8
+# shards: 9
 
 load helpers
 
@@ -78,7 +78,7 @@ stub_worker() { stub_cli fakecli "$1"; }
 # a human answers. Everything after that point is the real code path.
 launch_team() {
   local roles="$1" assigns="" r
-  for r in $roles; do assigns="$assigns RESOLVED_$r=m1; RESOLVED_H_$r=fakecli;"; done
+  for r in $roles; do assigns="$assigns RESOLVED_$r=m1; RESOLVED_H_$r=${WORKER_CLI:-fakecli};"; done
   run bash -c "
     source '$ARKESTRA'
     HAS_GUM=0; ORCH=claude; SESSION='$TEAM'; $assigns
@@ -177,7 +177,7 @@ process_gone() { ! kill -0 "$1" 2>/dev/null; }
 }
 
 @test "quotes, dollars, backticks and newlines reach the worker intact" {
-  stub_worker 'printf "%s" "$*" > args.txt'
+  stub_worker 'printf "%s" "$*" > args.txt; echo ok'
   launch_team "impl"
   ark dispatch impl "don't \"break\" \$HOME \`id\`
 second line"
@@ -432,6 +432,64 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   run ark wait impl
   [ "$status" -eq 0 ]
   [[ "$output" == *"finished"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# workers that report their steps (render.jq)
+# ---------------------------------------------------------------------------
+
+@test "steps are shown in the pane and saved as plain text" {
+  stub_cli codex 'printf "%s\n" "$*" > args.txt; echo "$RUNS"; echo "$RAN"; echo "$SAYS"; echo "$ENDS"'
+  WORKER_CLI=codex launch_team "impl"
+  ark dispatch impl "fix it"
+  run ark wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"tests pass"* ]]
+  grep -q -- "--json" "$WS/args.txt"
+  within 5 shows "$(pane_of impl)" "npm test .*ok"
+  shows "$(pane_of impl)" "DONE"
+  grep -q "npm test .*ok" "$WS/.agent-out/impl.out"
+  ! grep -q -e "$(printf '\033')" -e '"type"' "$WS/.agent-out/impl.out"
+}
+
+@test "a quiet command is not a hang, a command without end is" {
+  # the "worker" is silent for 7s, twice the stall limit, inside one command
+  stub_cli codex 'echo "$RUNS"; sleep 7; echo "$RAN"; echo "$SAYS"; echo "$ENDS"'
+  WORKER_CLI=codex launch_team "impl"
+  ARKESTRA_STALL=3 ARKESTRA_TIMEOUT=4 ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+  stub_cli codex 'echo "$RUNS"; sleep 300'
+  ARKESTRA_STALL=2 ARKESTRA_COMMAND=4 ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 124 ]
+  [[ "$output" == *"no result for"*"npm test"* ]] || { echo "$output"; return 1; }
+  grep -q "npm test" "$WS/.agent-out/impl.out"
+}
+
+@test "a run that failed or never answered is not a success" {
+  stub_cli codex 'echo "{\"type\":\"turn.failed\",\"error\":{\"message\":\"usage limit reached\"}}"'
+  WORKER_CLI=codex launch_team "impl"
+  ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"usage limit reached"* ]]
+
+  stub_cli codex 'echo "error: not logged in" >&2; exit 7'
+  ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 7 ]
+  [[ "$output" == *"error: not logged in"* ]]
+}
+
+@test "a worker without events that prints nothing is not a success" {
+  stub_worker 'exit 0'
+  launch_team "impl"
+  ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"EMPTY"* ]]
 }
 
 # ---------------------------------------------------------------------------
