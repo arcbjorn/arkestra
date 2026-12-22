@@ -57,6 +57,8 @@ You need:
 - **a lead**: `claude` or `codex`
 - **a CLI for each role you use**, logged in ([list](#clis-used)). Any role can use any
   of them (`arkestra set <role>`), so one is enough to start.
+- `jq`, to see what Codex and Grok are doing [step by step](#what-a-worker-pane-shows).
+  Recent macOS versions include it; without it you get those CLIs' own output.
 - `gum`, if you like nicer prompts. Without it they are plain text.
 
 Runs on macOS (its stock bash 3.2 is fine) and Linux.
@@ -100,8 +102,9 @@ How one task flows — the orchestrator never touches the work, only the result:
    │  .done   │◀─────────────────────┘                  ▼
    └────┬─────┘                                  ┌──────────────┐
         │                                        │  watchdog    │
-   exit 0 ──▶ read summary · diff --stat ·       │  stall 90s   │
-        │     integrate · next task              │  cap 300s*   │
+   exit 0 ──▶ read summary · diff --stat ·       │  has it been │
+        │     integrate · next task              │  silent too  │
+        │                                        │  long?*      │
         │                                        └──────┬───────┘
    ≠0 / 124 ──▶ HALT · report · never DIY               │ write 124:
         ▲                                               │  BLOCKED (on a
@@ -112,19 +115,23 @@ How one task flows — the orchestrator never touches the work, only the result:
                 you answer in its pane, the lead waits again
 ```
 
-<sub>* cap is progress-aware: a worker still streaming output sails past it; it fires only once the worker is both past the cap and quiet.</sub><br>
-<sub>† progress = the pane's visible content changing **or** the output file growing. macOS `script` buffers the file, so the pane is the reliable signal.</sub>
+<sub>* how long is too long depends on what the CLI shows and on whether a command is running: see [Settings](#settings).</sub><br>
+<sub>† progress = the pane's visible content changing **or** the worker's output or event file growing.</sub>
 
 - **The lead is Claude (default) or Codex**, picked at launch or with
   `--orch <claude|codex>`. It gets instructions and the team's roster, delegates,
   reviews and integrates. It is told never to do a worker's job itself.
 - **Workers run without supervision**, one task per run, in a real terminal pane, so
-  you can watch them in their own colors. They keep no memory between tasks.
+  you can watch them ([what you see](#what-a-worker-pane-shows)). They keep no memory
+  between tasks.
 - **Everyone shares one workspace**: the current checkout, another branch, or a
   fresh worktree. Roles that write (coding, impl, git) take turns; roles that read
   (arch, logs) run in parallel.
 - **Nothing hangs forever.** A worker that shows no progress is ended and reported.
-  One that keeps working is left alone, however long it takes.
+  One that keeps showing progress is left alone, however long it takes, and a command
+  that prints nothing, like a long test run, gets 10 minutes.
+- **An empty result is a failure.** A worker that ends without an answer, or whose CLI
+  reports an error, is not "done", even if its exit code says so.
 - **A question is not a hang.** If a worker stops at a permission or login prompt,
   the lead tells you which one, instead of retrying into the same prompt.
 - **Reviews are cheap.** The lead reads a one-line summary and `git diff --stat`, and
@@ -132,6 +139,32 @@ How one task flows — the orchestrator never touches the work, only the result:
 
 [docs/INTERNALS.md](docs/INTERNALS.md) explains the machinery: the files, how hangs
 are told from work, and what differs between Rex and tmux.
+
+## What a worker pane shows
+
+Codex and Grok report their work as events, and arkestra turns those into one line per
+step: when, what, and how it went. A step appears when it starts, so you can see what
+a quiet worker is busy with.
+
+```
+╭─ ▶ coding · codex · gpt-6.3-astra
+│  The tests fail. Find out why and fix src/slug.js.
+╰─
+  I'll run the tests to reproduce the failure, then check src/slug.js.
+  0:06 run    npm test                                exit 1 16s
+              ✖ slug (0.676292ms)
+  0:28 edit   src/slug.js
+  0:30 run    npm test && git diff --check            ok 16s
+
+  replace() only replaced the first space, so I used replaceAll().
+  ──────────────────────────────────────────────────────────────
+  DONE  51s   1 file · 2 commands, 1 failed · 98k tokens
+  Fixed slug generation to replace every space. All tests pass.
+```
+
+The output of a command is left out unless it fails. All of it is in
+`.agent-out/<role>.events.jsonl`. The other CLIs show their own output, and
+`export ARKESTRA_VIEW=raw` brings that back for Codex and Grok too.
 
 ## Rex or tmux
 
@@ -151,8 +184,8 @@ team to wherever it runs, and teams of both kinds can run at once. `sessions` an
 |-----------------------------|--------------------------------------------------|---------------------------------------------|
 | a worker is                 | the pane's own program                           | a command typed into the pane's shell       |
 | exit code                   | reported by Rex                                  | written by the wrapper around the worker    |
-| `.out`                      | the pane's text, as Rex holds it                 | a `script` recording, stripped of escapes   |
-| worker asks for permission  | **stays alive; answer it and it goes on**        | killed after the stall window, reported     |
+| `.out` (CLIs without steps) | the pane's text, as Rex holds it                 | a `script` recording, stripped of escapes   |
+| worker asks for permission  | **stays alive; answer it and it goes on**        | ended after 90s, reported                   |
 | hung worker                 | pane closed, which ends it even if it ignores signals | Ctrl-C, then the pane is restarted     |
 | state at a glance           | working / failed / asking, on the tab            | —                                           |
 | busy role                   | a second dispatch is refused                     | the second task is typed into the busy pane |
@@ -282,8 +315,10 @@ tmux server that is already running does not pass on what you set for one launch
 | variable               | default  | effect                                                      |
 |------------------------|----------|-------------------------------------------------------------|
 | `ARKESTRA_MUX`         | `auto`   | `rex` or `tmux` uses only that one ([details](#rex-or-tmux)) |
-| `ARKESTRA_STALL`       | `90`     | seconds without progress before a worker counts as hung      |
-| `ARKESTRA_TIMEOUT`     | `300`    | time cap in seconds; past it, a worker is ended as soon as it goes quiet for half of `ARKESTRA_STALL` |
+| `ARKESTRA_STALL`       | `90` or `600` | seconds of silence before a worker counts as hung: 90 for Grok, which streams its thinking, 600 for the others, which are silent while they think |
+| `ARKESTRA_COMMAND`     | `600`    | the same, while the worker runs a command (known for Codex and Grok) |
+| `ARKESTRA_TIMEOUT`     | `300`    | seconds after which less silence is enough: half of `ARKESTRA_STALL`, if you set that or the worker is Grok. Never ends a worker that shows progress |
+| `ARKESTRA_VIEW`        | `steps`  | `raw` shows every CLI's own output ([details](#what-a-worker-pane-shows)) |
 | `ARKESTRA_HARD_STRICT` | `0`      | `1` ends a worker at the cap even if it is busy or asking    |
 | `ARKESTRA_NO_GUM`      | `0`      | `1` uses plain prompts, which can be answered from a script  |
 | `ARKESTRA_INVOKE`      | its name | the command name to print in help and in the lead's instructions; for wrapper scripts |
@@ -305,8 +340,14 @@ running, or is too old. Start it, or use `--mux rex` to insist.
 now, or you are logged out of it. Pick another with `arkestra set <role>`, or log in
 and try again.
 
-**A worker is reported as hung, but it was thinking.** Some CLIs print nothing for a
-long time. Raise the limit, for example `export ARKESTRA_STALL=300`.
+**A worker is reported as hung, but it was working.** If the message names a command,
+that command took longer than 10 minutes without an end: raise `ARKESTRA_COMMAND`, or
+tell the worker not to start servers in the foreground. Otherwise raise
+`ARKESTRA_STALL`.
+
+**"EMPTY: the worker ended without an answer".** The CLI said nothing and claimed
+success, usually because its connection dropped or its quota ran out. Try again, or run
+that CLI once by hand.
 
 **A worker keeps stopping at the same prompt.** Run that CLI once by hand in the
 workspace and answer it there (trust this folder, log in); most remember it.
@@ -356,4 +397,5 @@ own docs (`arkestra install` checks what's present):
 | `kimi`     | any role           | https://www.kimi.com/code/docs/en/                   |
 | `rex`      | multiplexer (preferred) | https://www.superlogical.com/rex                |
 | `tmux`     | multiplexer (fallback)  | https://github.com/tmux/tmux                    |
+| `jq`       | steps in the pane (optional) | https://jqlang.org                         |
 | `gum`      | TUI (optional)     | https://github.com/charmbracelet/gum                 |
