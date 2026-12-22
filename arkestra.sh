@@ -1737,7 +1737,8 @@ session_matches_current_repo() {
   local t="$1" root="$2"
   case "$t" in session:*) rex_matches_repo "$t" "$root"; return ;; esac
   local opt_root
-  opt_root=$(tmux show-options -v -t "=$t" @arkestra_root 2>/dev/null || true)
+  # the colon matters: show-options wants a pane, and "=name" alone finds none
+  opt_root=$(tmux show-options -v -t "=$t:" @arkestra_root 2>/dev/null || true)
   if [ -n "$opt_root" ]; then
     opt_root=$(canonical_dir "$opt_root") || return 1
     [ "$opt_root" = "$root" ]
@@ -1985,7 +1986,7 @@ cmd_stop() {
     repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "stop --current must run inside a git repo"
     root=$(canonical_dir "$repo") || die "cannot resolve repo path: $repo"
     targets=$(current_arkestra_sessions "$sessions" "$root" || true)
-    count=$(printf '%s\n' "$targets" | grep -c .)
+    count=$(printf '%s\n' "$targets" | grep -c . || true)     # grep fails on 0
     case "$count" in
       0) printf "  ${GRAY}no arkestra session for current repo: %s${NC}\n" "$repo" >&2; return 0 ;;
       1) : ;;
