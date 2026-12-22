@@ -12,7 +12,7 @@
 # The agent CLIs are stubbed, so nothing here needs claude/codex/pi installed and
 # no model is ever called. tmux itself is real; the tests skip without it.
 #
-# shards: 9
+# shards: 11
 
 load helpers
 
@@ -64,7 +64,7 @@ stub_worker() { stub_cli fakecli "$1"; }
 launch_team() {
   local roles="$1" assigns="" r
   for r in $roles; do
-    assigns="$assigns RESOLVED_$r=m1; RESOLVED_H_$r=fakecli;"
+    assigns="$assigns RESOLVED_$r=m1; RESOLVED_H_$r=${WORKER_CLI:-fakecli};"
   done
   run env PATH="$PATH" HOME="$HOME" bash -c "
     source '$ARKESTRA'
@@ -372,6 +372,91 @@ await_done() {
   # it ran to completion instead of being declared hung at 5s
   [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "0" ]
   [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "finished" ]
+}
+
+# ---------------------------------------------------------------------------
+# workers that report their steps (render.jq)
+# ---------------------------------------------------------------------------
+
+pane_shows() { command tmux -L "$TMUX_SOCK" capture-pane -p -t "$(sed -n 's/^impl .*pane=\([^ ]*\).*/\1/p' "$REPO/.agent-out/PANES.md")" | grep -q -- "$1"; }
+done_line() { sed -n "$1p" "$REPO/.agent-out/impl.done"; }
+
+@test "steps are shown in the pane and saved as plain text" {
+  stub_cli claude 'exec sleep 600'
+  stub_cli codex 'printf "%s\n" "$*" > args.txt; echo "$RUNS"; echo "$RAN"; echo "$SAYS"; echo "$ENDS"'
+  WORKER_CLI=codex launch_team "impl"
+  ark_in_repo dispatch impl "it's \"quoted\" \$HOME" >/dev/null 2>&1
+  await_done impl
+  [ "$(done_line 1)" = 0 ]
+  [ "$(done_line 2)" = "tests pass" ]
+  grep -qF "it's \"quoted\" \$HOME" "$REPO/args.txt"
+  within 5 pane_shows "DONE"
+  pane_shows "npm test .*ok"
+  grep -q "npm test .*ok" "$REPO/.agent-out/impl.out"
+  ! grep -q -e "$(printf '\033')" -e '"type"' "$REPO/.agent-out/impl.out"
+}
+
+@test "ARKESTRA_VIEW=raw, or no usable jq, shows the CLI's own output" {
+  stub_cli claude 'exec sleep 600'
+  stub_cli codex 'case "$*" in *--json*) echo "$SAYS" ;; *) echo "native output"; echo "SUMMARY: native" ;; esac'
+  WORKER_CLI=codex launch_team "impl"
+  ARKESTRA_VIEW=raw ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  await_done impl
+  [ "$(done_line 2)" = native ]
+  stub_cli jq 'exit 3'
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  await_done impl
+  [ "$(done_line 2)" = native ]
+}
+
+@test "a quiet command is not a hang, a command without end is" {
+  stub_cli claude 'exec sleep 600'
+  stub_cli codex 'echo "$RUNS"; sleep 9; echo "$RAN"; echo "$SAYS"; echo "$ENDS"'
+  WORKER_CLI=codex launch_team "impl"
+  ARKESTRA_STALL=3 ARKESTRA_TIMEOUT=4 ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  await_done impl
+  [ "$(done_line 1)" = 0 ] || { cat "$REPO/.agent-out/impl.done"; return 1; }
+
+  stub_cli codex 'echo "$RUNS"; sleep 300'
+  ARKESTRA_STALL=2 ARKESTRA_COMMAND=4 ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  await_done impl
+  [ "$(done_line 1)" = 124 ]
+  [[ "$(done_line 2)" == "STALL: no result for "*"npm test" ]]
+  # what it did until then is there to read, and the pane serves the next task
+  grep -q "npm test" "$REPO/.agent-out/impl.out"
+  stub_cli codex 'echo "$SAYS"; echo "$ENDS"'
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  await_done impl
+  [ "$(done_line 2)" = "tests pass" ]
+}
+
+@test "a worker survives the view breaking off" {
+  stub_cli claude 'exec sleep 600'
+  # a jq that passes the check and the result, but dies while it shows the steps
+  stub_cli jq 'case "$*" in *"mode view"*) read -r _; exit 5 ;; esac; exec '"$(command -v jq)"' "$@"'
+  stub_cli codex 'echo "$RUNS"; sleep 1; for i in 1 2 3 4 5 6 7 8 9; do echo "$RAN"; done; echo "$SAYS"; echo "$ENDS"'
+  WORKER_CLI=codex launch_team "impl"
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  await_done impl
+  [ "$(done_line 1)" = 0 ]
+  [ "$(done_line 2)" = "tests pass" ]
+}
+
+@test "a run that failed or never answered is not a success" {
+  stub_cli claude 'exec sleep 600'
+  stub_cli codex 'echo "$RUNS"; echo "$RAN"; echo "$ENDS"'
+  stub_worker 'exit 0'
+  WORKER_CLI=codex launch_team "impl"
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  await_done impl
+  [ "$(done_line 1)" = 1 ]
+  [[ "$(done_line 2)" == EMPTY:* ]]
+  # the same for a CLI that shows its own output
+  sed 's/harness=codex/harness=fakecli/' "$REPO/.agent-out/PANES.md" > "$REPO/p" && mv "$REPO/p" "$REPO/.agent-out/PANES.md"
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  await_done impl
+  [ "$(done_line 1)" = 1 ]
+  [[ "$(done_line 2)" == EMPTY:* ]]
 }
 
 # ---------------------------------------------------------------------------
