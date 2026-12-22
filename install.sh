@@ -104,6 +104,9 @@ for dep in git tmux script; do
   else miss "$dep"; SYS_MISSING="$SYS_MISSING $dep"; fi
 done
 
+if command -v jq >/dev/null 2>&1; then ok "jq ($(jq --version 2>/dev/null))"
+else note "jq not found (optional: shows what Codex and Grok workers do, step by step)"; fi
+
 # ---- agent CLIs: checked, not auto-installed (each has its own installer) ----
 # Adding a harness to the registry in arkestra.sh makes it show up here.
 printf "\n${BLUE}agent CLIs${NC} (install via their own docs if missing):\n"
