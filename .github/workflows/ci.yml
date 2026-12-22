@@ -39,6 +39,21 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install bats-core shellcheck tmux
 
+      # Rex is the preferred multiplexer, so test it for real where its server can
+      # be installed on its own. Not allowed to fail the build: the download is
+      # outside this repo's control, and the tmux suite runs either way.
+      - name: Install Rex (Linux)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball
+
+      # The Rex tests skip themselves without Rex. Say so instead of staying quiet.
+      - name: Report whether the Rex tests can run
+        if: runner.os == 'Linux'
+        run: |
+          rex version 2>/dev/null | grep '^api: revision' \
+            || echo "::warning::Rex is not installed; tests/rex.bats will be skipped"
+
       - name: Report bash version
         run: bash --version | head -1
 
