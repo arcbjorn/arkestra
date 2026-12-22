@@ -190,10 +190,14 @@ shell_in_front() {
 pane_blocked_reason() { tmux capture-pane -p -t "$1" 2>/dev/null | prompt_reason; }
 
 # prompt_reason — the classifier itself: terminal text on stdin, reason on stdout.
-# Shared by both multiplexers; only how the text is read differs.
+# Shared by both multiplexers; only how the text is read differs. It must match how
+# a CLI ASKS, not a word that work is full of: "login" alone took a worker editing
+# login.ts for one that wants a password. Our own header is skipped, because it
+# repeats the task, and the task may well be about a prompt.
 prompt_reason() {
   local tail
-  tail=$(grep -v '^[[:space:]]*$' | tail -6) || return 1
+  tail=$(awk '/^╰─ *$/{n=0; next} {l[n++]=$0} END{for(i=0;i<n;i++) print l[i]}' \
+           | grep -v '^[[:space:]]*$' | tail -6) || return 1
   [ -n "$tail" ] || return 1
   # Lowercase once so the patterns stay readable (bash 3.2: use tr, not ${x,,}).
   local low; low=$(printf '%s' "$tail" | tr '[:upper:]' '[:lower:]')
@@ -202,7 +206,10 @@ prompt_reason() {
     *"do you want to proceed"*|*"do you want to allow"*) echo "a permission prompt" ;;
     *"[y/n]"*|*"(y/n)"*|*"yes/no"*) echo "a yes/no prompt" ;;
     *"press enter"*|*"enter to confirm"*|*"esc to cancel"*) echo "a confirmation prompt" ;;
-    *"login"*|*"sign in"*|*"authenticate"*|*"api key"*) echo "a login/auth prompt" ;;
+    *"please log in"*|*"please login"*|*"please sign in"*|*"please authenticate"*|\
+    *"log in to continue"*|*"login to continue"*|*"sign in to continue"*|*"sign in with"*|*"log in with"*|\
+    *"not logged in"*|*"login required"*|*"authentication required"*|\
+    *"enter your api key"*|*"paste your api key"*|*"enter api key"*|*"api key:") echo "a login/auth prompt" ;;
     *"update available"*|*"update now"*) echo "an update prompt" ;;
     *) return 1 ;;
   esac
@@ -362,6 +369,14 @@ shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 #            watches a worker pane mid-dispatch, so a prompt = a hang.
 #   install  a one-line "how do I get this CLI" hint, shown by `arkestra install`.
 #
+# Two more are optional, for CLIs that can report what they do as JSON events:
+#
+#   events   the worker command again, with that report switched on. The pane then
+#            shows steps (see "the step view" below). Needs a translator of the same
+#            name in render.jq.
+#   thinks   "aloud" if the events also stream the model's thinking. Only then does a
+#            short silence mean that something is wrong.
+#
 # To ADD a harness: append one block here and add its id to ALL_HARNESSES below.
 # `tests/registry.bats` fails if any harness is missing any facet, so a
 # half-wired CLI cannot reach a user.
@@ -384,6 +399,7 @@ harness_spec() {
                    | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
   codex:valid)   codex --help >/dev/null 2>&1 ;;              # trust config/-m
   codex:worker)  echo "codex exec -s workspace-write -m $m $t" ;;  # already non-interactive in-workspace
+  codex:events)  echo "codex exec --json -s workspace-write -m $m $t" ;;
   codex:install) echo "npm i -g @openai/codex  (arch role / alt orchestrator)" ;;
 
   # ---- opencode ----------------------------------------------------------
@@ -431,6 +447,8 @@ harness_spec() {
   grok:valid)   harness_spec grok models | grep -qx "$m" ;;
   # -p is single-turn headless; --permission-mode auto approves tool runs.
   grok:worker)  echo "grok -p $t -m $m --permission-mode auto" ;;
+  grok:events)  echo "grok -p $t -m $m --permission-mode auto --output-format streaming-json" ;;
+  grok:thinks)  echo aloud ;;
   grok:install) echo "npm i -g @vibe-kit/grok-cli  (any role)" ;;
 
   # ---- kimi --------------------------------------------------------------
@@ -456,6 +474,7 @@ harness_spec() {
   *:default) : ;;
   *:valid)   command -v "$h" >/dev/null 2>&1 ;;
   *:worker)  echo "$h -p $t" ;;
+  *:events|*:thinks) : ;;
   *:install) echo "(no install hint registered)" ;;
   esac
 }
@@ -555,6 +574,135 @@ pty_wrap() {
     *)           echo "script -q -e -c $(shquote "$cmd") $rawfile" ;;     # util-linux: -e returns child code, -c command, file last
   esac
 }
+
+# =====================================================================
+# THE STEP VIEW: what a worker does, as lines a person can follow
+# =====================================================================
+# Left to themselves the CLIs print too much (every line of every command) or
+# nothing at all until they are done. Those that can report their work as JSON
+# events are run that way instead, and render.jq turns the events into one line per
+# step. The same events say how the run ended and whether a command is running,
+# which no longer has to be guessed from the text in the pane.
+#
+#   <role>.events.jsonl  the events as the CLI sent them    <role>.err  its stderr
+#   .view-<role>         names the CLI; only there while the last run uses this view
+
+# render <view|result|state> <cli> <workspace>   — events on stdin
+render() {
+  jq -nRj --arg mode "$1" --arg cli "$2" --arg ws "$3" --argjson cols 80 --argjson color 0 \
+    --arg role "" --arg model "" --arg task "" -f "$(self_dir)/render.jq"
+}
+
+# has_view <cli> — can its work be shown as steps here? Tried, not assumed: jq may be
+# missing or too old, and then the CLI simply shows its own output.
+has_view() {
+  [ "${ARKESTRA_VIEW:-steps}" != raw ] && [ -n "$(harness_spec "$1" events m t)" ] || return 1
+  [ "$(echo '{}' | render result "$1" / 2>/dev/null | head -1)" = fail ]
+}
+
+# view_script <role> <cli> <model> <task> <out> — the part of a pane's program that
+# runs the worker and shows its steps. Leaves the exit code in $ec and the summary in
+# $sum. No worker can wait for an answer here: its input is empty.
+view_script() {
+  local m t; m=$(shquote "$3"); t=$(shquote "$(compose_task "$1" "$4")")
+  printf 'role=%s cli=%s model=%s\nws=%s\nout=%s\njq=%s\nprogram=%s\ntask=%s\n' \
+    "$(shquote "$1")" "$(shquote "$2")" "$m" "$(shquote "${5%/.agent-out}")" "$(shquote "$5")" \
+    "$(shquote "$(command -v jq)")" "$(shquote "$(self_dir)/render.jq")" "$(shquote "$4")"
+  printf 'worker() {\n%s\n}\n' "$(harness_spec "$2" events "$m" "$t")"
+  cat <<'EOF'
+size=$(stty size 2>/dev/null) || size=80
+cols=${size#* }
+case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
+[ "$cols" -ge 40 ] || cols=40
+[ "$cols" -le 100 ] || cols=100
+if [ -n "${NO_COLOR:-}" ]; then color=0; else color=1; fi
+render() {
+  "$jq" -nRj --unbuffered --arg mode "$1" --arg cli "$cli" --arg ws "$ws" --argjson cols "$cols" \
+    --argjson color "$color" --arg role "$role" --arg model "$model" --arg task "$task" -f "$program"
+}
+plain() { sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" | tr -d '\000-\010\013-\037\177'; }
+
+# Ctrl-C is for the worker: the view lives on to show how it ended. And if the view
+# itself breaks, the worker must not notice.
+worker </dev/null 2>"$out/$role.err" | (
+  trap '' INT
+  tee "$out/$role.events.jsonl" \
+    | { render view || { echo "  (the view broke off; the worker goes on)"; cat >/dev/null; }; } \
+    | tee "$out/$role.out.raw"
+)
+ec=${PIPESTATUS[0]}
+
+result=$(render result < "$out/$role.events.jsonl" 2>/dev/null) || result=fail
+sum=$(printf '%s\n' "$result" | sed -n 2p)
+case "$ec:$result" in
+  0:ok*) : ;;
+  0:*)   ec=1 ;;                                   # it says so itself, or never answered
+  *:ok*) sum="exit code $ec after: $sum"; printf '  exit code %s\n' "$ec" | tee -a "$out/$role.out.raw" ;;
+esac
+if [ -z "$sum" ]; then                             # it died without a word: stderr has the reason
+  why=$(plain < "$out/$role.err" | grep -v -e '^ *$' -e '^Reading additional input' | tail -n 5)
+  [ -z "$why" ] || printf '%s\n' "$why" | sed 's/^/  /' | tee -a "$out/$role.out.raw"
+  sum=$(printf '%s\n' "$why" | tail -n 1)
+  [ -n "$sum" ] || sum="the worker stopped before it was finished"
+fi
+printf '%s\n' "$sum" > "$out/.sum-$role"
+EOF
+}
+
+# new_view <role> <out> [<cli>] — forget the last run's working files, and note whether
+# the next one shows its steps. (The result, .done and .out, is the caller's to drop,
+# once it is certain that there will be a next one.)
+new_view() {
+  rm -f "${2:?}/$1.out.raw" "${2:?}/$1.err" "${2:?}/$1.events.jsonl" "${2:?}/.sum-$1" "${2:?}/.view-$1"
+  [ -z "${3:-}" ] || printf '%s\n' "$3" > "$2/.view-$1"
+}
+
+# view_collect <role> <out> — the steps as plain text, without arkestra's header
+view_collect() {
+  sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" "$2/$1.out.raw" 2>/dev/null | sed '1,/^╰─$/d' > "$2/$1.out"
+}
+
+# ---- telling a hang from work, for both multiplexers ------------------
+# limits <role> <out> — how long this run may be silent, in seconds:
+#   L_STALL  then it counts as hung      L_LATE  enough once it is past the cap
+#   L_SOON   time to look whether it sits at a prompt
+# Most CLIs show nothing while the model thinks, some nothing until they are done, so
+# for them silence is normal and only a long one means anything.
+limits() {
+  local cli; cli=$(cat "$2/.view-$1" 2>/dev/null || true)
+  if [ -n "${ARKESTRA_STALL:-}" ]; then L_STALL="$ARKESTRA_STALL"; L_LATE=$(( L_STALL / 2 ))
+  elif [ -n "$cli" ] && [ -n "$(harness_spec "$cli" thinks)" ]; then L_STALL=90; L_LATE=45
+  else L_STALL=600; L_LATE=600; fi
+  [ "$L_LATE" -ge 1 ] || L_LATE=1
+  L_SOON=90; [ "$L_STALL" -ge 90 ] || L_SOON="$L_STALL"
+}
+
+# in_flight <role> <out> — the command the worker is running right now, if it says so
+in_flight() {
+  local cli; cli=$(cat "$2/.view-$1" 2>/dev/null) || return 0
+  render state "$cli" "${2%/.agent-out}" < "$2/$1.events.jsonl" 2>/dev/null || true
+}
+
+# hang_verdict <role> <out> <seconds silent> <1 if past the cap> — why this run should be
+# ended, or status 1 to leave it alone. A running command is work, however quiet it
+# is: a test suite says nothing for minutes. It has a limit of its own.
+hang_verdict() {
+  local quiet="$3" doing limit="$L_STALL" late="$L_LATE"
+  [ "$quiet" -ge "$L_STALL" ] || { [ "$4" = 1 ] && [ "$quiet" -ge "$L_LATE" ]; } || return 1
+  doing=$(in_flight "$1" "$2")
+  if [ -n "$doing" ]; then
+    limit="${ARKESTRA_COMMAND:-600}"; [ "$limit" -ge "$L_STALL" ] || limit="$L_STALL"
+    late="$limit"
+  fi
+  if [ "$quiet" -ge "$limit" ]; then
+    if [ -n "$doing" ]; then echo "STALL: no result for ${quiet}s from: $doing"
+    else echo "STALL: no sign of life for ${quiet}s (worker hung)"; fi
+  elif [ "$4" = 1 ] && [ "$quiet" -ge "$late" ]; then
+    echo "TIMEOUT: exceeded ${ARKESTRA_TIMEOUT:-300}s cap and quiet ${quiet}s (worker wedged)"
+  else return 1; fi
+}
+size_of() { wc -c < "$1" 2>/dev/null | tr -d ' ' || true; }
+EMPTY_RUN="EMPTY: the worker ended without an answer"
 
 # ---- order a want-list by PRIORITY, drop unused, no gaps ----
 order_roles() { local want=" $* " out=""; for p in $PRIORITY; do
@@ -857,7 +1005,7 @@ launch_rex() {
     # REX_* is hidden from the commands some orchestrators run (Codex); `stop`
     # needs to know which pane it is in.
     echo 'export ARKESTRA_BLOCK="${REX_BLOCK:-}"'
-    for v in ARKESTRA_INVOKE ARKESTRA_STALL ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT \
+    for v in ARKESTRA_INVOKE ARKESTRA_STALL ARKESTRA_COMMAND ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT ARKESTRA_VIEW \
              XDG_CONFIG_HOME XDG_STATE_HOME; do
       eval "r=\${$v:-}"
       if [ -n "$r" ]; then printf 'export %s=%s\n' "$v" "$(shquote "$r")"; fi
@@ -959,7 +1107,7 @@ is_shell_name() {
 # rex_dispatch <role> <pane> <harness> <model> <task> <out>
 rex_dispatch() {
   local role="$1" old="$2" harness="$3" model="$4" task="$5" out="$6"
-  local ws="${6%/.agent-out}" new cmd title
+  local ws="${6%/.agent-out}" new cmd title view=""
   rex_load_team "$out"
 
   # Look before touching anything: a dispatch that cannot run must leave the last
@@ -980,7 +1128,11 @@ rex_dispatch() {
     fi
   fi
 
-  cmd=$(worker_cmd "$harness" "$model" "$(compose_task "$role" "$task")")
+  if has_view "$harness"; then view=1; cmd=$(view_script "$role" "$harness" "$model" "$task" "$out")
+  else cmd=$(worker_cmd "$harness" "$model" "$(compose_task "$role" "$task")")
+       cmd="cat \"\$header\"
+$cmd
+ec=\$?"; fi
   run_banner_for "$role" "$harness" "$model" "$task" > "$out/.runhdr-$role"
   title="$role: $(printf '%s' "$task" | tr '\n\r\t' '   ' | cut -c1-72)"
   # The pane's program. Its own status reports (OSC 7501) put the worker's state
@@ -994,17 +1146,18 @@ rex_dispatch() {
     cat <<'EOF'
 say() { printf '\033]7501;state=%s:app=%s:msg=%s\033\\' "$1" "$app" "$(printf '%s' "$2" | base64 | tr -d '\n')"; }
 trap : INT    # Ctrl-C reaches the worker; its exit is still reported
-cat "$header"
 say working "$title"
 EOF
     printf '%s\n' "$cmd"
     cat <<'EOF'
-ec=$?
 if [ "$ec" = 0 ]; then say idle "$title"; else say error "$title"; fi
 exit "$ec"
 EOF
   } > "$out/.run-$role.tmp"
   mv -f "$out/.run-$role.tmp" "$out/.run-$role.sh"   # new inode: bash reads a running script as it goes
+
+  # The new run writes these itself, at once, so the old ones go before it starts.
+  if [ -n "$view" ]; then new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
 
   # --interactive reads ~/.zshrc and friends, where API keys often live; a tmux
   # worker gets them from the interactive shell it is typed into.
@@ -1017,13 +1170,14 @@ EOF
   # From here the old run is history. Name the new pane first, so the old run's
   # supervisor sees it was replaced and does not report its pane as closed.
   printf '%s\n' "$new" > "$out/.block-$role"
-  rm -f "${out:?}/$role.done" "${out:?}/$role.out" "${out:?}/$role.out.raw" "${out:?}/$role.blocked"
+  rm -f "${out:?}/$role.done" "${out:?}/$role.out" "${out:?}/$role.blocked"
   panes_update "$role" "$new" - - "$out/PANES.md"
   [ -z "$old" ] || rex_cli block close -s "$REX_SES" "$old" >/dev/null 2>&1 || true
   rex_start_supervisor "$role" "$new" "$out"
 
-  printf "${GREEN}dispatched${NC} %s -> Rex  ${GRAY}(then: %s wait %s; stall %ss, cap %ss progress-aware)${NC}\n" \
-    "$role" "$INVOKE" "$role" "${ARKESTRA_STALL:-90}" "${ARKESTRA_TIMEOUT:-300}"
+  limits "$role" "$out"
+  printf "${GREEN}dispatched${NC} %s -> Rex  ${GRAY}(then: %s wait %s; hung after %ss of silence)${NC}\n" \
+    "$role" "$INVOKE" "$role" "$L_STALL"
 }
 
 rex_start_supervisor() {  # role  pane  out
@@ -1034,6 +1188,7 @@ rex_start_supervisor() {  # role  pane  out
 # rex_collect <role> <pane> <out> — save the pane's text as <role>.out, from
 # arkestra's own header on (shell startup noise comes before it).
 rex_collect() {
+  if [ -f "$3/.view-$1" ]; then view_collect "$1" "$3"; return 0; fi
   local o="$3/$1.out" t="$3/.out-$1.tmp"
   rex_cli capture -s "$REX_SES" -b "$2" --trim --unwrap > "$t" 2>/dev/null || return 1
   if grep -q '^╭─ ▶ ' "$t"; then sed '1,/^╰─$/d' "$t" > "$o"; else cp "$t" "$o"; fi
@@ -1067,9 +1222,9 @@ rex_reclaim() {
 rex_supervise() {
   local role="$1" pane="$2" out="$3"
   local d="$out/$role.done" b="$out/$role.blocked"
-  local hard="${ARKESTRA_TIMEOUT:-300}" stall="${ARKESTRA_STALL:-90}"
-  local hard_quiet=$(( stall / 2 )); [ "$hard_quiet" -ge 1 ] || hard_quiet=1
-  local now quiet code sum verdict reason asked="" last_sig=""
+  local hard="${ARKESTRA_TIMEOUT:-300}" view="$out/.view-$role" ev="$out/$role.events.jsonl"
+  local now quiet late code sum verdict reason asked="" last_sig="" sig
+  limits "$role" "$out"
   now=$(date +%s)
   local deadline=$(( now + hard )) last_change="$now" last_ok="$now"
 
@@ -1077,8 +1232,8 @@ rex_supervise() {
     rex_probe "$pane"; now=$(date +%s)
     if [ "$P_STATE" = gone ]; then
       rex_result "$role" "$pane" "$out" 1 "CLOSED: the pane was closed before the worker finished"; break
-    elif [ "$P_STATE" = down ]; then      # a restart or a hiccup: give it a stall window
-      if [ $(( now - last_ok )) -ge "$stall" ]; then
+    elif [ "$P_STATE" = down ]; then      # a restart or a hiccup: give it a moment
+      if [ $(( now - last_ok )) -ge "$L_SOON" ]; then
         rex_result "$role" "$pane" "$out" 1 "LOST: the Rex server stopped answering"; break
       fi
       sleep 2; continue
@@ -1089,13 +1244,16 @@ rex_supervise() {
       rex_collect "$role" "$pane" "$out"
       code="$P_EXIT"; case "$code" in -*) code=1 ;; esac
       # the LAST summary line: a CLI that echoes its prompt shows our request first
-      sum=$(sed -n 's/^[[:space:]]*SUMMARY: *//p' "$out/$role.out" 2>/dev/null | tail -n 1)
+      if [ -f "$view" ]; then sum=$(cat "$out/.sum-$role" 2>/dev/null)
+      else sum=$(sed -n 's/^[[:space:]]*SUMMARY: *//p' "$out/$role.out" 2>/dev/null | tail -n 1); fi
       [ -n "$sum" ] || sum=$(grep -v '^[[:space:]]*$' "$out/$role.out" 2>/dev/null | tail -n 1)
+      if [ "$code" = 0 ] && [ -z "$sum" ]; then code=1; sum="$EMPTY_RUN"; fi
       rex_result "$role" "$pane" "$out" "$code" "$sum"; break
     fi
 
-    if [ "$P_SIG" != "$last_sig" ]; then
-      last_sig="$P_SIG"; last_change="$now"
+    sig="$P_SIG|$(size_of "$ev")"
+    if [ "$sig" != "$last_sig" ]; then
+      last_sig="$sig"; last_change="$now"
       if [ "$asked" = screen ]; then asked=""; rm -f "${out:?}/$role.blocked"; fi
     fi
     # The program's own word beats reading the screen, in both directions.
@@ -1108,16 +1266,14 @@ rex_supervise() {
     # a marker we did not write is a leftover of a run this one replaced
     if [ -z "$asked" ] && [ -f "$b" ]; then rm -f "${out:?}/$role.blocked"; fi
 
-    quiet=$(( now - last_change )); verdict=""
-    if [ "$now" -ge "$deadline" ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
+    quiet=$(( now - last_change )); verdict=""; late=0
+    [ "$now" -lt "$deadline" ] || late=1
+    if [ "$late" = 1 ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
       verdict="TIMEOUT: exceeded the ${hard}s cap"      # strict means strict, prompt or not
     elif [ -z "$asked" ]; then                          # a human takes as long as they take
-      if [ "$quiet" -ge "$stall" ]; then
-        verdict="STALL: pane unchanged for ${stall}s (worker hung)"
-      elif [ "$now" -ge "$deadline" ] && [ "$quiet" -ge "$hard_quiet" ]; then
-        verdict="TIMEOUT: exceeded ${hard}s cap and quiet ${quiet}s (worker wedged)"
-      fi
-      if [ -n "$verdict" ] && reason=$(printf '%s\n' "$P_TEXT" | prompt_reason); then
+      verdict=$(hang_verdict "$role" "$out" "$quiet" "$late") || verdict=""
+      if [ ! -f "$view" ] && { [ -n "$verdict" ] || [ "$quiet" -ge "$L_SOON" ]; } \
+         && reason=$(printf '%s\n' "$P_TEXT" | prompt_reason); then
         asked=screen; printf '%s\n' "$reason" > "$b"; verdict=""
       fi
     fi
@@ -1461,7 +1617,8 @@ cmd_dispatch() {
   run="$$-$(date +%s)"
   pane_pid=$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null || true)
   echo "$run" > "$mark"
-  rm -f "$out/$role.done" "$out/$role.out" "$out/$role.out.raw"
+  rm -f "$out/$role.done" "$out/$role.out"
+  local view=""; if has_view "$harness"; then view=1; new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
   # capture full output to <role>.out; write structured <role>.done:
   #   line1 = exit code   line2 = SUMMARY (the worker's summary line, or last line)
   # Orchestrator reads .done (tiny); opens .out only when it needs detail.
@@ -1481,43 +1638,50 @@ cmd_dispatch() {
   # bytes; and BSD script's leading literal "^D" session marker. Leaves clean text.
   local cap
   cap="ESC=\$(printf '\\033'); $wrapped; ec=\$?; \
-sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\010\\004')]//g; 1s/^\\^D//\" $(shquote "$oraw") > $(shquote "$o") 2>/dev/null; \
+sed -E -e \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\010\\004')]//g; 1s/^\\^D//\" \
+-e '1{/^Script started on /d;}' -e '\${/^Script done on /d;}' $(shquote "$oraw") > $(shquote "$o") 2>/dev/null; \
+[ \$ec != 0 ] || grep -q '[^[:space:]]' $(shquote "$o") || { ec=1; echo $(shquote "$EMPTY_RUN") | tee $(shquote "$o"); }; \
 [ -f $(shquote "$d") ] || [ \"\$(cat $(shquote "$mark") 2>/dev/null)\" = 'ended $run' ] || \
 { { echo \$ec; (grep -m1 '^SUMMARY:' $(shquote "$o") || tail -n1 $(shquote "$o")) | sed 's/^SUMMARY: *//'; } > $(shquote "$dtmp") && mv -f $(shquote "$dtmp") $(shquote "$d"); }"
-  tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.runhdr-$role"); bash -c $(shquote "$cap"); echo '[$role done -> .done]'" Enter
+  if [ -n "$view" ]; then
+    # The same program a Rex pane runs, except that here it writes the result itself,
+    # under the same guard as above.
+    {
+      printf '#!/usr/bin/env bash\ntrap : INT\n'
+      view_script "$role" "$harness" "$model" "$task" "$out"
+      declare -f view_collect
+      printf 'sentinel=%s mark=%s ended=%s\n' "$(shquote "$d")" "$(shquote "$mark")" "$(shquote "ended $run")"
+      cat <<'EOF'
+[ "$(cat "$mark" 2>/dev/null)" = "$ended" ] || view_collect "$role" "$out"
+[ -f "$sentinel" ] || [ "$(cat "$mark" 2>/dev/null)" = "$ended" ] || {
+  printf '%s\n%s\n' "$ec" "$sum" > "$out/.done-$role.tmp" && mv -f "$out/.done-$role.tmp" "$sentinel"; }
+EOF
+    } > "$out/.run-$role.tmp"
+    mv -f "$out/.run-$role.tmp" "$out/.run-$role.sh"     # new inode: bash reads a running script as it goes
+    tmux send-keys -t "$pane" "clear; bash $(shquote "$out/.run-$role.sh")" Enter
+  else
+    tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.runhdr-$role"); bash -c $(shquote "$cap"); echo '[$role done -> .done]'" Enter
+  fi
 
   # WATCHDOG: even with auto-approve flags, a worker can hang (a prompt the flag
   # failed to suppress, a deadlock, a stuck network call) — then .done never appears
-  # and the orchestrator waits forever. Two complementary triggers, whichever hits
-  # first writes a 124 sentinel so `wait` returns and the orchestrator can escalate:
-  #   STALL — the worker produced NO progress for ARKESTRA_STALL seconds. A live
-  #           worker streams narration/diffs, so total silence == stuck. This
-  #           catches a hang FAST (default 90s) without waiting out the full hard
-  #           cap, and without false-positives on a slow-but-working task.
-  #           PROGRESS IS MEASURED FROM TWO SOURCES, and either one counts:
-  #             1. the pane's visible content (tmux capture-pane), and
-  #             2. the size of the live typescript (.out.raw).
-  #           Source 1 is the reliable one and is why this is not file-only.
-  #           BSD `script` (macOS) BLOCK-buffers its typescript: a worker printing
-  #           a line a second leaves .out.raw at 0 bytes for minutes, flushing only
-  #           at exit or once ~64KB accumulates. Watching the file alone therefore
-  #           killed healthy macOS workers as "hung" — measured: 20s of visible
-  #           per-second output with .out.raw still empty. The pane, by contrast,
-  #           always shows the truth, so we hash it and treat any change as
-  #           progress. .out.raw is kept as a second opinion: it still moves for a
-  #           worker whose output is scrolling past faster than we sample.
-  #   HARD  — wall-clock cap (ARKESTRA_TIMEOUT), but PROGRESS-AWARE: it is a
-  #           backstop for a worker still dribbling output past the cap, NOT a
-  #           guillotine for a healthy verbose one. Past the cap we additionally
-  #           require recent silence (>= stall/2) before firing, so a worker that
-  #           keeps streaming narration/diffs is never killed mid-task — only one
-  #           that has both blown the cap AND gone quiet (the real "wedged" shape).
-  #           Set ARKESTRA_HARD_STRICT=1 to restore the old absolute guillotine.
-  local hard="${ARKESTRA_TIMEOUT:-300}"   # seconds, wall-clock cap; env-overridable
-  local stall="${ARKESTRA_STALL:-90}"     # seconds with no progress at all = hung
-  local hard_quiet=$(( stall / 2 )); [ "$hard_quiet" -ge 1 ] || hard_quiet=1
+  # and the orchestrator waits forever. So silence is timed, and hang_verdict decides
+  # when it has lasted too long (see limits); past the wall-clock cap (ARKESTRA_TIMEOUT)
+  # less is enough, but a worker that keeps showing progress is never ended for being
+  # slow, unless ARKESTRA_HARD_STRICT=1 makes the cap absolute.
+  # PROGRESS IS MEASURED FROM TWO SOURCES, and either one counts:
+  #   1. the pane's visible content (tmux capture-pane), and
+  #   2. the size of the live output file: the events, or the typescript (.out.raw).
+  # For a typescript the pane is the reliable one. BSD `script` (macOS) BLOCK-buffers
+  # it: a worker printing a line a second leaves .out.raw at 0 bytes for minutes.
+  # Watching the file alone killed healthy macOS workers as "hung" — measured: 20s of
+  # visible per-second output with .out.raw still empty. Events are written at once,
+  # also those that show nothing in the pane, such as a model thinking.
+  local hard="${ARKESTRA_TIMEOUT:-300}" grows="$oraw"
+  [ -z "$view" ] || grows="$out/$role.events.jsonl"
+  limits "$role" "$out"
   ( deadline=$(( $(date +%s) + hard ))
-    last_sig=""; last_change=$(date +%s); verdict=""
+    last_sig=""; last_change=$(date +%s); verdict=""; code=124
     same_pane() { [ "$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null)" = "$pane_pid" ]; }
     # Over when the run has its result, or is no longer the role's current one (the
     # role got a new task, or the team was stopped).
@@ -1525,37 +1689,31 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
       # A new tmux server hands out the same pane numbers again, so go by the process:
       # what looks like our pane may be another team's.
       if ! same_pane; then
-        verdict='1\nCLOSED: the pane was closed before the worker finished\n'; break
+        code=1; verdict="CLOSED: the pane was closed before the worker finished"; break
       fi
       now=$(date +%s)
       # PROGRESS SIGNATURE: the pane's visible content plus the typescript size.
       # cksum over capture-pane is cheap and changes on any redraw — including a
       # spinner tick, which is exactly the "still thinking" evidence a
       # size-based check misses while script buffers.
-      sz=$(wc -c < "$oraw" 2>/dev/null | tr -d ' '); sz="${sz:-0}"
+      sz=$(size_of "$grows")
       pane_sig=$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum 2>/dev/null) || pane_sig=""
       sig="$sz|$pane_sig"
       if [ "$sig" != "$last_sig" ]; then last_sig="$sig"; last_change="$now"; fi
       quiet=$(( now - last_change ))
-      if [ "$quiet" -ge "$stall" ]; then
-        # Classify before writing: a pane frozen ON A PROMPT is blocked on a
-        # human, not wedged, and that is the difference between "retry it" and
-        # "go approve something". The sentinel's line 2 is what `wait` prints to
-        # the orchestrator, so the distinction has to be carried there.
-        reason=$(pane_blocked_reason "$pane") || reason=""
-        if [ -n "$reason" ]; then
-          verdict="124\\nBLOCKED: waiting on $reason after ${stall}s (headless worker: no one can answer it)\\n"
-        else
-          verdict="124\\nSTALL: pane unchanged and no output for ${stall}s (worker hung)\\n"
-        fi
-        break
+      late=0; [ "$now" -lt "$deadline" ] || late=1
+      if [ "$late" = 1 ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
+        verdict="TIMEOUT: exceeded the ${hard}s cap"; break
       fi
-      # Past the cap: fire only if also quiet (wedged), unless STRICT forces the
-      # old absolute behavior. A still-streaming worker sails past the cap freely.
-      if [ "$now" -ge "$deadline" ] && { [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ] || [ "$quiet" -ge "$hard_quiet" ]; }; then
-        verdict="124\\nTIMEOUT: exceeded ${hard}s cap and quiet ${quiet}s (worker wedged)\\n"
-        break
+      # Look for a prompt first: a pane frozen ON A PROMPT is blocked on a human, not
+      # wedged, and that is the difference between "retry it" and "go approve
+      # something". The sentinel's line 2 is what `wait` prints to the orchestrator, so
+      # the distinction has to be carried there. (A step view cannot show one.)
+      if [ -z "$view" ] && [ "$quiet" -ge "$L_SOON" ] && reason=$(pane_blocked_reason "$pane"); then
+        verdict="BLOCKED: waiting on $reason after ${quiet}s (headless worker: no one can answer it)"; break
       fi
+      if verdict=$(hang_verdict "$role" "$out" "$quiet" "$late"); then break; fi
+      verdict=""
       sleep 3
     done
     # If WE declared the hang (not a clean finish), reclaim the pane: SIGINT the
@@ -1582,11 +1740,12 @@ sed -E \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\
       fi
     fi
     [ "$(cat "$mark" 2>/dev/null)" = "ended $run" ] || exit 0
-    printf '%b' "$verdict" > "$dtmp" && mv -f "$dtmp" "$d"
+    [ -z "$view" ] || [ -s "$o" ] || view_collect "$role" "$out"
+    printf '%s\n%s\n' "$code" "$verdict" > "$dtmp" && mv -f "$dtmp" "$d"
   ) >/dev/null 2>&1 &
 
-  printf "${GREEN}dispatched${NC} %s -> %s  ${GRAY}(then: %s wait %s; stall %ss, cap %ss progress-aware)${NC}\n" \
-    "$role" "$pane" "$INVOKE" "$role" "$stall" "$hard"
+  printf "${GREEN}dispatched${NC} %s -> %s  ${GRAY}(then: %s wait %s; hung after %ss of silence)${NC}\n" \
+    "$role" "$pane" "$INVOKE" "$role" "$L_STALL"
 }
 
 # =====================================================================
