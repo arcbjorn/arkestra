@@ -1,0 +1,482 @@
+#!/usr/bin/env bats
+#
+# END-TO-END ON REX: launch -> dispatch -> wait -> stop
+#
+# The Rex counterpart of integration.bats: a real Rex server, real panes, real
+# processes. The server is private to this file (own socket, state and config,
+# throwaway HOME). Skipped when Rex is not installed; ARKESTRA_TEST_REX=<path>
+# runs it against a particular build.
+
+load helpers
+
+# Only Superlogical's rex answers `version` with an API revision.
+find_rex() {
+  local c="${ARKESTRA_TEST_REX:-$(command -v rex 2>/dev/null || true)}"
+  [ -n "$c" ] && "$c" version 2>/dev/null | grep -q '^api: revision' && printf '%s' "$c"
+}
+
+setup_file() {
+  REAL_REX=$(find_rex) || return 0
+  # Short path on purpose: a unix socket path is limited to ~104 bytes on macOS.
+  REX_LAB=$(mktemp -d /tmp/arkrex.XXXXXX)
+  export REAL_REX REX_LAB
+  mkdir -p "$REX_LAB/home"; echo '-- test' > "$REX_LAB/init.lua"
+  env -u REX_SERVER -u REX_SESSION -u REX_BLOCK -u REX_CLIENT -u ARKESTRA_MUX HOME="$REX_LAB/home" \
+    "$REAL_REX" server run --listen "unix://$REX_LAB/s" --state-dir "$REX_LAB/state" \
+    --config "$REX_LAB/init.lua" > "$REX_LAB/log" 2>&1 3>&- &
+  echo "$!" > "$REX_LAB/pid"
+  local i=0
+  until lab whoami >/dev/null 2>&1; do
+    i=$((i+1)); [ "$i" -lt 50 ] || { cat "$REX_LAB/log" >&2; return 1; }
+    sleep 0.2
+  done
+}
+
+teardown_file() {
+  [ -n "${REX_LAB:-}" ] || return 0
+  kill "$(cat "$REX_LAB/pid")" 2>/dev/null || true
+  rm -rf "${REX_LAB:?}"
+}
+
+setup() {
+  [ -n "${REX_LAB:-}" ] || skip "Rex not installed"
+  arkestra_setup
+  export ARKESTRA_MUX=rex
+  # The only rex the code under test can find is pinned to the private server and
+  # refuses to talk to any other. tmux is stubbed out, so `stop --all` cannot
+  # reach a developer's sessions either.
+  stub_cli rex "
+if [ \"\${2:-}\" = -S ] && [ \"\${3:-}\" != 'unix://$REX_LAB/s' ]; then echo \"wrong server: \$3\" >&2; exit 99; fi
+[ \"\${1:-}\" = version ] && exec '$REAL_REX' version
+[ \"\${2:-}\" = -S ] && exec '$REAL_REX' \"\$@\"
+exec '$REAL_REX' -S 'unix://$REX_LAB/s' \"\$@\""
+  stub_cli tmux 'exit 1'
+  stub_cli claude 'exec sleep 600'
+
+  REPO="$(cd "$(mktemp -d)" && pwd -P)"
+  git -C "$REPO" init -q -b master .
+  git -C "$REPO" config user.email t@example.com
+  git -C "$REPO" config user.name tester
+  echo base > "$REPO/f.txt"
+  git -C "$REPO" add -A
+  git -C "$REPO" commit -q -m "chore: init"
+  WS="$REPO"
+  TEAM="arktest-${BATS_TEST_NUMBER:-0}"
+}
+
+teardown() {
+  [ -n "${REPO:-}" ] || return 0
+  local s
+  for s in $(lab 'do' -e 'for _, s in ipairs(rex.call("session.list").sessions) do print(s.session_id) end'); do
+    lab kill "$s" >/dev/null 2>&1 || true
+  done
+  rm -rf "${REPO:?}"
+  arkestra_teardown
+}
+
+lab() { "$REAL_REX" --autostart=false -S "unix://$REX_LAB/s" "$@"; }
+ark() { ( cd "$WS" && bash "$ARKESTRA" "$@" ); }
+stub_worker() { stub_cli fakecli "$1"; }
+
+# launch_team <roles> — drive launch() with resolved roles, skipping the pickers
+# a human answers. Everything after that point is the real code path.
+launch_team() {
+  local roles="$1" assigns="" r
+  for r in $roles; do assigns="$assigns RESOLVED_$r=m1; RESOLVED_H_$r=fakecli;"; done
+  run bash -c "
+    source '$ARKESTRA'
+    HAS_GUM=0; ORCH=claude; SESSION='$TEAM'; $assigns
+    select_mux; launch '$roles' '$REPO' '$WS'"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+team() { sed -n 's/^session=//p' "$WS/.agent-out/REX"; }
+pane_of() { sed -n "s/^$1 .*pane=\([^ ]*\).*/\1/p" "$WS/.agent-out/PANES.md"; }
+type_in() { lab send -s "$(team)" -b "$1" "$2"; lab send-key -s "$(team)" -b "$1" enter; }
+
+pane_live() { lab block call -s "$(team)" -b "$1" process >/dev/null 2>&1; }
+pane_gone() { ! pane_live "$1"; }
+session_live() { lab window ls -s "$1" >/dev/null 2>&1; }
+session_gone() { ! session_live "$1"; }
+runs_sleep() { lab block call -s "$(team)" -b "$1" process | grep -q '"sleep"'; }
+shows() { lab capture -s "$(team)" -b "$1" | grep -q -- "$2"; }
+process_gone() { ! kill -0 "$1" 2>/dev/null; }
+
+# within <secs> <command...> — retry until it succeeds.
+within() {
+  local n=$(( $1 * 5 )); shift
+  while ! "$@"; do n=$((n-1)); [ "$n" -gt 0 ] || return 1; sleep 0.2; done
+}
+
+# ---------------------------------------------------------------------------
+# launch
+# ---------------------------------------------------------------------------
+
+@test "launch opens a live pane per role and records it" {
+  stub_worker 'exit 0'
+  launch_team "impl git"
+  [ "$(grep -c . "$WS/.agent-out/PANES.md")" -eq 2 ]
+  [[ "$(pane_of impl)" == block:* ]]
+  pane_live "$(pane_of impl)"
+  pane_live "$(pane_of git)"
+  local id; id=$(team)
+  [ -f "$HOME/.local/state/arkestra/rex/${id#session:}" ]
+}
+
+@test "two workers share the lead's tab; more go two per tab" {
+  stub_worker 'exit 0'
+  launch_team "impl git"
+  run lab window ls -s "$(team)"
+  [[ "$output" == *"orch·impl·git"* ]]
+  [ "$(printf '%s\n' "$output" | grep -c '·')" -eq 1 ]
+
+  TEAM="$TEAM-b"; launch_team "arch coding impl logs git"
+  run lab window ls -s "$(team)"
+  [[ "$output" == *"orch·arch"*"coding·impl"*"logs·git"* ]]
+}
+
+@test "the lead's pane gets this install's PATH and settings" {
+  stub_worker 'exit 0'
+  stub_cli claude 'env > orch.tmp; mv orch.tmp orch.env; exec sleep 600'
+  export ARKESTRA_STALL=77
+  launch_team "impl"
+  within 10 test -s "$WS/orch.env"
+  grep -q "^PATH=$BIN_DIR:" "$WS/orch.env"
+  grep -q '^ARKESTRA_STALL=77$' "$WS/orch.env"
+  grep -q '^ARKESTRA_BLOCK=block:' "$WS/orch.env"
+  grep -q "^REX_SERVER=unix://$REX_LAB/s$" "$WS/orch.env"
+}
+
+# ---------------------------------------------------------------------------
+# dispatch -> wait
+# ---------------------------------------------------------------------------
+
+@test "a worker's result, output and exit code come back" {
+  stub_worker 'echo "working..."; pwd > touched.txt; printf "\033[31mred line\033[0m\n"; echo "SUMMARY: created touched.txt"; echo "trailing chatter"'
+  launch_team "impl"
+  local before; before=$(pane_of impl)
+  ark dispatch impl "do the thing"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"created touched.txt"* ]]
+  [ "$(cat "$WS/touched.txt")" = "$WS" ]
+  [ "$(sed -n 1p "$WS/.agent-out/impl.done")" = 0 ]
+  # clean text only: the worker's lines, no escapes, none of arkestra's header
+  [ "$(sed -n 1p "$WS/.agent-out/impl.out")" = "working..." ]
+  grep -qx "red line" "$WS/.agent-out/impl.out"
+  # the run got a pane of its own, in the place of the idle one
+  [ "$(pane_of impl)" != "$before" ]
+  pane_live "$(pane_of impl)"
+  pane_gone "$before"
+}
+
+@test "wait exits with the failing worker's own code" {
+  stub_worker 'echo "SUMMARY: could not parse the config"; exit 3'
+  launch_team "impl"
+  ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"FAILED (exit 3)"*"could not parse the config"* ]]
+}
+
+@test "a worker that exits instantly is still reported" {
+  stub_worker 'exit 5'
+  launch_team "impl"
+  ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 5 ]
+}
+
+@test "quotes, dollars, backticks and newlines reach the worker intact" {
+  stub_worker 'printf "%s" "$*" > args.txt'
+  launch_team "impl"
+  ark dispatch impl "don't \"break\" \$HOME \`id\`
+second line"
+  ark wait impl
+  grep -qF "don't \"break\" \$HOME \`id\`" "$WS/args.txt"
+  grep -qx "second line" "$WS/args.txt"
+}
+
+@test "two workers dispatched at once both report" {
+  stub_worker 'sleep 1; echo "SUMMARY: ok"'
+  launch_team "arch logs"
+  ark dispatch arch "a" & local one=$!
+  ark dispatch logs "b" & local two=$!
+  wait $one; wait $two
+  ark wait arch
+  ark wait logs
+  pane_live "$(pane_of arch)"
+  pane_live "$(pane_of logs)"
+}
+
+@test "a second dispatch is refused while the first still works" {
+  stub_worker 'sleep 3; echo "SUMMARY: first"'
+  launch_team "impl"
+  ark dispatch impl "first"
+  run ark dispatch impl "second"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"still working"* ]]
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"first"* ]]
+}
+
+@test "dispatch leaves a pane alone while the user runs something in it" {
+  stub_worker 'exit 0'
+  launch_team "impl"
+  local p; p=$(pane_of impl)
+  type_in "$p" "sleep 300"
+  within 10 runs_sleep "$p"
+  run ark dispatch impl "task"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"running 'sleep'"* ]]
+  pane_live "$p"
+}
+
+@test "a closed pane is replaced on the next dispatch" {
+  stub_worker 'echo "SUMMARY: back"'
+  launch_team "impl"
+  lab block close -s "$(team)" "$(pane_of impl)"
+  ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"back"* ]]
+}
+
+@test "when the session is gone, dispatch fails and keeps the last result" {
+  stub_worker 'echo "SUMMARY: first run"'
+  launch_team "impl"
+  ark dispatch impl "first"; ark wait impl
+  lab kill "$(team)"
+  run ark dispatch impl "second"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"session is gone"* ]]
+  [ "$(sed -n 2p "$WS/.agent-out/impl.done")" = "first run" ]
+}
+
+@test "closing the pane of a running worker ends the wait" {
+  stub_worker 'sleep 300'
+  launch_team "impl"
+  ark dispatch impl "task"
+  lab block close -s "$(team)" "$(pane_of impl)"
+  run ark wait impl
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"CLOSED"* ]]
+}
+
+@test "wait recovers when the supervisor was killed" {
+  stub_worker 'sleep 3; echo "SUMMARY: survived"'
+  launch_team "impl"
+  ark dispatch impl "task"
+  kill -9 "$(cat "$WS/.agent-out/.sup-impl")"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"survived"* ]]
+}
+
+@test "a recorded pid that now belongs to another program is not trusted" {
+  source_arkestra
+  sleep 60 & local other=$!
+  run supervisor_alive "$other"
+  kill "$other"
+  [ "$status" -ne 0 ]
+  run supervisor_alive ""
+  [ "$status" -ne 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# prompts and hangs
+# ---------------------------------------------------------------------------
+
+@test "a worker that reports a prompt is not killed: answer it and it goes on" {
+  stub_worker 'msg=$(printf "Run npm install?" | base64)
+printf "\033]7501;state=blocked:app=fakecli:kind=permission:msg=%s\033\\" "$msg"
+read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: answered $a"'
+  launch_team "impl"
+  # both limits pass while it waits: only the prompt keeps this worker alive
+  ARKESTRA_STALL=4 ARKESTRA_TIMEOUT=4 ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 75 ]
+  [[ "$output" == *"WAITING FOR A HUMAN"*"permission: Run npm install?"* ]]
+  [ ! -f "$WS/.agent-out/impl.done" ]
+
+  type_in "$(pane_of impl)" "yes"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"answered yes"* ]]
+}
+
+@test "a prompt that is only visible on screen is recognized too" {
+  stub_worker 'echo "Do you want to proceed? [y/N]"; read -r a; echo "SUMMARY: got $a"'
+  launch_team "impl"
+  ARKESTRA_STALL=3 ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 75 ]
+  [[ "$output" == *"a permission prompt"* ]]
+  type_in "$(pane_of impl)" "y"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"got y"* ]]
+}
+
+@test "an answered prompt is not reported again after its supervisor died" {
+  stub_worker 'echo "Do you want to proceed? [y/N]"; read -r a; echo "SUMMARY: got $a"'
+  launch_team "impl"
+  ARKESTRA_STALL=3 ark dispatch impl "task"
+  within 15 test -f "$WS/.agent-out/impl.blocked"
+  kill -9 "$(cat "$WS/.agent-out/.sup-impl")"
+  type_in "$(pane_of impl)" "y"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"got y"* ]]
+}
+
+@test "a worker waiting for a human can be given up on by dispatching again" {
+  stub_worker 'echo "Do you want to proceed? [y/N]"; read -r a'
+  launch_team "impl"
+  ARKESTRA_STALL=3 ark dispatch impl "task"
+  within 15 test -f "$WS/.agent-out/impl.blocked"
+  stub_worker 'echo "SUMMARY: other task"'
+  ark dispatch impl "something else"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"other task"* ]]
+}
+
+@test "ARKESTRA_HARD_STRICT ends a waiting worker at the cap" {
+  stub_worker 'echo "Do you want to proceed? [y/N]"; read -r a'
+  launch_team "impl"
+  ARKESTRA_HARD_STRICT=1 ARKESTRA_TIMEOUT=3 ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 124 ]
+}
+
+@test "a hung worker is killed, reported, and its role is usable again" {
+  # ignores every polite signal, like a wedged CLI
+  stub_worker 'trap "" INT TERM HUP; echo "$$" > worker.pid; echo "connecting"; while :; do sleep 1; done'
+  launch_team "impl"
+  ARKESTRA_STALL=4 ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 124 ]
+  [[ "$output" == *"STALL"* ]]
+  grep -q "connecting" "$WS/.agent-out/impl.out"
+  within 5 process_gone "$(cat "$WS/worker.pid")"
+
+  stub_worker 'echo "SUMMARY: recovered"'
+  ark dispatch impl "again"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"recovered"* ]]
+}
+
+@test "a slow worker that keeps printing outlives both limits" {
+  stub_worker 'for i in 1 2 3 4 5 6 7 8; do echo "thinking $i"; sleep 1; done; echo "SUMMARY: finished"'
+  launch_team "impl"
+  ARKESTRA_STALL=5 ARKESTRA_TIMEOUT=4 ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"finished"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# model, sessions, stop
+# ---------------------------------------------------------------------------
+
+@test "a model change keeps the idle pane and shows there" {
+  stub_worker 'exit 0'
+  launch_team "impl"
+  local p; p=$(pane_of impl)
+  ark model impl m2
+  [ "$(pane_of impl)" = "$p" ]
+  grep -q 'model=m2$' "$WS/.agent-out/PANES.md"
+  within 5 shows "$p" m2
+}
+
+@test "stop ends the team and cleans up, and nothing else in Rex" {
+  stub_worker 'exit 0'
+  local mine; mine=$(lab new "my own work" --json -- sleep 600 | grep -oE 'session:[0-9a-f-]+' | head -1)
+  launch_team "impl"
+  local s; s=$(team)
+  run ark stop --all
+  [ "$status" -eq 0 ]
+  session_gone "$s"
+  session_live "$mine"
+  [ ! -d "$WS/.agent-out" ]
+  [ -z "$(ls "$HOME/.local/state/arkestra/rex")" ]
+  # with only the user's own session left there is nothing to offer
+  run ark stop
+  [[ "$output" == *"no running sessions"* ]]
+  session_live "$mine"
+}
+
+@test "stop --current finds the team of this repo only" {
+  stub_worker 'exit 0'
+  launch_team "impl"
+  local first; first=$(team)
+  local outer="$REPO"
+  REPO="$outer/other"; WS="$REPO"; TEAM="$TEAM-b"; git init -q "$REPO"
+  launch_team "impl"
+  local second; second=$(team)
+  run ark stop --current
+  REPO="$outer"; WS="$outer"
+  session_gone "$second"
+  session_live "$first"
+}
+
+@test "a new tmux team in the same workspace retires the old Rex run" {
+  stub_worker 'sleep 3; echo "SUMMARY: from the old team"'
+  launch_team "impl"
+  ark dispatch impl "task"
+  # launch() for tmux, up to the point where it needs a tmux server
+  run bash -c "source '$ARKESTRA'; MUX=tmux; ORCH=claude; SESSION=x; RESOLVED_impl=m1; RESOLVED_H_impl=fakecli; launch impl '$REPO' '$WS'"
+  sleep 5
+  [ ! -f "$WS/.agent-out/impl.done" ]
+}
+
+@test "uninstall keeps the list of teams while one is running" {
+  stub_worker 'exit 0'
+  launch_team "impl"
+  local d="$HOME/.local/state/arkestra"
+  run env -u XDG_CONFIG_HOME -u XDG_BIN_HOME bash "$BATS_TEST_DIRNAME/../install.sh" --uninstall </dev/null
+  [[ "$output" == *"still running in Rex"* ]]
+  session_live "$(team)"
+  [ -d "$d" ]
+  # closed from Rex itself: nothing is running any more, so nothing to keep
+  lab kill "$(team)"
+  run env -u XDG_CONFIG_HOME -u XDG_BIN_HOME bash "$BATS_TEST_DIRNAME/../install.sh" --uninstall </dev/null
+  [ "$status" -eq 0 ]
+  [ ! -d "$d" ]
+}
+
+@test "stop run by the lead cleans up before it takes itself down" {
+  stub_worker 'exit 0'
+  stub_cli claude "until [ -f go ]; do sleep 0.2; done
+export HOME='$HOME' ARKESTRA_MUX=tmux   # as if set in the user's shell profile
+bash '$ARKESTRA' stop --current </dev/null; sleep 600"
+  launch_team "impl"
+  local s; s=$(team)
+  touch "$WS/go"
+  within 15 session_gone "$s"
+  [ ! -d "$WS/.agent-out" ]
+}
+
+@test "a worktree team runs there; stop removes it only if nothing is unsaved" {
+  stub_worker 'pwd > cwd.txt; echo "SUMMARY: ran"'
+  git -C "$REPO" worktree add -q -b agents/w1 "$REPO/.worktrees/agents-w1" master
+  git -C "$REPO" worktree add -q -b agents/w2 "$REPO/.worktrees/agents-w2" master
+  WS="$REPO/.worktrees/agents-w1"; launch_team "impl"
+  ark dispatch impl "task"; ark wait impl
+  [ "$(cat "$WS/cwd.txt")" = "$WS" ]
+  [ ! -e "$REPO/.agent-out" ]
+
+  # cwd.txt is uncommitted work and nobody is there to confirm: keep it
+  ( cd "$REPO" && bash "$ARKESTRA" stop --current </dev/null )
+  [ -f "$WS/cwd.txt" ]
+
+  # a clean one goes, with its branch, and leaves the other team's alone
+  WS="$REPO/.worktrees/agents-w2"; launch_team "impl"
+  ( cd "$REPO" && bash "$ARKESTRA" stop --current </dev/null )
+  [ ! -d "$WS" ]
+  run git -C "$REPO" rev-parse -q --verify agents/w2
+  [ "$status" -ne 0 ]
+  git -C "$REPO" rev-parse -q --verify agents/w1
+}
