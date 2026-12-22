@@ -237,7 +237,7 @@ usage() {
   # @ is the invocation placeholder; replaced with $INVOKE (arkestra / ark) so the
   # help matches how this install is actually driven.
   sed "s|@|$INVOKE|g" <<'EOF'
-@ - launch an orchestrated CLI agents team in tmux
+@ - launch an orchestrated CLI agents team in Rex (or tmux)
 
   @ [roles...] [--<role> model] ...
 
@@ -262,17 +262,23 @@ through that CLI's native instruction layer.
 
   --orch <claude|codex>  set the orchestrator without the prompt (default claude;
                          codex runs -a never -s danger-full-access).
-  --start    attach (or switch-client, if already in tmux) right after launch.
+  --start    go to the team right after launch.
+  --mux <rex|tmux>       choose the multiplexer for this launch. By default Rex is
+                         used when its server is running on this machine, tmux
+                         otherwise. ARKESTRA_MUX=rex|tmux sets it for good, and
+                         limits sessions/stop to that one. dispatch, wait and
+                         model always follow the running team.
 
-Run MULTIPLE teams at once (each is its own tmux session, named <repo>-<team>).
+Run MULTIPLE teams at once (each is its own session, named <repo>-<team>).
 You're prompted for a team name at launch (Enter keeps the auto number); or pass
 --name to skip it:
   @ --name api coding impl     # session <repo>-api
   @ arch logs                   # prompts; default <repo>-1, -2…
 
 OTHER COMMANDS:
-  @ sessions [name]           list running tmux sessions and attach to one
-                                         (picks if several; switch-client in tmux).
+  @ sessions [name]           list running teams and go to one (picks if
+                                         several). Also lists other tmux sessions,
+                                         but never your other Rex sessions.
   @ attach [name]             alias for sessions
   @ model [<role>] [[<harness>] <model>]
                                          swap a LIVE worker's model (next dispatch
@@ -281,10 +287,13 @@ OTHER COMMANDS:
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
   @ wait <role>               (block until the role's .done; print
                                          exit code + summary. orchestrator's only
-                                         move after dispatch — no polling.)
+                                         move after dispatch — no polling.
+                                         exit 75, Rex only: the worker is asking
+                                         something; answer in its pane, wait again.)
   @ stop [--all] [--current] [--keep-out] [--yes]
-                                         stop a tmux session (picks which if several;
-                                         --all stops every tmux session).
+                                         stop a session (picks which if several;
+                                         --all stops every arkestra team in Rex and
+                                         EVERY tmux session).
                                          --current stops this repo's only matching team.
                                          prunes arkestra worktrees/branches, but ASKS
                                          first if one holds uncommitted or unmerged
