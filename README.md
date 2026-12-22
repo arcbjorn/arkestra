@@ -23,6 +23,67 @@ the same way; Rex adds a few things tmux cannot do ([compare](#rex-or-tmux)).
 └─────────────────────────┴─ git     (pi)       ┘
 ```
 
+<details>
+<summary><b>Screenshots</b> — a 5-agent team across three windows (tmux)</summary>
+
+<br>
+
+**Window 1** — orchestrator + arch
+<img width="1728" alt="orchestrator and arch" src="https://github.com/user-attachments/assets/d6b70a9c-c18b-4b22-9321-84c66fb09cc8" />
+
+**Window 2** — coding + impl
+<img width="1728" alt="coding and impl" src="https://github.com/user-attachments/assets/1fece8e8-b351-4a76-ac79-18c3b6f91fc6" />
+
+**Window 3** — logs + git
+<img width="1725" alt="logs and git" src="https://github.com/user-attachments/assets/706fecc9-73c9-4e53-8c3e-9aa5ea544e0d" />
+
+</details>
+
+## Install
+
+```bash
+git clone https://github.com/arcbjorn/arkestra.git
+cd arkestra
+./install.sh
+```
+
+It checks what is there, offers to install missing system packages, and links
+`arkestra` and `ark` into `~/.local/bin`. To update, run `git pull` in that folder;
+to check your setup again, `arkestra install`; to undo it, `arkestra uninstall`.
+
+You need:
+
+- **[Rex](https://www.superlogical.com/rex)** (preferred) or **tmux**, and `git`
+- **a lead**: `claude` or `codex`
+- **a CLI for each role you use**, logged in ([list](#clis-used)). Any role can use any
+  of them (`arkestra set <role>`), so one is enough to start.
+- `gum`, if you like nicer prompts. Without it they are plain text.
+
+Runs on macOS (its stock bash 3.2 is fine) and Linux.
+
+## Quick start
+
+In the git repository you want to work on:
+
+```bash
+arkestra                         # default roles: coding arch git
+arkestra arch coding impl logs git       # all roles
+arkestra --name api coding impl          # a named team (run several at once)
+ark coding git --start                   # short alias; launch and jump straight in
+```
+
+Pick the workspace, confirm the pre-flight table, and open the team: it is a new
+session in Rex's session list, or a tmux session to attach to (`--start` takes
+you there). Then tell the orchestrator what you want — it
+dispatches the right agents.
+
+> `arkestra` and `ark` are the same CLI — the command you type is what its help
+> and the orchestrator's brief print back.
+
+<img width="676" alt="workspace picker and pre-flight table" src="https://github.com/user-attachments/assets/c0e91c24-b78f-41d8-bfeb-f3de0d06e15c" />
+
+## How it works
+
 How one task flows — the orchestrator never touches the work, only the result:
 
 ```
@@ -54,41 +115,23 @@ How one task flows — the orchestrator never touches the work, only the result:
 <sub>* cap is progress-aware: a worker still streaming output sails past it; it fires only once the worker is both past the cap and quiet.</sub><br>
 <sub>† progress = the pane's visible content changing **or** the output file growing. macOS `script` buffers the file, so the pane is the reliable signal.</sub>
 
-<details>
-<summary><b>Screenshots</b> — a 5-agent team across three windows (tmux)</summary>
+- **The lead is Claude (default) or Codex**, picked at launch or with
+  `--orch <claude|codex>`. It gets instructions and the team's roster, delegates,
+  reviews and integrates. It is told never to do a worker's job itself.
+- **Workers run without supervision**, one task per run, in a real terminal pane, so
+  you can watch them in their own colors. They keep no memory between tasks.
+- **Everyone shares one workspace**: the current checkout, another branch, or a
+  fresh worktree. Roles that write (coding, impl, git) take turns; roles that read
+  (arch, logs) run in parallel.
+- **Nothing hangs forever.** A worker that shows no progress is ended and reported.
+  One that keeps working is left alone, however long it takes.
+- **A question is not a hang.** If a worker stops at a permission or login prompt,
+  the lead tells you which one, instead of retrying into the same prompt.
+- **Reviews are cheap.** The lead reads a one-line summary and `git diff --stat`, and
+  opens the full output only when something looks wrong.
 
-<br>
-
-**Window 1** — orchestrator + arch
-<img width="1728" alt="orchestrator and arch" src="https://github.com/user-attachments/assets/d6b70a9c-c18b-4b22-9321-84c66fb09cc8" />
-
-**Window 2** — coding + impl
-<img width="1728" alt="coding and impl" src="https://github.com/user-attachments/assets/1fece8e8-b351-4a76-ac79-18c3b6f91fc6" />
-
-**Window 3** — logs + git
-<img width="1725" alt="logs and git" src="https://github.com/user-attachments/assets/706fecc9-73c9-4e53-8c3e-9aa5ea544e0d" />
-
-</details>
-
-
-## Quick start
-
-```bash
-arkestra                         # default roles: coding arch git
-arkestra arch coding impl logs git       # all roles
-arkestra --name api coding impl          # a named team (run several at once)
-ark coding git --start                   # short alias; launch and jump straight in
-```
-
-Pick the workspace, confirm the pre-flight table, and open the team: it is a new
-session in Rex's session list, or a tmux session to attach to (`--start` takes
-you there). Then tell the orchestrator what you want — it
-dispatches the right agents.
-
-> `arkestra` and `ark` are the same CLI — the command you type is what its help
-> and the orchestrator's brief print back.
-
-<img width="676" alt="workspace picker and pre-flight table" src="https://github.com/user-attachments/assets/c0e91c24-b78f-41d8-bfeb-f3de0d06e15c" />
+[docs/INTERNALS.md](docs/INTERNALS.md) explains the machinery: the files, how hangs
+are told from work, and what differs between Rex and tmux.
 
 ## Rex or tmux
 
@@ -115,56 +158,6 @@ team to wherever it runs, and teams of both kinds can run at once. `sessions` an
 | busy role                   | a second dispatch is refused                     | the second task is typed into the busy pane |
 | `stop --all`                | arkestra's teams only                            | every tmux session                          |
 
-## How it works
-
-- **Orchestrator = Claude (default) or Codex**, always pane 0 — pick at launch
-  or with `--orch <claude|codex>`. Each gets a tailored brief + roster through
-  its native instruction surface: Claude via `--append-system-prompt-file`,
-  Codex via `-a never -s danger-full-access` plus invocation-scoped
-  `developer_instructions`. Codex needs full access as the orchestrator because
-  it inspects/reviews the repo and controls Rex or tmux through its socket; Codex
-  workers still run sandboxed with `codex exec -s workspace-write`. Codex is not
-  seeded with a fake first prompt; the pane waits for your actual goal. The
-  orchestrator delegates via `arkestra dispatch <role> "<task>"`, waits for each
-  worker's sentinel, reviews the diff, and commits.
-- **Workers run headless** with auto-approved permissions, in a real terminal, so
-  each CLI keeps its **native colors/formatting** live in the pane (easy to
-  follow the reasoning). When one finishes, `.agent-out/<role>.done` appears —
-  line 1 = exit code, line 2 = a one-line summary. Full output is in
-  `.agent-out/<role>.out` (clean text, no escapes).
-- **Nothing waits forever.** A **stall** fires after `ARKESTRA_STALL`s (default
-  90) without progress, where progress means that the pane's content changed.
-  The `ARKESTRA_TIMEOUT` cap (default 300s) is a *progress-aware* backstop: past
-  the cap it fires only if the worker has *also* gone quiet, so a healthy worker
-  that keeps streaming is never killed mid-task — only one that's blown the cap
-  **and** fallen silent (the real "wedged" shape). Either one ends the worker,
-  reports exit 124 and leaves the pane ready for the next dispatch. Set
-  `ARKESTRA_HARD_STRICT=1` to restore an absolute wall-clock guillotine.
-- **Wedged is not the same as blocked.** Auto-approve flags do not cover every
-  prompt (trust-this-directory, logins, some permissions). Both multiplexers
-  recognize one on a frozen pane, and Rex also learns it at once from CLIs that
-  report their status themselves.
-  - *Rex*: the worker is left alone. `wait` returns **exit 75** with what is being
-    asked, the lead passes it on to you, you answer in the worker's pane, and the
-    run continues. No limit applies while it waits for you (except with
-    `ARKESTRA_HARD_STRICT=1`).
-  - *tmux*: the worker is ended and the sentinel says `BLOCKED: …`, so the lead
-    tells you what to approve instead of retrying into the same prompt.
-- **On Rex each dispatch opens a new pane** in the old one's place, because the
-  worker is the pane's program. The finished pane stays, with its output, until
-  that role's next task. Extra files for this live in `.agent-out`.
-- **On tmux, progress is read from the pane itself** (`tmux capture-pane`), not
-  just from the output file: BSD `script` on macOS block-buffers its typescript,
-  so a worker printing a line a second can leave `.out.raw` at 0 bytes for
-  minutes while visibly working — watching the file alone killed healthy workers
-  as "hung". Either the pane changing or the file growing counts as alive.
-- **One shared workspace.** All agents work in the same tree (current checkout,
-  another branch, or a fresh worktree — chosen at launch). Writers
-  (coding/impl/git) run **one at a time** (the orchestrator sequences them);
-  readers (arch/logs) run in parallel.
-- **Context-frugal review.** The lead reads the one-line summary + `git diff
-  --stat`, opening full output only when something looks wrong.
-
 ## Roles
 
 | role   | default CLI | use case                      |
@@ -175,9 +168,10 @@ team to wherever it runs, and teams of both kinds can run at once. `sessions` an
 | logs   | agy         | log / code investigation      |
 | git    | pi          | git operations                |
 
-Any role can run on any harness (codex/opencode/pi/agy/reasonix/grok/kimi) — see below.
+A harness is the agent CLI a role runs on. Any role can use any of them: codex,
+opencode, pi, agy, reasonix, grok or kimi.
 
-## Configuring models & harnesses
+## Models and harnesses
 
 Per role you can set both the **harness** (which CLI) and the **model**.
 Resolution, highest first:
@@ -192,6 +186,7 @@ arkestra coding --coding opencode/gpt-5.5   # one-session override
 ```
 
 The picker lists the CLI's real models; you can also type any callable id.
+[CONFIG-SNAPSHOT.md](CONFIG-SNAPSHOT.md) shows how each CLI's own model is found.
 
 **Change a model mid-session** without losing orchestrator context. Workers are
 stateless between dispatches (each runs headless, then exits), so swapping a
@@ -260,49 +255,89 @@ session still stops. Pass `--yes` to delete without being asked. Uncommitted
 files in a worktree are genuinely unrecoverable once removed (they never reach
 git's object store), which is why this defaults to keeping them.
 
+## Results
+
+Each worker leaves its result in `.agent-out/` in the workspace, which git ignores:
+
+| file          | contents                                                  |
+|---------------|-----------------------------------------------------------|
+| `<role>.done` | line 1 is the exit code, line 2 a one-line summary         |
+| `<role>.out`  | everything the worker printed, as plain text              |
+
+`arkestra wait <role>` prints the summary and exits with the worker's code, so
+scripts can use it as well as the lead:
+
+| exit code | meaning                                                                  |
+|-----------|--------------------------------------------------------------------------|
+| 0         | done                                                                     |
+| 75        | Rex only: the worker is alive and asking something. Answer in its pane, then `wait` again |
+| 124       | ended: no progress, over the time cap, or (tmux) stuck at a prompt. The summary says which |
+| other     | the worker failed                                                        |
+
+## Settings
+
+Environment variables. Put them in your shell profile (`~/.zshrc`, `~/.bashrc`): a
+tmux server that is already running does not pass on what you set for one launch.
+
+| variable               | default  | effect                                                      |
+|------------------------|----------|-------------------------------------------------------------|
+| `ARKESTRA_MUX`         | `auto`   | `rex` or `tmux` uses only that one ([details](#rex-or-tmux)) |
+| `ARKESTRA_STALL`       | `90`     | seconds without progress before a worker counts as hung      |
+| `ARKESTRA_TIMEOUT`     | `300`    | time cap in seconds; past it, a worker is ended as soon as it goes quiet for half of `ARKESTRA_STALL` |
+| `ARKESTRA_HARD_STRICT` | `0`      | `1` ends a worker at the cap even if it is busy or asking    |
+| `ARKESTRA_NO_GUM`      | `0`      | `1` uses plain prompts, which can be answered from a script  |
+| `ARKESTRA_INVOKE`      | its name | the command name to print in help and in the lead's instructions; for wrapper scripts |
+
+| file                                   | contents                                   |
+|----------------------------------------|--------------------------------------------|
+| `~/.config/arkestra/agents.conf`       | your saved CLI and model per role           |
+| `~/.local/state/arkestra/rex/`         | which Rex sessions are arkestra's            |
+| `.agent-out/`, `.worktrees/agents-*`   | in the repo: results, and fresh worktrees   |
+
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_BIN_HOME` are respected.
+
+## Troubleshooting
+
+**The team opens in tmux although I have Rex.** The launch says why: Rex is not
+running, or is too old. Start it, or use `--mux rex` to insist.
+
+**"not available for …", nothing launched.** The CLI does not offer that model right
+now, or you are logged out of it. Pick another with `arkestra set <role>`, or log in
+and try again.
+
+**A worker is reported as hung, but it was thinking.** Some CLIs print nothing for a
+long time. Raise the limit, for example `export ARKESTRA_STALL=300`.
+
+**A worker keeps stopping at the same prompt.** Run that CLI once by hand in the
+workspace and answer it there (trust this folder, log in); most remember it.
+
+**"a team named … is already running".** `arkestra sessions` takes you to it,
+`arkestra stop` ends it, `--name <other>` starts a second one.
+
+**`sessions` or `--start` does not switch the Rex app.** Turn on Remote Control in
+Rex's settings. Without it, open the session it names yourself.
+
+**A worktree is still there after `stop`.** It holds work that exists nowhere else.
+Commit and merge it, or if you do not want it:
+`git worktree remove --force .worktrees/agents-<id>` and `git branch -D agents/<id>`.
+
 ## Development
 
-arkestra has no build step — it is one bash script. `make` is only for the
-checks:
+arkestra is one bash script without a build step. `make` runs the checks:
 
 ```bash
-make ci             # syntax + shellcheck + bats (exactly what CI runs)
-make test           # the bats suite
-make test-one F=registry   # one filter
-make install-hooks  # enable the repo-local git hooks
+make ci                      # everything CI runs: syntax, shellcheck, tests
+make test                    # the tests, in parallel (well under a minute)
+make test-one F=registry     # only the files or tests whose name matches
+make install-hooks           # check commits before they are made
 ```
 
-The suite has two halves. `harness.bats`, `registry.bats` and `mux.bats` test
-pure functions against stubbed CLIs. `cleanup.bats`, `integration.bats` (tmux) and
-`rex.bats` (Rex) drive the real thing — real git repos with worktrees and
-branches, and a real tmux or Rex server on a private socket with real panes, so
-your own sessions are never touched — because the wiring they cover (a pane id reaching `PANES.md`, a task surviving `shquote` → `send-keys`,
-an exit code making it back out, a `--force` delete not eating agent work) is
-invisible to a unit test. The agent CLIs are stubbed throughout, so no model is
-ever called; Rex, tmux and git are not. The end-to-end files skip themselves when
-their multiplexer is not installed. `ARKESTRA_TEST_REX=<path to rex>` runs
-`rex.bats` against a particular Rex build.
+The tests need `bats` and `shellcheck`. They call no model and never touch your own
+sessions, repos or settings. How they are built, and how to add an agent CLI (one
+block in one place), is in [docs/INTERNALS.md](docs/INTERNALS.md#tests).
 
-Everything a harness knows lives in **one registry block** per CLI in
-`arkestra.sh` (`harness_spec`): its model list, its configured default, how to
-validate a model, the headless command to run one task, and its install hint.
-Adding a CLI means adding one block and its id to `ALL_HARNESSES` —
-`tests/registry.bats` fails if any facet is missing, and `install.sh` picks the
-new CLI up automatically.
-
-The hooks (`make install-hooks`) run shellcheck before a commit and enforce the
-commit format: `<type>(<scope>): <description>`, single line, ≤50 chars,
-lowercase, types `feat fix docs style ref test chore`.
-
-## Requirements
-
-[Rex](https://www.superlogical.com/rex) (preferred) or `tmux`, one orchestrator CLI (`claude` or `codex`), plus the agent CLIs for the
-roles you use (`codex`, `opencode`, `pi`, `agy`, `reasonix`, `grok`, `kimi`), and `gum` for the
-nicest UI (falls back to plain prompts without it). Run `arkestra install`
-to check.
-
-Written to run on macOS (bash 3.2) and Arch/Linux. See `CONFIG-SNAPSHOT.md` for
-how each CLI's active model is detected.
+Commit messages are `<type>(<scope>): <description>`: one line, at most 50
+characters, lowercase, type one of `feat fix docs style ref test chore`.
 
 ## CLIs used
 
