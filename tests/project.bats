@@ -1,0 +1,143 @@
+#!/usr/bin/env bats
+#
+# THE PROJECT ITSELF: portable shell, docs that match the code, the commit rule
+#
+# Mistakes no behavior test on ONE machine can see: a pattern that only macOS
+# understands, a command the README never mentions, an exit code the lead's brief
+# does not explain.
+
+load helpers
+
+ROOT="${BATS_TEST_DIRNAME}/.."
+setup() { arkestra_setup; }
+teardown() { arkestra_teardown; }
+
+# the scripts' code, without comment lines
+code() { grep -vhE '^[[:space:]]*#' "$ROOT/arkestra.sh" "$ROOT/install.sh" "$ROOT/tests/run.sh"; }
+# subcommands main() answers to, one per line
+commands() {
+  sed -n '/^main() {/,/esac/p' "$ROOT/arkestra.sh" | sed -nE 's/^    ([a-z|]+)\) .*/\1/p' | tr '|' '\n' | grep -vx 'ls'
+}
+
+# ---------------------------------------------------------------------------
+# portable shell: macOS (bash 3.2, BSD tools) and Linux (bash 5, GNU tools)
+# ---------------------------------------------------------------------------
+
+@test "no grep or sed pattern relies on one platform's escapes" {
+  # BSD grep reads \t as a tab, GNU grep as the letter t. That difference once made
+  # `stop` delete uncommitted work on Linux: the check for it never matched.
+  # (printf turns \t into a real tab everywhere, so that one is fine.)
+  run bash -c "$(declare -f code); ROOT='$ROOT'
+    code | sed \"s/printf '[^']*'//g\" | grep -nE '(grep|sed) [^|]*\\\\[tswdSWDb]'"
+  [ -z "$output" ] || { echo "$output"; return 1; }
+}
+
+@test "nothing needs a newer bash or a GNU-only tool" {
+  # Each of these is fine on Linux and broken on a stock Mac, or the reverse.
+  local bad
+  for bad in 'declare -A' 'local -A' 'mapfile' 'readarray' '&>>' 'sed -i' 'readlink -f' \
+             'grep -P' 'date -d' 'stat -c' 'stat -f'; do
+    run bash -c "$(declare -f code); ROOT='$ROOT'; code | grep -nF -- '$bad'"
+    [ -z "$output" ] || { echo "$bad: $output"; return 1; }
+  done
+  run bash -c "$(declare -f code); ROOT='$ROOT'; code | grep -nE '\\\$\{[a-zA-Z_]+(,,|\^\^)\}|(^|[;&|({] *)timeout '"
+  [ -z "$output" ] || { echo "$output"; return 1; }
+}
+
+@test "a variable next to a non-ASCII character is in braces" {
+  # bash 3.2 takes the first byte of the character as part of the name:
+  # "$label·x" is an unbound variable there, "${label}·x" is not.
+  run bash -c "$(declare -f code); ROOT='$ROOT'; code | LC_ALL=C grep -nE '\\\$[a-zA-Z_][a-zA-Z_0-9]*'\$'[\\x80-\\xff]'"
+  [ -z "$output" ] || { echo "$output"; return 1; }
+}
+
+# ---------------------------------------------------------------------------
+# docs that match the code
+# ---------------------------------------------------------------------------
+
+@test "every command is in the help and in the README" {
+  local c help; help=$(bash "$ARKESTRA" --help)
+  [ "$(commands | grep -c .)" -ge 8 ]
+  for c in $(commands | grep -vE '^(help)$'); do
+    printf '%s\n' "$help" | grep -qE "arkestra $c( |$)" || { echo "not in the help: $c"; return 1; }
+    grep -qE "arkestra $c( |$|\`)" "$ROOT/README.md" || { echo "not in the README: $c"; return 1; }
+  done
+}
+
+@test "every option is in the help and in the README" {
+  local o help; help=$(bash "$ARKESTRA" --help)
+  for o in $(sed -n '/^main() {/,/^}/p;/^cmd_stop() {/,/^}/p' "$ROOT/arkestra.sh" \
+               | grep -oE '^ +--[a-z-]+[)|]|^    --[a-z-]+\)|;; --[a-z-]+\)' | grep -oE -- '--[a-z-]+' | sort -u); do
+    case "$o" in --help|--arch|--coding|--impl|--logs|--git) continue ;; esac    # --<role>
+    printf '%s\n' "$help" | grep -qF -- "$o" || { echo "not in the help: $o"; return 1; }
+    grep -qF -- "$o" "$ROOT/README.md" || { echo "not in the README: $o"; return 1; }
+  done
+}
+
+@test "every setting is in the README" {
+  local v
+  for v in $(code | grep -oE '\$\{ARKESTRA_[A-Z_]+' | tr -d '${' | sort -u); do
+    case "$v" in ARKESTRA_ORCH|ARKESTRA_BLOCK) continue ;; esac     # set by arkestra itself
+    grep -q "$v" "$ROOT/README.md" || { echo "not in the README: $v"; return 1; }
+  done
+}
+
+@test "every agent CLI is in the README" {
+  source_arkestra
+  local h
+  for h in $ALL_HARNESSES; do
+    grep -qE "^\| \`$h\`" "$ROOT/README.md" || { echo "not in the README: $h"; return 1; }
+  done
+}
+
+@test "links in the docs lead somewhere" {
+  local f l to anchors
+  for f in README.md docs/INTERNALS.md; do
+    for l in $(grep -oE '\]\([^)]+\)' "$ROOT/$f" | sed -e 's/^](//' -e 's/)$//'); do
+      case "$l" in http*) continue ;; '#'*) to="$ROOT/$f" ;; *) to="$(dirname "$ROOT/$f")/${l%%#*}" ;; esac
+      [ -e "$to" ] || { echo "$f: no such file: $l"; return 1; }
+      case "$l" in *'#'*) : ;; *) continue ;; esac
+      # a heading's link: lowercase, punctuation dropped, spaces as dashes
+      anchors=$(sed -nE 's/^#+ //p' "$to" | tr '[:upper:]' '[:lower:]' | sed -e 's/[^a-z0-9 -]//g' -e 's/ /-/g')
+      printf '%s\n' "$anchors" | grep -qx -- "${l#*#}" || { echo "$f: no such section: $l"; return 1; }
+    done
+  done
+}
+
+@test "both briefs explain every result that wait can return" {
+  local f code
+  for f in ORCHESTRATOR.md ORCHESTRATOR-CODEX.md; do
+    for code in 0 75 124; do
+      grep -qE "^- exit $code +->" "$ROOT/$f" || { echo "$f does not explain exit $code"; return 1; }
+    done
+    # the only placeholder launch fills in
+    run bash -c "grep -oE '\{\{[^}]*\}\}' '$ROOT/$f' | sort -u"
+    [ "$output" = "{{INVOKE}}" ]
+  done
+}
+
+# ---------------------------------------------------------------------------
+# the commit rule (.githooks/commit-msg)
+# ---------------------------------------------------------------------------
+
+accepts() { printf '%s\n' "$1" > "$FAKE_HOME/msg"; bash "$ROOT/.githooks/commit-msg" "$FAKE_HOME/msg" >/dev/null 2>&1; }
+
+@test "the commit hook lets good messages through" {
+  local m
+  for m in "feat(rex): show worker state" "fix: handle empty input" "ref(cli)!: drop the old flag" \
+           "docs(readme): ark, arkestra" "Merge branch 'x'" "fixup! feat(rex): show worker state"; do
+    accepts "$m" || { echo "refused: $m"; return 1; }
+  done
+  # exactly 50 characters
+  accepts "feat(rex): $(printf 'x%.0s' $(seq 1 39))"
+}
+
+@test "the commit hook stops bad ones" {
+  local m
+  for m in "" "update files" "feature(rex): add it" "feat(rex): Add it" "feat(rex): add it." \
+           "feat(rex):add it" "feat(rex): $(printf 'x%.0s' $(seq 1 40))" "feat(rex): add it
+
+with a body"; do
+    if accepts "$m"; then echo "let through: $m"; return 1; fi
+  done
+}
