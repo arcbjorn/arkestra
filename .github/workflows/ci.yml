@@ -47,12 +47,28 @@ jobs:
         continue-on-error: true
         run: curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball
 
-      # The Rex tests skip themselves without Rex. Say so instead of staying quiet.
-      - name: Report whether the Rex tests can run
-        if: runner.os == 'Linux'
+      # The end-to-end tests skip themselves when their multiplexer is missing. In
+      # CI that would hide exactly the wiring failures they exist to catch, so name
+      # what must be there: tests/helpers.bash then fails instead of skipping.
+      - name: Decide which multiplexers must be tested
         run: |
-          rex version 2>/dev/null | grep '^api: revision' \
-            || echo "::warning::Rex is not installed; tests/rex.bats will be skipped"
+          need=tmux
+          if rex version 2>/dev/null | grep '^api: revision'; then need="tmux rex"
+          elif [ "$RUNNER_OS" = Linux ]; then
+            echo "::warning::Rex is not installed; tests/rex.bats will be skipped"
+          fi
+          echo "ARKESTRA_TEST_REQUIRE=$need" >> "$GITHUB_ENV"
+
+      # macOS ships bash 3.2 as /bin/bash, and bash-3.2 incompatibilities are the
+      # single most likely way a change breaks arkestra for macOS users. Whatever
+      # else the image has installed, make that one the `bash` everything runs with
+      # (bats, the tests, arkestra itself). Linux covers bash 5.
+      - name: Use the system bash 3.2 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bash32"
+          ln -s /bin/bash "$RUNNER_TEMP/bash32/bash"
+          echo "$RUNNER_TEMP/bash32" >> "$GITHUB_PATH"
 
       - name: Report bash version
         run: bash --version | head -1
@@ -66,26 +82,6 @@ jobs:
 
       - name: Tests
         run: make test
-
-      # The integration tests skip themselves without tmux. A silent skip in CI
-      # would hide exactly the wiring failures they exist to catch, so assert
-      # they actually ran.
-      - name: Assert integration tests ran
-        run: |
-          out=$(bats tests/integration.bats)
-          printf '%s\n' "$out"
-          if printf '%s' "$out" | grep -q '# skip'; then
-            echo "::error::integration tests skipped (tmux missing)" >&2
-            exit 1
-          fi
-
-      # macOS ships bash 3.2 as /bin/bash while brew's bash is 5.x. The suite
-      # above runs under whatever bash is first on PATH, so pin the old one
-      # explicitly here: bash-3.2 incompatibilities are the single most likely
-      # way a change breaks arkestra for macOS users.
-      - name: Tests under system bash 3.2
-        if: runner.os == 'macOS'
-        run: /bin/bash --version | head -1 && BATS_SHELL=/bin/bash bats tests/
 
   commits:
     name: conventional commits
