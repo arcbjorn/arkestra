@@ -12,9 +12,10 @@ set -eu
 
 RED='\033[38;5;1m'; GREEN='\033[38;5;2m'; YELLOW='\033[38;5;3m'
 BLUE='\033[38;5;4m'; GRAY='\033[38;5;8m'; NC='\033[0m'
-ok()   { printf "  ${GREEN}ok${NC}    %s\n" "$*"; }
-miss() { printf "  ${RED}miss${NC}  %s\n" "$*"; }
-note() { printf "  ${YELLOW}note${NC}  %s\n" "$*"; }
+# %b, not %s: some messages carry a color of their own
+ok()   { printf "  ${GREEN}ok${NC}    %b\n" "$*"; }
+miss() { printf "  ${RED}miss${NC}  %b\n" "$*"; }
+note() { printf "  ${YELLOW}note${NC}  %b\n" "$*"; }
 
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/arkestra"
 
