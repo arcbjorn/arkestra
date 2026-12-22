@@ -15,7 +15,11 @@ arkestra_setup() {
   # Never let a test reach the developer's own Rex server: tests use tmux (or
   # stubs) unless they opt in, and the variables a Rex pane exports are dropped.
   export ARKESTRA_MUX=tmux
-  unset REX_SERVER REX_SESSION REX_BLOCK REX_CLIENT REX_BIN_DIR ARKESTRA_BLOCK XDG_STATE_HOME
+  unset REX_SERVER REX_SESSION REX_BLOCK REX_CLIENT REX_BIN_DIR ARKESTRA_BLOCK TMUX
+  # The developer's settings must not decide whether a test passes either.
+  unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_BIN_HOME ARKESTRA_INVOKE ARKESTRA_ORCH \
+        ARKESTRA_STALL ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT
+  export ARKESTRA_NO_GUM=1      # plain prompts, answered on stdin
 }
 
 arkestra_teardown() {
@@ -31,6 +35,45 @@ stub_cli() {
     printf '%s\n' "$body"
   } > "${BIN_DIR}/${name}"
   chmod +x "${BIN_DIR}/${name}"
+}
+
+# need <command> — skip the test without it, or fail where it is supposed to be
+# there (CI names those in ARKESTRA_TEST_REQUIRE). A silent skip in CI would hide
+# exactly the wiring failures the end-to-end tests exist to catch.
+need() {
+  case " ${ARKESTRA_TEST_REQUIRE:-} " in
+    *" $1 "*) echo "$1 is required here but was not found" >&2; return 1 ;;
+    *) skip "$1 not installed" ;;
+  esac
+}
+
+# make_repo: a throwaway git repo with one commit on master. Sets REPO, with
+# symlinks resolved because git and the panes report the physical path.
+make_repo() {
+  REPO="$(cd "$(mktemp -d)" && pwd -P)"
+  git -C "$REPO" init -q -b master .
+  git -C "$REPO" config user.email t@example.com
+  git -C "$REPO" config user.name tester
+  echo base > "$REPO/f.txt"
+  git -C "$REPO" add -A
+  git -C "$REPO" commit -q -m "chore: init"
+}
+
+# let_go_of_bats — close every file handle inherited from bats; call it in a
+# subshell. Dispatch leaves a background process behind, and bats waits for all
+# that still holds one of its pipes: a leftover tmux watchdog kept a finished file
+# "running" for another 90 seconds. Not just fd 3, which is the documented one:
+# bash 3.2 passes on its own spare copies (10 and up) as well.
+let_go_of_bats() {
+  local fd
+  for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do eval "exec $fd>&-"; done
+}
+
+# within <secs> <command...> — retry until it succeeds. Waiting for the thing
+# itself is both faster and steadier than sleeping for a guess.
+within() {
+  local n=$(( $1 * 10 )); shift
+  while ! "$@"; do n=$((n-1)); [ "$n" -gt 0 ] || return 1; sleep 0.1; done
 }
 
 # source_arkestra: load the functions (main is guarded out when sourced).
