@@ -1007,6 +1007,27 @@ live_role_options() {
   ' "$panes"
 }
 
+# panes_update <role> <pane> <harness> <model> <file> — rewrite one role's line in
+# PANES.md, keeping the layout dispatch parses. "-" leaves a field as it is.
+# Locked: on Rex, readers dispatched in parallel each record a new pane id, and
+# an unlocked read-modify-write would lose one of them.
+panes_update() {
+  local f="$5" i=0 tmp
+  until mkdir "$f.lock" 2>/dev/null; do
+    i=$((i+1)); [ "$i" -lt 50 ] || break    # 5s: the holder died, take over
+    sleep 0.1
+  done
+  tmp=$(mktemp "$f.XXXXXX")
+  awk -v r="$1" -v p="$2" -v h="$3" -v m="$4" '
+    $1==r {
+      cp=$2; sub(/^pane=/, "", cp); ch=$3; sub(/^harness=/, "", ch)
+      cm=substr($0, index($0, "model=") + 6)
+      if (p != "-") cp=p; if (h != "-") ch=h; if (m != "-") cm=m
+      printf "%-7s pane=%s  harness=%s  model=%s\n", $1, cp, ch, cm; next
+    } 1' "$f" > "$tmp" && mv "$tmp" "$f"
+  rmdir "$f.lock" 2>/dev/null || true
+}
+
 cmd_model() {
   local role="${1:-}" a2="${2:-}" a3="${3:-}"
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
@@ -1058,11 +1079,9 @@ cmd_model() {
 
   valid_for "$harness" "$model" || printf "  ${YELLOW}!${NC} ${DIM}%s may not list '%s' — dispatching anyway${NC}\n" "$harness" "$model" >&2
 
-  # rewrite ONLY this role's line, preserving column layout dispatch parses.
-  local tmp; tmp=$(mktemp)
-  awk -v r="$role" -v p="$pane" -v h="$harness" -v m="$model" \
-    '$1==r{printf "%-7s pane=%s  harness=%s  model=%s\n",$1,p,h,m;next}1' \
-    "$panes" > "$tmp" && mv "$tmp" "$panes"
+  # rewrite ONLY this role's line; "-" keeps the pane, which a Rex dispatch may
+  # have replaced since we read it.
+  panes_update "$role" - "$harness" "$model" "$panes"
 
   # refresh the idle banner so the pane shows the new model (cosmetic but honest).
   local out="$repo/.agent-out"
