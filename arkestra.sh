@@ -51,6 +51,17 @@ WHITE='\033[38;5;7m'; GRAY='\033[38;5;8m'; B='\033[1m'; DIM='\033[2m'; NC='\033[
 }
 die() { printf "${RED}✗${NC} %s\n" "$*" >&2; exit 1; }
 
+# self_dir — the folder this script really lives in. install.sh puts LINKS to it
+# into ~/.local/bin, and next to a link there is no brief and no installer.
+self_dir() {
+  local f="${BASH_SOURCE[0]}" to
+  while [ -L "$f" ]; do
+    to=$(readlink "$f")
+    case "$to" in /*) f="$to" ;; *) f="$(dirname "$f")/$to" ;; esac
+  done
+  (cd "$(dirname "$f")" && pwd)
+}
+
 PRIORITY="arch coding impl logs git"
 
 # ---- UI primitives (clean minimal; gum where available, ANSI fallback) ----
@@ -1279,7 +1290,7 @@ launch() {
   # We compose the selected brief + roster into ONE per-team file. One file
   # avoids multiline shell-quoting, and claude rejects mixing an inline prompt
   # with the file flag.
-  local root; root="$(cd "$(dirname "$0")" && pwd)"
+  local root; root=$(self_dir)
   local src="$root/ORCHESTRATOR.md"
   local brief="$out/ORCHESTRATOR.md"
   if [ "$ORCH" = codex ] && [ -f "$root/ORCHESTRATOR-CODEX.md" ]; then
@@ -1288,7 +1299,9 @@ launch() {
   fi
   # {{INVOKE}} in the brief -> the command this install answers to (arkestra / ark),
   # so the orchestrator dispatches via a command that exists here.
-  [ -f "$src" ] && sed "s|{{INVOKE}}|$INVOKE|g" "$src" > "$brief" || : > "$brief"
+  # Without its brief the lead would do the work itself, so do not start one.
+  [ -f "$src" ] || die "the lead's instructions are missing: $src"
+  sed "s|{{INVOKE}}|$INVOKE|g" "$src" > "$brief"
   {
     printf '\nTHIS TEAM has exactly these roles — dispatch ONLY to them, never any other:\n'
     local rr rm rh
@@ -2137,8 +2150,8 @@ main() {
     model) shift; cmd_model "$@"; exit 0 ;;
     stop) shift; cmd_stop "$@"; exit 0 ;;
     sessions|ls|attach) shift; cmd_sessions "$@"; exit 0 ;;
-    install) exec bash "$(cd "$(dirname "$0")" && pwd)/install.sh" ;;
-    uninstall) exec bash "$(cd "$(dirname "$0")" && pwd)/install.sh" --uninstall ;;
+    install) exec bash "$(self_dir)/install.sh" ;;
+    uninstall) exec bash "$(self_dir)/install.sh" --uninstall ;;
   esac
   git rev-parse --git-dir >/dev/null 2>&1 || die "run inside a git repository"
   local repo; repo=$(git rev-parse --show-toplevel)
