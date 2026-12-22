@@ -760,6 +760,33 @@ launch() {
   printf "  ${GRAY}·${NC} switch   ${DIM}Option+Tab${NC}   ${GRAY}·${NC} zoom ${DIM}Ctrl-b z${NC}   ${GRAY}·${NC} stop ${DIM}%s stop${NC}\n" "$INVOKE" >&2
 }
 
+# compose_task <role> <task> — the text a worker is actually given: the task, the
+# commit contract for the git role, and the SUMMARY request every result needs.
+compose_task() {
+  local role="$1" task="$2"
+  # GIT ROLE: the worker has no /commit slash-command, and the orchestrator must
+  # NOT reason about messages/branches. So we bake the commit contract into the
+  # task here: ONE commit per file/folder (NOT git add -A into one lump),
+  # single-line conventional message, <=50 chars, NO body/description.
+  local ftask="$task"
+  if [ "$role" = git ]; then
+    ftask="$task
+
+COMMIT RULE (follow exactly; do NOT think, just apply):
+- ONE commit per file OR per folder. NEVER lump everything into a single commit. Do NOT 'git add -A' then commit once.
+- A folder may be one commit ONLY if every file in it is the exact same change (e.g. a rename); otherwise commit file by file.
+- For each: stage just that file/folder (git add <path>) then commit it before staging the next.
+- Message format: <type>(<scope>): <description>  — types: feat fix docs style ref test chore
+- SINGLE LINE ONLY. No body, no description, no extra paragraphs. Max 50 chars total. Lowercase. No trailing period.
+- Use: git commit -m \"<message>\"  (one -m only; never a second -m or a heredoc body)."
+  fi
+  # ask the worker to end with a one-line summary so .done carries a real signal.
+  ftask="$ftask
+
+When done, print a final line starting with SUMMARY: that states in <=15 words what you changed or found."
+  printf '%s' "$ftask"
+}
+
 # =====================================================================
 # `arkestra dispatch <role> "<task>"` — the ORCHESTRATOR uses this to run a
 # real headless task in a role's pane. Looks up the pane+model from PANES.md,
@@ -785,26 +812,7 @@ cmd_dispatch() {
   # leaving the role with no sentinel at all for the orchestrator to read.
   # Checking first keeps a failed dispatch side-effect-free and actionable.
   pane_alive "$pane" || die "role '$role' pane $pane is gone (closed or killed) — nothing dispatched; restart the team ($INVOKE stop, then $INVOKE)"
-  # GIT ROLE: the worker has no /commit slash-command, and the orchestrator must
-  # NOT reason about messages/branches. So we bake the commit contract into the
-  # task here: ONE commit per file/folder (NOT git add -A into one lump),
-  # single-line conventional message, <=50 chars, NO body/description.
-  local ftask="$task"
-  if [ "$role" = git ]; then
-    ftask="$task
-
-COMMIT RULE (follow exactly; do NOT think, just apply):
-- ONE commit per file OR per folder. NEVER lump everything into a single commit. Do NOT 'git add -A' then commit once.
-- A folder may be one commit ONLY if every file in it is the exact same change (e.g. a rename); otherwise commit file by file.
-- For each: stage just that file/folder (git add <path>) then commit it before staging the next.
-- Message format: <type>(<scope>): <description>  — types: feat fix docs style ref test chore
-- SINGLE LINE ONLY. No body, no description, no extra paragraphs. Max 50 chars total. Lowercase. No trailing period.
-- Use: git commit -m \"<message>\"  (one -m only; never a second -m or a heredoc body)."
-  fi
-  # ask the worker to end with a one-line summary so .done carries a real signal.
-  ftask="$ftask
-
-When done, print a final line starting with SUMMARY: that states in <=15 words what you changed or found."
+  local ftask; ftask=$(compose_task "$role" "$task")
   local cmd; cmd=$(worker_cmd "$harness" "$model" "$ftask")
   rm -f "$out/$role.done" "$out/$role.out" "$out/$role.out.raw"
   # capture full output to <role>.out; write structured <role>.done:
