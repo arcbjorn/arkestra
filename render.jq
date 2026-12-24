@@ -151,7 +151,32 @@ def grok:
      then {k: "fatal", text: "stopped before it was finished (\(.stopReason))"} else {k: "done"} end)
   else empty end;
 
-def translate: if $cli == "codex" then codex elif $cli == "grok" then grok else empty end;
+def agy:
+  .step_update as $u | ($u.tool_info // {}) as $i | ($i.parameters // {}) as $in | ($u.tool_name // "") as $name
+  | if .event == "step_update" and $u.step_type == "agent_response" then select($u.text_delta) | {k: "chunk", text: $u.text_delta}
+    elif .event == "step_update" and $u.step_type == "tool" then
+      ({run_command: "run", read_file: "read", view_file: "read", list_dir: "list", grep_search: "find", find_by_name: "find",
+        edit_file: "edit", multi_edit_file: "edit", sed_file: "edit", write_file: "write", delete_file: "del", search_web: "web", read_url_content: "web"}[$name] // "tool") as $verb
+      | if $name == "update_steps" then
+          select($u.state == "ACTIVE") | $in.steps | plan(map(select(.status == "done")) | length; length; map(select(.status != "done")) | .[0].title)
+        elif $u.state == "ACTIVE" then
+          {k: "start", id: "s\($u.step_index)", verb: $verb, all: ($in.CommandLine // "" | unwrapped),
+           label: (if $verb == "run" then $in.CommandLine // "" | command
+                   elif $verb | among(["read", "list", "edit", "write", "del"]) then $in.Path // $in.AbsolutePath // $in.DirectoryPath // $in.TargetFile // "" | path
+                   else ([$in | .. | strings] | .[0] // "") as $what | (if $verb == "tool" then $name + " " else "" end) + ($what | flat) end)}
+        elif $u.state == "DONE" or $u.state == "ERROR" then
+          ($i.output // "" | clean) as $out | ($out | capture("^Command exited with code (?<n>-?[0-9]+)") | .n | tonumber) // (if $u.state == "DONE" then 0 else 1 end)
+          | . as $code
+          | {k: "end", id: "s\($u.step_index)", ok: ($code == 0), why: ($out | sub("^Command exited with code[^\n]*\n+(Command output:\n)?"; "")),
+             word: (if $code == 0 then "ok" elif $u.state == "ERROR" then "failed" else "exit \($code)" end)}
+            + (if $verb | among(["edit", "write", "del"]) then {file: ($in.Path // $in.TargetFile // "" | path)} else {} end)
+        else empty end
+    elif .event == "result" then
+      {k: "usage", tokens: (.result.usage.total_tokens // 0)},
+      (if .result.status == "SUCCESS" then {k: "done"} else {k: "fatal", text: (.result.error // "" | if . == "" then "the run failed" else lines[0] end)} end)
+    else empty end;
+
+def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif $cli == "agy" then agy else empty end;
 
 # What it did since its last message. Work with no word after it is an unfinished run:
 # "Now I will run the tests", the tests, the end. It must not pass for an answer. A
