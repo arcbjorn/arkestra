@@ -1033,7 +1033,8 @@ has_view() {
 out_of_service() {
   [ "$ec" != 0 ] && [ "$ec" -lt 128 ] && [ -z "${cut:-}" ] || return 1
   case "$ec" in 126|127) return 0 ;; esac                        # there is no such program
-  case "$sum" in "NOT DONE"*|UNFINISHED:*|EMPTY:*|"exit code "*) return 1 ;; esac
+  # A refusal names the command, and that can have any of the words below in it.
+  case "$sum" in "NOT DONE"*|UNFINISHED:*|EMPTY:*|"exit code "*|"permission required"*) return 1 ;; esac
   printf '%s\n' "$sum" | grep -qiE \
 "(usage|rate|session|weekly|daily|hourly|monthly|spend(ing)?|request) ?-?limit|hit your .*limit|limit (reached|exceeded)|too many requests|quota|exhausted|credit|billing|balance|payment|subscription|expired|revoked\
 |overloaded|capacity|unavailable|internal (server )?error|server error|bad gateway|gateway time|(status|error|code|http)[^0-9]{0,12}(40[1239]|429|5[0-9][0-9])([^0-9]|\$)|^(40[123]|429|5[0-9][0-9])([^0-9]|\$)\
