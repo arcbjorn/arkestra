@@ -464,9 +464,9 @@ OTHER COMMANDS:
                                          but never your other Rex sessions.
   @ attach [name]             alias for sessions
   @ model [<role>] [[<harness>] <model>]
-                                         swap a LIVE worker's model (next dispatch
-                                         prompts for omitted role / harness / model;
-                                         uses it; orchestrator keeps its context).
+                                         swap a LIVE worker's model (the next task
+                                         uses it; the orchestrator keeps its context).
+                                         Asks for what you leave out.
   @ status                    what every worker does now, or how it ended
   @ log [<number>]            every task so far and what came of it; one in full
   @ ping [<role>...]          ask every role for one word, and its fallbacks: do login
@@ -492,7 +492,8 @@ OTHER COMMANDS:
                                          agent work (and keeps it if unattended).
                                          --yes deletes it without asking.
   @ install                   check/install deps (macOS + Arch/Linux)
-  @ uninstall                 remove arkestra's own files (config dir)
+  @ uninstall                 remove the links, the settings and what arkestra keeps
+                                         about Rex teams and Grok; no CLI
 EOF
 }
 
