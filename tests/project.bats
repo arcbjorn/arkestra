@@ -55,11 +55,11 @@ commands() {
 # docs that match the code
 # ---------------------------------------------------------------------------
 
-# wake is for the lead's hooks, and nobody else's business
+# wake and line are for Claude Code, which runs them for the lead
 @test "every command is in the help and in the README" {
   local c help; help=$(bash "$ARKESTRA" --help)
   [ "$(commands | grep -c .)" -ge 8 ]
-  for c in $(commands | grep -vE '^(help|wake)$'); do
+  for c in $(commands | grep -vE '^(help|wake|line)$'); do
     printf '%s\n' "$help" | grep -qE "arkestra $c( |$)" || { echo "not in the help: $c"; return 1; }
     grep -qE "arkestra $c( |$|\`)" "$ROOT/README.md" || { echo "not in the README: $c"; return 1; }
   done
