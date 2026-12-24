@@ -463,6 +463,9 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   [[ "$output" == *"STALL"* ]]
   grep -q "connecting" "$WS/.agent-out/impl.out"
   within 5 process_gone "$(cat "$WS/worker.pid")"
+  # another pane is in its place
+  pane_live "$(pane_of impl)"
+  lab block inspect -s "$(team)" "$(pane_of impl)" | grep -q "^label: Implementer · fakecli"
 
   stub_worker 'echo "SUMMARY: recovered"'
   ark dispatch impl "again"
