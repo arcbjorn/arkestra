@@ -19,7 +19,7 @@ arkestra_setup() {
   # The developer's settings must not decide whether a test passes either.
   unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_BIN_HOME ARKESTRA_INVOKE ARKESTRA_ORCH \
         ARKESTRA_STALL ARKESTRA_COMMAND ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT \
-        ARKESTRA_VIEW NO_COLOR
+        ARKESTRA_VIEW ARKESTRA_PRIVATE CODEX_HOME GROK_HOME GROK_SANDBOX NO_COLOR
   export ARKESTRA_NO_GUM=1      # plain prompts, answered on stdin
 }
 
@@ -29,10 +29,13 @@ arkestra_teardown() {
 
 # stub_cli <name> <body>: write an executable fake CLI onto PATH.
 # The body is the full script after the shebang; it sees "$@".
+# A fake codex has no sandbox to try (see codex_access), so the body is for workers.
 stub_cli() {
   local name="$1" body="$2"
   {
     echo '#!/usr/bin/env bash'
+    # shellcheck disable=SC2016
+    [ "$name" != codex ] || echo '[ "$1" != sandbox ] || exit 2'
     printf '%s\n' "$body"
   } > "${BIN_DIR}/${name}"
   chmod +x "${BIN_DIR}/${name}"
@@ -83,6 +86,17 @@ within() {
   local n=$(( $1 * 10 )); shift
   while ! "$@"; do n=$((n-1)); [ "$n" -gt 0 ] || return 1; sleep 0.1; done
 }
+
+# lead_hook <workspace> <event> [<n>] — run the n-th hook that launch gave the Claude lead
+# for that event, the way Claude Code does: through sh, with the lead's environment.
+lead_hook() {
+  ( let_go_of_bats; cd "$1" && export ARKESTRA_ORCH=claude
+    exec sh -c "$(jq -r --arg e "$2" --argjson n "${3:-0}" '.hooks[$e][0].hooks[$n].command' .agent-out/lead.json)" </dev/null )
+}
+
+# refute <command...> — it must fail. A plain `! command` never fails a test unless it
+# is the last line: the shell does not count a negated command as an error.
+refute() { if "$@"; then echo "should have failed: $*"; return 1; fi; }
 
 # source_arkestra: load the functions (main is guarded out when sourced).
 source_arkestra() { source "$ARKESTRA"; }
