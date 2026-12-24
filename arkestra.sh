@@ -2923,8 +2923,10 @@ cmd_line() {
 # orchestrator (pane 0) keeps all its context. Refreshes the worker's banner too.
 # =====================================================================
 live_role_options() {
-  local panes="$1"
-  awk '
+  local panes="$1" r names=""
+  for r in $PRIORITY; do names="$names$r=$(role_name "$r");"; done
+  awk -v names="$names" '
+    BEGIN { k = split(names, l, ";"); for (i = 1; i <= k; i++) { split(l[i], p, "="); full[p[1]] = p[2] } }
     NF {
       role=$1
       harness=""
@@ -2937,7 +2939,7 @@ live_role_options() {
           break
         }
       }
-      printf "%s  (%s · %s)\n", role, harness, model
+      printf "%s  (%s · %s)\n", role in full ? full[role] : role, harness, model
     }
   ' "$panes"
 }
@@ -3028,7 +3030,7 @@ cmd_model() {
   esac
 
   printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s  ${DIM}(next dispatch uses it; orchestrator context kept)${NC}\n" \
-    "$role" "$harness" "$model" >&2
+    "$(role_name "$role")" "$harness" "$model" >&2
 }
 
 # =====================================================================
