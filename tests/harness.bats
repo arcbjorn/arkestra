@@ -356,11 +356,15 @@ stopped before it was finished (max_tokens)
 stopped before it was finished (refusal)
 stopped before it was finished (error_max_turns)
 prompt is too long: 210000 tokens > 200000 maximum
+permission required: Execute `rm -rf src/billing` was not run
+permission required: Execute `timeout 60 npm test` was not run
+permission required: Execute `git push --force origin network-fix` was not run
 it broke in src/500.js line 401
 EOF
   sum="the worker stopped before it was finished"
   refute out_of_service
   ec=127; out_of_service || false                          # no such program
+  local cli=pi; ec=71; sum="pi is not installed"; out_of_service || false; ec=1; out_of_service || false
   sum="usage limit reached"; ec=0; refute out_of_service
   ec=130; refute out_of_service                            # Ctrl-C
   ec=1; cut=1; refute out_of_service
