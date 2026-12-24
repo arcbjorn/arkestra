@@ -230,6 +230,11 @@ EOF
     echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"SUMMARY: fine"}],"stopReason":"stop"}}'
     echo '{"type":"agent_end","willRetry":false,"messages":[{"role":"assistant","stopReason":"stop"}]}')
   [ "$output" = $'ok\nfine' ] || { echo "$output"; false; }
+  # its context was full: that ends with an error first, and then it goes on in a shorter one
+  run result pi < <(echo '{"type":"agent_end","willRetry":false,"messages":[{"role":"assistant","stopReason":"error","errorMessage":"prompt is too long"}]}'
+    echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"SUMMARY: fine"}],"stopReason":"stop"}}'
+    echo '{"type":"agent_end","willRetry":false,"messages":[{"role":"assistant","stopReason":"stop"}]}')
+  [ "$output" = $'ok\nfine' ] || { echo "$output"; false; }
 }
 
 @test "a step that opencode has not named yet counts as work" {
