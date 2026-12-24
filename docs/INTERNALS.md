@@ -388,7 +388,7 @@ Three more are optional. `events` gives the CLI the [step view](#the-step-view):
 
 | facet     | answers                                                     |
 |-----------|-------------------------------------------------------------|
-| `effort`  | the flag for `low`, `medium` or `high`; `worker` and `events` put it in with `effort_flag` |
+| `effort`  | the flag for `low`, `medium`, `high` or `xhigh`; `worker` and `events` put it in with `effort_flag` |
 | `events`  | the `worker` command, reporting its work as JSON lines      |
 | `thinks`  | `aloud`, if those lines also stream the model's thinking    |
 
