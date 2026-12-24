@@ -4069,7 +4069,10 @@ main() {
       *)      # a role, or --<role> and a model for this session
         local rr; rr=$(role_id "${1#--}")
         is_role "$rr" || die "unknown arg '$1' (try: $INVOKE --help)"
-        case "$1" in --*) shift; [ "$#" -gt 0 ] || die "--$rr needs a model"; eval "OVR_$rr=\"\$1\"" ;; esac
+        case "$1" in --*) shift; [ "$#" -gt 0 ] || die "--$rr needs a model"
+          ! is_harness "$1" || [ "$1" = "$(harness_for "$rr")" ] \
+            || die "--$rr takes a model of $(harness_for "$rr"), and $1 is another CLI. To use that one: $INVOKE set $rr $1 <model>"
+          eval "OVR_$rr=\"\$1\"" ;; esac
         want="$want $rr" ;;
     esac
     shift
