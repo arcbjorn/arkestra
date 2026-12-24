@@ -25,14 +25,15 @@ CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/arkestra"
 . "$(cd "$(dirname "$0")" && pwd)/arkestra.sh"
 
 # ---- uninstall: remove arkestra's OWN files only (not the agent CLIs, not the
-# submodule). Kills any running session first. ----
+# submodule). Running teams are left alone: they may hold agent work, and
+# `arkestra stop` is what checks for that. ----
 if [ "${1:-}" = "--uninstall" ]; then
   printf "${BLUE}arkestra uninstall${NC} — removing arkestra's own files.\n"
-  if command -v tmux >/dev/null 2>&1 && tmux has-session -t arkestra 2>/dev/null; then
-    tmux kill-session -t arkestra && ok "killed running 'arkestra' session"
+  if [ -n "$(tmux_teams)" ]; then
+    note "teams are still running in tmux — end them with 'arkestra stop'."
   fi
-  # The list of Rex sessions that are ours. Running teams are left alone: they may
-  # hold agent work, and `arkestra stop` is what checks for that.
+  if grok_profile_drop; then ok "removed the profile 'arkestra' from Grok's sandbox.toml"; fi
+  # The list of Rex sessions that are ours.
   STATE_DIR="${REX_STATE%/rex}"
   if [ -d "$STATE_DIR" ]; then
     rex_look
