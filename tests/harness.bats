@@ -232,6 +232,7 @@ danger-full-access
   [ -s "$(self_dir)/dsh.yml" ]
   run eval "$(EFFORT=medium ARKESTRA_PRIVATE=show harness_spec dsh events "'m'" "'t'")"
   [[ "$output" == "m|high"*"--json"* ]] || { echo "$output"; false; }      # it knows no medium
+  [ "$(EFFORT=xhigh; harness_spec dsh effort xhigh)" = max ]
 }
 
 @test "a role that is still on reasonix is told what to use instead" {
