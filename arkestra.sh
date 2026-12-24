@@ -1686,7 +1686,7 @@ rex_supervise() {
 
     if [ -n "$P_EXIT" ]; then
       rex_collect "$role" "$pane" "$out"
-      code="$P_EXIT"; case "$code" in -*) code=1 ;; esac
+      code="$P_EXIT"; case "$code" in -*) code=1; end_procs "$role" "$out" ;; esac      # killed from outside
       # the LAST summary line: a CLI that echoes its prompt shows our request first
       if [ -f "$view" ]; then sum=$(cat "$out/.sum-$role" 2>/dev/null)
       else sum=$(sed -n 's/^[[:space:]]*SUMMARY: *//p' "$out/$role.out" 2>/dev/null | tail -n 1); fi
