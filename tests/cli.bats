@@ -114,6 +114,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
     try model; try model impl; try model impl m; try model nope m; try model impl pi
     try set; try set nope; try set impl
     try sessions; try sessions nope; try stop; try stop --current; try stop --all
+    try map; try map nope; try map --plan; try map --shape
   }
   all                                                       # no team, no files
   team; all                                                 # an empty team file
