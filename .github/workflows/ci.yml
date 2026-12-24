@@ -9,8 +9,10 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run before it. On master every push has a run of its
+# own, so that none is left without a result.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
