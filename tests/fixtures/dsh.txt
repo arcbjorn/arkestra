@@ -1,4 +1,4 @@
-╭─ ▶ coding · reasonix · m1
+╭─ ▶ coding · dsh · m1
 │  Do the steps in order.
 ╰─
   0:00 I start with a plan.
@@ -20,9 +20,9 @@
   0:00 run    npm test                                            ok
   0:00 write  NOTES.md                                            ok
   0:00 read   missing.txt                                         failed
-              FS_NOT_FOUND: read missing.txt: file does not exist; the file is…
+              cannot read "missing.txt": not found
   0:00 edit   src/slug.js                                         failed
-              WRITE_EVIDENCE_STALE: old_string not found in src/slug.js. Re-re…
+              old_string was not found in "src/slug.js"
   0:00 plan   3/3  all done
 
   0:00 The function slug() in src/slug.js:
@@ -30,6 +30,6 @@
        - replaces every space with a hyphen
        - leaves punctuation alone
   ────────────────────────────────────────────────────────────────────────────
-  DONE  0s   2 files +1 -1 · 4 commands, 2 failed · 21k tokens
+  DONE  0s   2 files +1 -1 · 4 commands, 2 failed · 16k tokens
   ran npm test ok
   Fixed slug to replace every space and wrote NOTES.md.

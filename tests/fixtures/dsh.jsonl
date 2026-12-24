@@ -1,0 +1,59 @@
+{"type":"session","sessionId":"session-1","cwd":"/ws"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"text","text":"I start with a plan."}
+{"type":"tool_call","callId":"call_0","tool":"todo_write","input":{"todos":[{"content":"Reproduce the failure","status":"in_progress"},{"content":"Fix slug","status":"pending"},{"content":"Write NOTES.md","status":"pending"}]}}
+{"type":"tool_result","callId":"call_0","status":"completed","result":"Updated todo list: 2 pending, 1 in progress, 0 completed."}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":2}
+{"type":"text","text":"First I wait a moment."}
+{"type":"tool_call","callId":"call_1","tool":"bash","input":{"command":"sleep 4 && echo waited","description":"Runs a command"}}
+{"type":"tool_result","callId":"call_1","status":"completed","result":"waited\n"}
+{"type":"status","phase":"step_end","turn":1,"step":2,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":3}
+{"type":"text","text":"Now a command that **fails**, as expected."}
+{"type":"tool_call","callId":"call_2","tool":"bash","input":{"command":"ls /does-not-exist","description":"Runs a command"}}
+{"type":"tool_result","callId":"call_2","status":"completed","result":"[stderr]\nls: /does-not-exist: No such file or directory\n[exit code: 1]"}
+{"type":"status","phase":"step_end","turn":1,"step":3,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":4}
+{"type":"tool_call","callId":"call_3","tool":"read","input":{"file_path":"/ws/src/slug.js"}}
+{"type":"tool_result","callId":"call_3","status":"completed","result":"<path>/ws/src/slug.js</path>\n<type>file</type>\n<content>\n1: export const slug = (s) => s.toLowerCase().replace(\" \", \"-\");\n\n(End of file - total 1 lines)\n</content>"}
+{"type":"status","phase":"step_end","turn":1,"step":4,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":5}
+{"type":"tool_call","callId":"call_4","tool":"bash","input":{"command":"npm test","description":"Runs a command"}}
+{"type":"tool_result","callId":"call_4","status":"completed","result":"\n> test\n> node test.js\n\n[stderr]\nError: A b c gave a-b c\n[exit code: 1]"}
+{"type":"status","phase":"step_end","turn":1,"step":5,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":6}
+{"type":"tool_call","callId":"call_5","tool":"todo_write","input":{"todos":[{"content":"Reproduce the failure","status":"completed"},{"content":"Fix slug","status":"in_progress"},{"content":"Write NOTES.md","status":"pending"}]}}
+{"type":"tool_result","callId":"call_5","status":"completed","result":"Updated todo list: 1 pending, 1 in progress, 1 completed."}
+{"type":"status","phase":"step_end","turn":1,"step":6,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":7}
+{"type":"text","text":"`replace()` takes only the first space, so I use `replaceAll()`."}
+{"type":"tool_call","callId":"call_6","tool":"edit","input":{"file_path":"/ws/src/slug.js","old_string":".replace(\" \", \"-\")","new_string":".replaceAll(\" \", \"-\")"}}
+{"type":"tool_result","callId":"call_6","status":"completed","result":"The file /ws/src/slug.js has been updated successfully."}
+{"type":"status","phase":"step_end","turn":1,"step":7,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":8}
+{"type":"tool_call","callId":"call_7","tool":"bash","input":{"command":"npm test","description":"Runs a command"}}
+{"type":"tool_result","callId":"call_7","status":"completed","result":"\n> test\n> node test.js\n\nok\n"}
+{"type":"status","phase":"step_end","turn":1,"step":8,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":9}
+{"type":"tool_call","callId":"call_8","tool":"write","input":{"file_path":"/ws/NOTES.md","content":"# Notes\n\n- ES module\n- one test\n"}}
+{"type":"tool_result","callId":"call_8","status":"completed","result":"<path>/ws/NOTES.md</path>\n<type>file</type>\n<content>\nCreated file\n</content>"}
+{"type":"status","phase":"step_end","turn":1,"step":9,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":10}
+{"type":"tool_call","callId":"call_9","tool":"read","input":{"file_path":"/ws/missing.txt"}}
+{"type":"tool_result","callId":"call_9","status":"error","result":"Error: cannot read \"/ws/missing.txt\": not found","error":{"name":"FsError","code":"FS_NOT_FOUND"}}
+{"type":"status","phase":"step_end","turn":1,"step":10,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":11}
+{"type":"tool_call","callId":"call_10","tool":"edit","input":{"file_path":"/ws/src/slug.js","old_string":".replace(\" \", \"-\")","new_string":".replaceAll(\" \", \"-\")"}}
+{"type":"tool_result","callId":"call_10","status":"error","result":"Error: old_string was not found in \"/ws/src/slug.js\"","error":{"name":"FsError","code":"FS_EDIT_NOT_FOUND"}}
+{"type":"status","phase":"step_end","turn":1,"step":11,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":12}
+{"type":"tool_call","callId":"call_11","tool":"todo_write","input":{"todos":[{"content":"Reproduce the failure","status":"completed"},{"content":"Fix slug","status":"completed"},{"content":"Write NOTES.md","status":"completed"}]}}
+{"type":"tool_result","callId":"call_11","status":"completed","result":"Updated todo list: 0 pending, 0 in progress, 3 completed."}
+{"type":"status","phase":"step_end","turn":1,"step":12,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"step_start","turn":1,"step":13}
+{"type":"text","text":"The function `slug()` in `src/slug.js`:\n\n- takes a string and makes it lower case\n- replaces every space with a hyphen\n- leaves punctuation alone\n\nSUMMARY: Fixed slug to replace every space and wrote NOTES.md."}
+{"type":"status","phase":"step_end","turn":1,"step":13,"usage":{"inputTokens":1000,"outputTokens":40,"cacheReadTokens":200,"cacheWriteTokens":0,"totalTokens":1240}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-1","reason":{"kind":"completed"},"text":"The function `slug()` in `src/slug.js`:\n\n- takes a string and makes it lower case\n- replaces every space with a hyphen\n- leaves punctuation alone\n\nSUMMARY: Fixed slug to replace every space and wrote NOTES.md."}
