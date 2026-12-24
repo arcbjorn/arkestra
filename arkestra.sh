@@ -333,6 +333,7 @@ OTHER COMMANDS:
                                          prompts for omitted role / harness / model;
                                          uses it; orchestrator keeps its context).
   @ status                    what every worker does now, or how it ended
+  @ log [<number>]            every task so far and what came of it; one in full
   @ ping [<role>...]          ask every role for one word: do login and model work?
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
       --wait                    block until the result is there, and print it
@@ -1601,6 +1602,7 @@ rex_dispatch() {
     fi
   fi
 
+  keep_run "$role" "$out"
   tree_before "$role" "$out"
   if has_view "$harness"; then view=1; cmd=$(view_script "$role" "$harness" "$model" "$task" "$out")
   else cmd=$(worker_cmd "$harness" "$model" "$(compose_task "$role" "$task")")
@@ -1651,7 +1653,7 @@ EOF
   # supervisor sees it was replaced and does not report its pane as closed.
   printf '%s\n' "$new" > "$out/.block-$role"
   rm -f "${out:?}/$role.done" "${out:?}/$role.out" "${out:?}/$role.blocked" "${out:?}/.waker-$role"
-  dispatched "$role" "$out"
+  dispatched "$role" "$out" "$harness" "$model" "$task"
   panes_update "$role" "$new" - - "$out/PANES.md"
   [ -z "$old" ] || rex_cli block close -s "$REX_SES" "$old" >/dev/null 2>&1 || true
   rex_start_supervisor "$role" "$new" "$out"
@@ -1679,6 +1681,7 @@ rex_collect() {
 # now. Moved into place so `wait` never reads half.
 put_result() {
   [ -f "$3/.facts-$1" ] || facts "$1" "$3" > "$3/.facts-$1" 2>/dev/null
+  date +%s > "$3/.ended-$1"
   { printf '%s\n%s\n' "$4" "$5"; cat "$3/.facts-$1"; } > "$3/.done-$1.tmp" && mv -f "$3/.done-$1.tmp" "$3/$1.done"
   rm -rf "${3:?}/.tree-$1" "${3:?}/.checking-$1" "${3:?}/.procs-$1"
 }
@@ -1919,9 +1922,11 @@ launch() {
   local out="$ws/.agent-out"; mkdir -p "$out"
   : > "$out/PANES.md"   # role -> pane map the orchestrator reads to dispatch
   local r; for r in $PRIORITY; do      # runs of an earlier team
-    rm -f "${out:?}/.current-$r" "${out:?}/.open-$r"
+    keep_run "$r" "$out"
+    rm -f "${out:?}/.current-$r" "${out:?}/.open-$r" "${out:?}/.log-$r"
     [ -f "$out/$r.done" ] || end_procs "$r" "$out"
   done
+  last_run "$out" > "$out/.log-before"
 
   # ROSTER: the orchestrator must dispatch ONLY to roles actually on this team.
   # Each orchestrator gets its own brief shape; Claude keeps the original strict
@@ -2170,11 +2175,12 @@ tmux_dispatch() {
   # still busy": it would report this run as hung, and interrupt it.
   local mark="$out/.current-$role" run view="" cmd
   run="$$-$(date +%s)"
+  keep_run "$role" "$out"
   tree_before "$role" "$out"
   echo "$run" > "$mark"; echo "$pane_pid" > "$out/.pid-$role"
   rm -f "$out/$role.done" "$out/$role.out" "$out/.waker-$role"
   if has_view "$harness"; then view=1; new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
-  dispatched "$role" "$out"
+  dispatched "$role" "$out" "$harness" "$model" "$task"
 
   # The run's program. The pane is sent only its name: a terminal takes in no more than
   # 1 KB of typed text at a time while the shell is still busy, and the rest of a longer
@@ -2231,7 +2237,10 @@ EOF
 }
 
 # dispatched <role> <out> — a new run: note when it began, and that nobody knows its result
-dispatched() { date +%s > "$2/.since-$1"; : > "$2/.open-$1"; }
+dispatched() {
+  date +%s > "$2/.since-$1"; : > "$2/.open-$1"
+  new_run "$@"
+}
 # reported <role> <out> — now the lead knows
 reported() { local f; for f in open wake waker waiter; do rm -f "${2:?}/.$f-$1"; done; }
 
@@ -2647,6 +2656,112 @@ cmd_ping() {
     fi
   done < "$tmp/list"
   return "$rc"
+}
+
+# =====================================================================
+# `arkestra log` — every task of the team and what came of it. A role's files are
+# overwritten by its next task, so each run also has a folder of its own, log/<number>.
+# =====================================================================
+run_list() {
+  local d
+  for d in "$1"/log/*/; do d="${d%/}"; d="${d##*/}"; case "$d" in *[!0-9]*) : ;; *) echo "$d" ;; esac; done | sort -n
+}
+last_run() { local n; n=$(run_list "$1" | tail -n 1); echo "${n:-0}"; }
+
+# new_run <role> <out> <cli> <model> <task> — a folder for the run that has just begun
+new_run() {
+  local n; mkdir -p "$2/log" || return 0; n=$(last_run "$2")
+  while n=$((n+1)); ! mkdir "$2/log/$n" 2>/dev/null; do [ "$n" -lt 99999 ] || return 0; done
+  printf '%s\n' "$1" "$3" "$4" "${EFFORT:-}" "$(cat "$2/.since-$1")" "$(date +%H:%M)" > "$2/log/$n/who"
+  printf '%s\n' "$5" > "$2/log/$n/task"
+  echo "$n" > "$2/.log-$1"
+}
+# keep_run <role> <out> — copy the result of the role's last run there, if it has one
+keep_run() {
+  local n f
+  n=$(cat "$2/.log-$1" 2>/dev/null) && [ -d "$2/log/$n" ] && [ -f "$2/$1.done" ] || return 0
+  for f in "done" out answer.md check; do [ ! -f "$2/$1.$f" ] || cp "$2/$1.$f" "$2/log/$n/$f" || true; done
+  cp "$2/.ended-$1" "$2/log/$n/ended" 2>/dev/null || true
+}
+# runs <out> <total only?> — the list, or its last line. One awk for all of it, as a long
+# day has a hundred runs.
+runs() {
+  local r n before live=" " files=""
+  before=$(cat "$1/.log-before" 2>/dev/null || echo 0)
+  for r in $PRIORITY; do
+    keep_run "$r" "$1"
+    [ -f "$1/$r.done" ] || ! supervisor_alive "$(cat "$1/.sup-$r" 2>/dev/null || true)" || live="$live$(cat "$1/.log-$r" 2>/dev/null) "
+  done
+  for n in $(run_list "$1"); do
+    [ "$n" -gt "$before" ] || continue
+    for r in who task ended "done" out; do [ ! -s "$1/log/$n/$r" ] || files="$files $n/$r"; done
+  done
+  [ -n "$files" ] || return 0
+  # shellcheck disable=SC2086
+  # LC_ALL=C: macOS's awk gives up on a byte that is not UTF-8, and any output can have one
+  ( cd "$1/log" && LC_ALL=C awk -v now="$(date +%s)" -v live="$live" -v total="${2:-}" -v before="$before" \
+      -v green="$(printf "$GREEN")" -v red="$(printf "$RED")" -v cyan="$(printf "$CYAN")" \
+      -v gray="$(printf "$GRAY")" -v bold="$(printf "$B")" -v nc="$(printf "$NC")" '
+    function short(t, n,   w, k, i, u) {      # by words, as some awks count bytes
+      if (length(t) <= n) return t
+      k = split(t, w, " "); u = w[1]
+      for (i = 2; i <= k && length(u) + length(w[i]) < n; i++) u = u " " w[i]
+      return u " …"
+    }
+    function took(s) { return s < 60 ? s "s" : s < 3600 ? int(s / 60) "m " s % 60 "s" : int(s / 3600) "h " int(s % 3600 / 60) "m" }
+    function amount(t) { return t < 1000 ? t : t < 1000000 ? int(t / 1000 + 0.5) "k" : int(t / 100000 + 0.5) / 10 "M" }
+    FNR == 1 { split(FILENAME, f, "/"); n = f[1]; what = f[2]; if (what == "who") order[++runs] = n }
+    what == "who" { who[n, FNR] = $0 }
+    what == "task" && task[n] == "" { sub(/^[ \t]*(GOAL|Goal)[: \t]*/, ""); sub(/^[ \t]+/, ""); task[n] = $0 }
+    what == "ended" { ended[n] = $0 }
+    what == "done" { if (FNR == 1) code[n] = $0; else if (FNR == 2) sum[n] = $0
+                     else if (/^changed: [0-9]/) { sub(/^changed: /, ""); sub(/:.*/, ""); changed[n] = $0 }
+                     else if (/^committed: /) changed[n] = $0
+                     else if (/^check: FAILED/) checked[n] = 1 }
+    what == "out" && /^  [A-Z][A-Z ]*  [0-9].* [0-9.]+[kM]? tokens/ { t = $0; sub(/ tokens.*/, "", t); sub(/.* /, "", t); tokens[n] = t }
+    END {
+      for (i = 1; i <= runs; i++) {
+        n = order[i]; s = sum[n]; c = code[n]; end = ended[n]; word = ""
+        if (c == "") { end = now
+          if (index(live, " " n " ")) { mark = cyan "▶"; working++ } else { mark = gray "–"; s = "given up"; end = who[n, 5]; lost++ } }
+        else if (c == 0 && s !~ /^NOT DONE/) { mark = green "✓"; good++ }
+        else { mark = red "✗"; bad++; if (checked[n]) word = "CHECK FAILED: " }
+        if (end == "") end = who[n, 5]
+        time = end - who[n, 5]; if (time < 0) time = 0
+        all += time
+        t = tokens[n]; m = t ~ /M/ ? 1000000 : t ~ /k/ ? 1000 : 1; sub(/[kM]/, "", t); used += t * m
+        if (total) continue
+        printf "  %s%3d%s  %s  %s%-6s%s  %-7s  %s%s %s\n", gray, n, nc, who[n, 6], bold, who[n, 1], nc, took(time), mark, nc, short(task[n], 78)
+        s = short(word s, 100); if (changed[n] != "") s = s (s == "" ? "" : " · ") changed[n]
+        if (s != "") printf "%33s%s%s%s\n", "", gray, s, nc
+      }
+      line = (total ? "" : "\n") "  " runs (runs == 1 ? " task: " : " tasks: ") good + 0 " done"
+      if (bad) line = line ", " bad " failed"
+      if (lost) line = line ", " lost " given up"
+      if (working) line = line ", " working " at work"
+      line = line " · " took(all) " of work"; if (used) line = line " · " amount(used) " tokens"
+      print line
+    }' $files )
+}
+cmd_log() {
+  local repo out d n f
+  repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
+  out="$repo/.agent-out"; n="${1:-}"
+  if [ -z "$n" ]; then
+    d=$(runs "$out") || true
+    if [ -n "$d" ]; then printf '%s\n' "$d"; printf "  ${GRAY}one of them in full: %s log <number>${NC}\n" "$INVOKE"
+    else printf "  no task was given to a team here yet.\n"; fi
+    return 0
+  fi
+  case "$n" in *[!0-9]*) die "log [<number>]" ;; esac
+  d="$out/log/$n"; [ -f "$d/who" ] || die "there is no task $n here; the list: $INVOKE log"
+  for f in $PRIORITY; do keep_run "$f" "$out"; done
+  printf "  ${B}%s${NC} ${GRAY}· %s · %s · %s${NC}\n\n" "$(sed -n 1p "$d/who")" "$(sed -n 2p "$d/who")" "$(sed -n 3p "$d/who")" "$(sed -n 6p "$d/who")"
+  sed 's/^/  │ /' "$d/task"; echo
+  if [ -f "$d/out" ]; then cat "$d/out"; fi
+  if [ -f "$d/done" ]; then
+    printf "\n  ${B}result${NC}  exit code %s\n" "$(head -n 1 "$d/done")"; sed -e 1d -e 's/^/  /' "$d/done"
+  else printf "  ${GRAY}no result yet${NC}\n"; fi
 }
 
 # =====================================================================
@@ -3136,7 +3251,7 @@ cmd_stop() {
       session:*) if rex_owns_out "$t" "$ws"; then owned=1; fi ;;
       *)         if tmux_owns_out "$t" "$ws"; then owned=1; fi ;;
     esac
-    [ "$owned" = 0 ] || end_team_procs "$ws/.agent-out"
+    if [ "$owned" = 1 ]; then end_team_procs "$ws/.agent-out"; runs "$ws/.agent-out" total >&2 || true; fi
     stopped=$(printf '%s\n%s\t%s\t%s' "$stopped" "$owned" "$(team_field "$t" root)" "$ws")
     case "$t" in session:*) rex_stop_team "$t" ;; *) tmux_stop_team "$t" ;; esac \
       || { stopped="${stopped%$'\n'*}"; continue; }
@@ -3281,6 +3396,7 @@ main() {
     set) shift; cmd_set "$@"; exit 0 ;;
     dispatch) shift; cmd_dispatch "$@"; exit "$DISPATCHED" ;;
     status) cmd_status; exit 0 ;;
+    log) shift; cmd_log "$@"; exit 0 ;;
     ping) shift; cmd_ping "$@" && exit 0; exit $? ;;
     wait) shift; cmd_wait "$@" && exit 0; exit $? ;;
     wake) shift; cmd_wake "$@" && exit 0; exit $? ;;
