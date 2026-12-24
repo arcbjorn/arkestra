@@ -943,6 +943,63 @@ done_line() { sed -n "$1p" "$REPO/.agent-out/impl.done"; }
   [[ "$(done_line 2)" == EMPTY:* ]]
 }
 
+# Claude at its limit: at once, or after it has begun (HALFWAY)
+at_limit() {
+  stub_cli claude 'case "$*" in *--help*) exit 0 ;; *"-p "*) : ;; *) exec sleep 600 ;; esac
+echo "claude $*" >> "$HOME/asked"
+case "$*" in *HALFWAY*) echo half > "$PWD/half.txt"; echo "{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\",\"input\":{\"command\":\"git add half.txt\"}}]}}" ;; esac
+echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"You have hit your session limit\"}"; exit 1'
+}
+
+@test "when a service fails, the next CLI does the task, and the result says so" {
+  at_limit
+  stub_cli codex 'case "$*" in *--help*) exit 0 ;; esac; echo "codex $*" >> "$HOME/asked"; sleep 4; echo x > "$PWD/new.txt"; echo "$SAYS"; echo "$ENDS"'
+  mkdir -p "$HOME/.config/arkestra"; printf 'effort impl high\nfallback impl codex - m 2\n' > "$HOME/.config/arkestra/agents.conf"
+  WORKER_CLI=claude launch_team "impl git"
+  ark_in_repo dispatch impl "HALFWAY do it" >/dev/null 2>&1
+  title() { [ "$(tmux show -p -v -t "$(pane_of impl)" @arkestra_name)" = "$1" ]; }
+  within 10 title "Implementer · Codex" || false            # while it works
+  run ark_in_repo status
+  [[ "$output" == *"Implementer"*"works"*"codex · m 2, for claude"* ]] || { echo "$output"; false; }
+  run ark_in_repo wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"tests pass"*"switched: to codex · m 2, as claude failed: You have hit your session limit"*"changed: 2 files"*"half.txt"*"new.txt"* ]] || { echo "$output"; false; }
+  grep -q "claude.*--effort high.*HALFWAY" "$HOME/asked"
+  grep -q "codex.*high.*-m m 2 Another agent had this task before you" "$HOME/asked" || { cat "$HOME/asked"; false; }
+  # both are in the output, and the log knows who did it
+  grep -q "claude cannot go on. codex takes over" "$REPO/.agent-out/impl.out"
+  run ark_in_repo log 1
+  [[ "$output" == *"Implementer · codex · m 2 ·"* ]] || { echo "$output"; false; }
+  grep -q "^impl .*harness=claude  model=m1" "$REPO/.agent-out/PANES.md"        # the role is still Claude's
+
+  # the next task does not try Claude again, and has nothing to go on from
+  : > "$HOME/asked"
+  run ark_in_repo dispatch --wait impl "another"
+  [[ "$output" == *"switched: to codex · m 2, as claude failed 1 min ago: You have"* ]] || { echo "$output"; false; }
+  refute grep -q -e claude -e "Another agent" "$HOME/asked"
+}
+
+@test "the Git Operator hands over only what it has not begun, a failed task nobody" {
+  at_limit
+  stub_cli codex 'case "$*" in *--help*) exit 0 ;; esac; echo "codex $*" >> "$HOME/asked"; case "$*" in *GIVEUP*) echo "$SAYS" | sed "s/SUMMARY: tests pass/SUMMARY: NOT DONE: no api key/" ;; *) echo "$SAYS" ;; esac; echo "$ENDS"'
+  mkdir -p "$HOME/.config/arkestra"; printf 'fallback git codex - m2\nfallback impl claude - m3\n' > "$HOME/.config/arkestra/agents.conf"
+  WORKER_CLI=claude launch_team "impl git"
+  run ark_in_repo dispatch --wait git "HALFWAY"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"session limit"*"switched: to nobody, as claude had already begun"* ]] || { echo "$output"; false; }
+  refute grep -q codex "$HOME/asked"
+  rm "$REPO/.agent-out/.down"
+  run ark_in_repo dispatch --wait git "commit it"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  refute grep -q "Another agent" "$HOME/asked"
+  # a worker that gives up has had its chance
+  ark_in_repo model impl codex m2 >/dev/null 2>&1; : > "$HOME/asked"
+  run ark_in_repo dispatch --wait impl "GIVEUP"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"NOT DONE"* && "$output" != *switched* ]] || { echo "$output"; false; }
+  refute grep -q claude "$HOME/asked"
+}
+
 # ---------------------------------------------------------------------------
 # the whole thing, as a person runs it
 # ---------------------------------------------------------------------------
