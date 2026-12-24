@@ -242,7 +242,7 @@ closed to it, as far as its CLI has a sandbox that can do that:
 |------------------|--------------------------------------------------------------------------|
 | Codex            | closed, if its version has permission profiles (0.170 does; it is tried before each task) |
 | Grok             | closed on macOS. arkestra adds a profile named `arkestra` to `~/.grok/sandbox.toml` |
-| opencode, pi, agy, dsh, Kimi | closed on macOS. arkestra starts them inside the sandbox of the system |
+| opencode, pi, agy, dsh, Kimi, Claude | closed on macOS. arkestra starts them inside the sandbox of the system |
 
 Private are SSH and GPG keys, the logins of AWS, Azure, Google Cloud and Kubernetes,
 `.netrc`, stored Git passwords, shell histories, and the logins, sessions and histories
@@ -256,7 +256,8 @@ Chrome in a test needs `--no-sandbox`, which Playwright sets by itself.
 
 Such a worker cannot use `ssh`, `aws` or `kubectl` with your login either. The git role
 is exempt, since it has to push. `export ARKESTRA_PRIVATE=show` opens the files for all
-roles. If you have set up a sandbox in the settings of Codex or Grok, yours is used.
+roles. If you have set up a sandbox in the settings of Codex, Grok or Claude, yours is
+used instead.
 
 ## Roles
 
@@ -273,7 +274,7 @@ to the lead: "ask the Architect". Commands take both, as in `arkestra dispatch a
 or `arkestra set git-operator`. Settings and file names use the short one.
 
 A harness is the agent CLI a role runs on. Any role can use any of them: codex,
-opencode, pi, agy, dsh, grok or kimi.
+opencode, pi, agy, dsh, grok, kimi or claude.
 
 ## Models and harnesses
 
@@ -301,7 +302,7 @@ arkestra set coding --effort default    # back to how the CLI itself is set up
 ```
 
 Without either, each CLI does as it is set up. Only the git role starts at `low`, because
-commits need no thinking. This works for Codex, Grok, pi, agy and dsh, unless the
+commits need no thinking. This works for Codex, Grok, pi, agy, dsh and Claude, unless the
 model's name already says how hard it thinks, as in `openai/gpt-5.5:high`.
 
 **Change a model mid-session** without losing orchestrator context. Workers are
@@ -522,7 +523,7 @@ own docs (`arkestra install` checks what's present):
 
 | CLI        | role               | website                                              |
 |------------|--------------------|------------------------------------------------------|
-| `claude`   | orchestrator       | https://docs.claude.com/claude-code                  |
+| `claude`   | orchestrator / any role | https://docs.claude.com/claude-code                  |
 | `codex`    | arch / orchestrator | https://github.com/openai/codex                      |
 | `opencode` | coding (default)   | https://opencode.ai                                  |
 | `pi`       | impl/git (default) | https://pi.dev                                       |
@@ -535,8 +536,13 @@ own docs (`arkestra install` checks what's present):
 | `jq`       | steps in the pane (optional) | https://jqlang.org                         |
 | `gum`      | TUI (optional)     | https://github.com/charmbracelet/gum                 |
 
-About three of them:
+About four of them:
 
+- **`claude`** can lead the team and also work in it, on the same login:
+  `arkestra set coding claude opus`. Both then use up the same plan. A worker follows your
+  `CLAUDE.md`, skills and hooks, but gets no MCP servers, as those can include the mail and
+  files connected to your account. A second model judges what is safe to run (Claude's mode
+  `auto`). What it refuses is not run, and the worker goes on without it.
 - **`grok`** is xAI's own Grok Build, not the older community project of the same name on
   npm. Both of its lines work, 1.0 and the newer 2.0 ("unified"). From an up-to-date 1.0,
   `grok update --channel unified` changes to 2.0, which wants a new `grok login`;
