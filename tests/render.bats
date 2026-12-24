@@ -15,10 +15,12 @@ teardown() { arkestra_teardown; }
 # view <cli> [cols] [color] — the pane, with the clock set to zero
 view() {
   jq -nRj --arg mode view --arg cli "$1" --arg ws /ws --argjson cols "${2:-80}" --argjson color "${3:-0}" \
-    --arg role coding --arg model m1 --arg task "Do the steps in order." -f "$BATS_TEST_DIRNAME/../render.jq" \
+    --arg role coding --arg model m1 --arg app "" --arg task "Do the steps in order." -f "$BATS_TEST_DIRNAME/../render.jq" \
     | sed -E 's/^  [0-9]:[0-9]{2} /  0:00 /; s/^(  DONE  )[^ ]+/\10s/'
 }
-result() { render result "$1" /ws; }
+result() { render result "$1" /ws | head -2; }      # how it ended, and the summary
+ran() { render result "$1" /ws | sed -n 3p; }        # the checks it ran by itself
+answer() { render result "$1" /ws | sed 1,3d; }      # its last message
 state() { render state "$1" /ws; }
 said() { printf '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":%s}}\n' "$(printf '%s' "$1" | jq -Rs .)"; }
 
@@ -152,9 +154,91 @@ said() { printf '{"type":"item.completed","item":{"id":"m","type":"agent_message
   local f="$FAKE_HOME/seen"
   ( echo "$RUNS"; sleep 3; echo "$RAN" ) \
     | jq -nRj --unbuffered --arg mode view --arg cli codex --arg ws /ws --argjson cols 80 --argjson color 0 \
-        --arg role r --arg model m --arg task t -f "$BATS_TEST_DIRNAME/../render.jq" > "$f" 3>&- &
+        --arg role r --arg model m --arg app "" --arg task t -f "$BATS_TEST_DIRNAME/../render.jq" > "$f" 3>&- &
   within 2 grep -q "npm test" "$f"
   ! grep -q " ok" "$f"
   wait
   grep -Eq "npm test +ok [23]" "$f"
+}
+
+@test "the answer is the whole last message, and only that" {
+  run answer codex < <(said "I will look first."; echo "$RUNS"; echo "$RAN"; said $'Two findings:\n\n1. a.js:3 is `wrong`\n2. b.js too\n\nSUMMARY: two findings'; echo "$ENDS")
+  [ "$output" = $'Two findings:\n\n1. a.js:3 is `wrong`\n2. b.js too\n\nSUMMARY: two findings' ] || { echo "$output"; false; }
+  run answer grok < <(echo '{"type":"text","data":"I will look."}'; echo '{"type":"tool_call","toolCallId":"r","kind":"read","rawInput":{"target_file":"/ws/a"}}'
+    echo '{"type":"text","data":"All "}'; echo '{"type":"text","data":"fine."}'; echo '{"type":"end","stopReason":"end_turn"}')
+  [ "$output" = "All fine." ] || { echo "$output"; false; }
+}
+
+# shell <command> <exit code> — a command as Codex reports it
+shell() {
+  jq -nc --arg c "$1" --argjson x "$2" '{id: "a", type: "command_execution", command: $c, exit_code: $x, aggregated_output: ""}
+    | {type: "item.started", item: .}, {type: "item.completed", item: .}'
+}
+
+@test "tests and builds are told from other commands, with their result" {
+  local cmd code want got
+  while IFS='|' read -r cmd code want; do
+    got=$(shell "${cmd//%/|}" "$code" | ran codex)
+    [ "$got" = "$want" ] || { echo "$cmd: got '$got', not '$want'"; return 1; }
+  done <<'EOF'
+npm test|0|npm test ok
+/bin/zsh -lc 'npm test'|1|npm test FAILED
+make check >/dev/null 2>&1|1|make check FAILED
+go vet ./... && go test ./...|0|go vet ./... && go test ./... ok
+npm test % tail -5|0|npm test ran, result not known
+npm test; git status|0|npm test ran, result not known
+npm test %% true|0|npm test ran, result not known
+cat tests/run.sh|0|
+rg "npm test" README.md|0|
+git commit -m "test: add a spec"|0|
+echo "running the test"|0|
+npm install jest|0|
+npm ci|0|
+EOF
+}
+
+@test "a check from before the last edit is not passed off as proof" {
+  local edit='{"type":"item.completed","item":{"id":"f","type":"file_change","status":"completed","changes":[{"path":"/ws/a.js","kind":"update"}]}}'
+  [ "$( (echo "$edit"; echo "$RUNS"; echo "$RAN") | ran codex)" = "npm test ok" ]
+  [ "$( (echo "$RUNS"; echo "$RAN"; echo "$edit") | ran codex)" = "npm test ok (before the last edit)" ]
+  [ "$( (echo "$RUNS"; echo "$RAN"; shell "sed -i '' s/a/b/ a.js" 0) | ran codex)" = "npm test ok (before the last edit)" ]
+  # the last outcome counts
+  [ "$( (shell "npm test" 1; echo "$edit"; shell "npm test" 0) | ran codex)" = "npm test ok" ]
+}
+
+@test "the plan is shown, not the tool that keeps it" {
+  run view grok < <(echo '{"type":"tool_call","toolCallId":"p","kind":"plan","toolName":"todo_write","rawInput":{}}'
+    echo '{"type":"plan","entries":[{"content":"Look around","status":"completed"},{"content":"Fix it","status":"in_progress"},{"content":"Test it","status":"pending"}]}'
+    echo '{"type":"tool_call_update","toolCallId":"p","status":"completed"}')
+  [[ "$output" == *"plan   2/3  Fix it"* ]] || { echo "$output"; false; }
+  [[ "$output" != *todo_write* && "$output" != *" done "* ]] || { echo "$output"; false; }
+}
+
+@test "an edit is one line, and a file is named once in a row" {
+  run view grok < <(
+    for i in 1 2 3; do echo "{\"type\":\"tool_call\",\"toolCallId\":\"r$i\",\"kind\":\"read\",\"rawInput\":{\"target_file\":\"/ws/a.js\"}}"; done
+    echo '{"type":"tool_call","toolCallId":"e","kind":"edit","rawInput":{"file_path":"/ws/a.js"}}'
+    echo '{"type":"tool_call","toolCallId":"x","kind":"execute","rawInput":{"command":"ls"}}'
+    echo '{"type":"tool_call_update","toolCallId":"e","status":"completed","content":[{"type":"diff","path":"/ws/a.js","oldText":"a\n","newText":"a\nb\n"}]}')
+  [ "$(grep -c 'read ' <<< "$output")" = 1 ] || { echo "$output"; false; }
+  [[ "$output" != *"a.js, a.js"* ]] || { echo "$output"; false; }
+  [ "$(grep -c 'edit ' <<< "$output")" = 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"edit   a.js"*"+1"* ]] || { echo "$output"; false; }
+}
+
+@test "a Rex tab is told the current step, other panes are not" {
+  local esc events; esc=$(printf '\033')
+  events=$(echo '{"type":"item.completed","item":{"id":"t","type":"todo_list","items":[{"text":"a","completed":true},{"text":"b","completed":false}]}}'; echo "$RUNS")
+  refute grep -q 7501 <(view codex 80 1 <<< "$events")
+  jq -nRj --arg mode view --arg cli codex --arg ws /ws --argjson cols 80 --argjson color 0 --arg role impl --arg model m \
+    --arg app codex --arg task t -f "$BATS_TEST_DIRNAME/../render.jq" <<< "$events" > "$FAKE_HOME/seen"
+  grep -qF "${esc}]7501;state=working:app=codex:msg=$(printf 'impl 2/2: npm test' | base64)${esc}" "$FAKE_HOME/seen"
+}
+
+@test "agy says itself that a run failed, or a step" {
+  run result agy <<< '{"event":"result","result":{"status":"ERROR","response":"","error":"model x is not recognized\nAvailable models:"}}'
+  [ "$output" = $'fail\nmodel x is not recognized' ] || { echo "$output"; false; }
+  run view agy < <(echo '{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"parameters":{"Path":"/ws/none.js"}}}}'
+    echo '{"event":"step_update","step_update":{"step_index":3,"state":"ERROR","step_type":"tool","tool_name":"read_file","tool_info":{"parameters":{"Path":"/ws/none.js"}}}}')
+  [[ "$output" == *"read   none.js"*"failed"* ]] || { echo "$output"; false; }
 }
