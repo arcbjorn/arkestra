@@ -71,6 +71,7 @@ PRIORITY="arch coding impl logs git"
 # in_lead — is it a team's lead that runs this command, and not a person? The lead's
 # process gets ARKESTRA_ORCH; the shell that is left when it quits does not.
 in_lead() { [ -n "${ARKESTRA_ORCH:-}" ]; }
+EFFORT=""      # how hard the worker should think, for this dispatch (see effort_for)
 # restart_hint — what to do about a team that is broken. "Restart it", said to a lead,
 # makes it stop its own team, and itself with it.
 restart_hint() {
@@ -140,6 +141,15 @@ conf_get() {
 }
 # saved harness (field 2); empty if role unset
 conf_harness() { [ -f "$CONF" ] || return 0; awk -v r="$1" '$1==r{print $2; exit}' "$CONF"; }
+# effort_for <role> — how hard it thinks unless the task says otherwise: the line
+# "effort <role> <level>" in agents.conf. Empty: as the CLI is set up. Commits need no
+# thinking, so git starts low.
+effort_for() {
+  local e=""
+  [ ! -f "$CONF" ] || e=$(awk -v r="$1" '$1=="effort" && $2==r{print $3; exit}' "$CONF")
+  [ -n "$e" ] || [ "$1" != git ] || e=low
+  case "$e" in low|medium|high) echo "$e" ;; esac
+}
 # write/replace a role's harness+model in agents.conf
 conf_set() {
   mkdir -p "$CONF_DIR"
@@ -287,6 +297,7 @@ OVERRIDE a role's model for this session (else the saved/CLI default):
 
 SET a persistent per-role default (picker lists the CLI's real models):
   @ set coding        # then pick from the list; saved to agents.conf
+  @ set coding --effort low    # low, medium, high; default = as the CLI is set up
 
 Model resolution per role: --flag  >  agents.conf  >  the CLI's own default.
 Bare `@` probes DEFAULT roles (coding arch git) and confirms.
@@ -402,11 +413,13 @@ ask_ahead() {  # <roles>
 #            watches a worker pane mid-dispatch, so a prompt = a hang.
 #   install  a one-line "how do I get this CLI" hint, shown by `arkestra install`.
 #
-# Two more are optional, for CLIs that can report what they do as JSON events:
+# More are optional. The first and the last are for CLIs that report what they do as JSON events:
 #
 #   events   the worker command again, with that report switched on. The pane then
 #            shows steps (see "the step view" below). Needs a translator of the same
 #            name in render.jq.
+#   effort   the flag that sets how hard the model thinks. Runs with $2 = low, medium
+#            or high. Empty if the CLI has no such flag.
 #   thinks   "aloud" if the events also stream the model's thinking. Only then does a
 #            short silence mean that something is wrong.
 #
@@ -431,8 +444,9 @@ harness_spec() {
   codex:default) grep -iE '^[[:space:]]*model[[:space:]]*=' "$HOME/.codex/config.toml" 2>/dev/null \
                    | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
   codex:valid)   codex --help >/dev/null 2>&1 ;;              # trust config/-m
-  codex:worker)  echo "codex exec $(codex_access) -m $m $t" ;;  # already non-interactive
-  codex:events)  echo "codex exec --json $(codex_access) -m $m $t" ;;
+  codex:worker)  echo "codex exec $(codex_access)$(effort_flag codex) -m $m $t" ;;  # already non-interactive
+  codex:events)  echo "codex exec --json $(codex_access)$(effort_flag codex) -m $m $t" ;;
+  codex:effort)  echo "-c 'model_reasoning_effort=\"$m\"'" ;;
   codex:install) echo "npm i -g @openai/codex  (arch role / alt orchestrator)" ;;
 
   # ---- opencode ----------------------------------------------------------
@@ -450,7 +464,8 @@ harness_spec() {
   pi:valid)   ask_cli pi --list-models | awk -v m="$m" '
                 BEGIN { t=m; sub(/:(off|minimal|low|medium|high|xhigh|max)$/, "", t) }
                 NR > 1 && ($2==m || $2==t || $1"/"$2==m || $1"/"$2==t) { f=1 } END { exit !f }' ;;
-  pi:worker)  echo "pi --approve --model $m -p $t" ;;
+  pi:worker)  echo "pi --approve --model $m$(effort_flag pi "$m") -p $t" ;;
+  pi:effort)  echo "--thinking $m" ;;
   pi:install) echo "pi CLI  (impl/git roles)" ;;
 
   # ---- agy ---------------------------------------------------------------
@@ -471,7 +486,8 @@ harness_spec() {
   reasonix:valid)   harness_spec reasonix models | grep -qx "$m" ;;
   # Any GLOBAL flag before `run` (--dangerously-skip-permissions / --yolo)
   # launches the interactive UI instead, so pass nothing but `run`.
-  reasonix:worker)  echo "reasonix run --model $m $t" ;;
+  reasonix:worker)  echo "reasonix run --model $m$(effort_flag reasonix) $t" ;;
+  reasonix:effort)  echo "--effort $m" ;;
   reasonix:install) echo "npm i -g reasonix  |  brew install esengine/reasonix/reasonix  (any role)" ;;
 
   # ---- grok --------------------------------------------------------------
@@ -483,8 +499,9 @@ harness_spec() {
                   | sed -E -n 's/^Default model:[[:space:]]*(.+)$/\1/p' | head -1 ;;
   grok:valid)   harness_spec grok models | grep -qx "$m" ;;
   # -p is single-turn headless; --permission-mode auto approves tool runs.
-  grok:worker)  echo "grok -p $t -m $m --permission-mode auto$(grok_access)" ;;
-  grok:events)  echo "grok -p $t -m $m --permission-mode auto$(grok_access) --output-format streaming-json" ;;
+  grok:worker)  echo "grok -p $t -m $m --permission-mode auto$(effort_flag grok)$(grok_access)" ;;
+  grok:events)  echo "grok -p $t -m $m --permission-mode auto$(effort_flag grok)$(grok_access) --output-format streaming-json" ;;
+  grok:effort)  echo "--reasoning-effort $m" ;;
   grok:thinks)  echo aloud ;;
   grok:install) echo "npm i -g @vibe-kit/grok-cli  (any role)" ;;
 
@@ -511,7 +528,7 @@ harness_spec() {
   *:default) : ;;
   *:valid)   command -v "$h" >/dev/null 2>&1 ;;
   *:worker)  echo "$h -p $t" ;;
-  *:events|*:thinks) : ;;
+  *:events|*:effort|*:thinks) : ;;
   *:install) echo "(no install hint registered)" ;;
   esac
 }
@@ -522,6 +539,14 @@ harness_spec() {
 
 # that CLI's own configured active model (empty if it has none)
 default_for() { harness_spec "$1" default; }
+
+# effort_flag <cli> [<model>] — for the worker command, with a space in front. A model
+# whose name says how hard it thinks ("x:high", "X (High)") is left alone: agy refuses both.
+effort_flag() {
+  local f
+  case "${2:-}" in *:off\'|*:minimal\'|*:low\'|*:medium\'|*:high\'|*:xhigh\'|*:max\'|*\(*\)\') return 0 ;; esac
+  [ -z "$EFFORT" ] || { f=$(harness_spec "$1" effort "$EFFORT"); [ -z "$f" ] || printf ' %s' "$f"; }
+}
 
 # one callable model id per line, straight from the CLI; nothing invented
 list_models_for() { harness_spec "$1" models; }
@@ -1755,6 +1780,7 @@ cmd_dispatch() {
   fi
   # committing and pushing takes the user's keys and logins
   if [ "$role" = git ]; then local ARKESTRA_PRIVATE=show; fi
+  EFFORT=$(effort_for "$role")
   case "$pane" in block:*) rex_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out"; return ;; esac
   # VERIFY THE PANE IS STILL THERE before touching any state. PANES.md is written
   # once at launch, so it can outlive the pane it names (a human closed it,
@@ -2086,7 +2112,7 @@ show_result() {
          fi ;;
   esac
   # exit code mirrors the worker so a caller (or the orchestrator) can branch on it.
-  [ "$ec" = 0 ] && return 0 || return "${ec:-1}"
+  return "$R_CODE"
 }
 
 # =====================================================================
