@@ -71,6 +71,31 @@ said() { printf '{"type":"item.completed","item":{"id":"m","type":"agent_message
   [ "$output" = fail ]
 }
 
+@test "a run that ends after a step, without a word, is unfinished" {
+  # "I will run the tests now", the tests, the end: that used to count as the answer
+  run result codex < <(said "I will run the tests now."; echo "$RUNS"; echo "$RAN"; echo "$ENDS")
+  [[ "$output" == $'fail\nUNFINISHED:'*"npm test"*"I will run the tests now." ]] || { echo "$output"; false; }
+  run view codex < <(said "I will run the tests now."; echo "$RUNS"; echo "$RAN"; echo "$ENDS")
+  [[ "$output" == *"FAILED"*"UNFINISHED"* ]] || { echo "$output"; false; }
+  # the summary was there already, or an answer follows, or it only ticked off its list
+  run result codex < <(said "SUMMARY: all fixed"; echo "$RUNS"; echo "$RAN"; echo "$ENDS")
+  [ "$output" = $'ok\nall fixed' ]
+  run result codex < <(said "I will run the tests now."; echo "$RUNS"; echo "$RAN"; said "They pass."; echo "$ENDS")
+  [ "$output" = $'ok\nThey pass.' ]
+  run result codex < <(said "They pass."; echo '{"type":"item.completed","item":{"id":"t","type":"todo_list","items":[{"text":"a","completed":true}]}}'; echo "$ENDS")
+  [ "$output" = $'ok\nThey pass.' ]
+}
+
+@test "Grok stopping at a limit is a failure, whatever it said before" {
+  local text='{"type":"text","data":"Now the second half."}'
+  run result grok < <(echo "$text"; echo '{"type":"max_turns_reached"}'; echo '{"type":"end","stopReason":"end_turn"}')
+  [[ "$output" == $'fail\nstopped at the limit of turns'* ]] || { echo "$output"; false; }
+  run result grok < <(echo "$text"; echo '{"type":"end","stopReason":"max_tokens"}')
+  [[ "$output" == $'fail\n'*"max_tokens"* ]] || { echo "$output"; false; }
+  run result grok < <(echo "$text"; echo '{"type":"end","stopReason":"end_turn"}')
+  [ "$output" = $'ok\nNow the second half.' ]
+}
+
 @test "a warning along the way does not fail the run" {
   run result codex < <(echo '{"type":"error","message":"Reconnecting... 1/5"}'; said "SUMMARY: fine"; echo "$ENDS")
   [ "$output" = $'ok\nfine' ]
