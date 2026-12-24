@@ -614,6 +614,24 @@ ended() { refute kill -0 "$(cat "$WS/go")" 2>/dev/null && rm -f "$WS/go"; }
 }
 
 # Claude at its limit: at once, or after it has begun (HALFWAY)
+@test "of two tasks at the same moment one is done, and the other is refused" {
+  stub_worker 'sleep 2; echo x >> ran.txt; echo "SUMMARY: did it"'
+  launch_team "impl coding"
+  at_once() {      # <role> <role>
+    local a b ok=0; rm -f "$WS/ran.txt"
+    ARKESTRA_ORCH=claude ark dispatch "$1" "one" > "$HOME/a" 2>&1 & a=$!
+    ARKESTRA_ORCH=claude ark dispatch "$2" "two" > "$HOME/b" 2>&1 & b=$!
+    if wait "$a"; then ok=$((ok+1)); fi; if wait "$b"; then ok=$((ok+1)); fi
+    [ "$ok" = 1 ] || { cat "$HOME/a" "$HOME/b"; return 1; }
+    cat "$HOME/a" "$HOME/b" | grep -q "is still working.*nothing dispatched" || { cat "$HOME/a" "$HOME/b"; return 1; }
+    run ark wait
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(grep -c x "$WS/ran.txt")" = 1 ]
+  }
+  at_once impl impl
+  at_once impl coding            # two that write in the same files
+}
+
 at_limit() {
   stub_cli claude 'case "$*" in *--help*) exit 0 ;; *"-p "*) : ;; *) exec sleep 600 ;; esac
 echo "claude $*" >> "$HOME/asked"
