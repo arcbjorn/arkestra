@@ -633,6 +633,10 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   grep -q -- '--standalone' "$HOME/asked"
   run bash "$ARKESTRA" ping arch
   [ "$status" -eq 0 ]
+  echo "fallback arch dsh - m1" >> "$conf"                     # who would take over is asked as well
+  run bash "$ARKESTRA" ping arch
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✓ Architect "*"codex"*"✗   or "*"dsh"*"no such provider"* ]] || { echo "$output"; false; }
   run bash "$ARKESTRA" ping nobody
   [ "$status" -ne 0 ]
   [ ! -e "$HOME/.grok/sandbox.toml" ]
