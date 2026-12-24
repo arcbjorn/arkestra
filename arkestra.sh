@@ -3270,10 +3270,10 @@ map_facts() {
   done
   for n in $(run_list "$out"); do
     [ "$n" -gt "$before" ] || continue
-    for f in who task ended "done"; do [ ! -s "$out/log/$n/$f" ] || list="$list log/$n/$f"; done
+    for f in who task ended "done" changed; do [ ! -s "$out/log/$n/$f" ] || list="$list log/$n/$f"; done
   done
   for r in $PRIORITY; do
-    for f in ".log-$r" "$r.done" ".ended-$r" ".checking-$r" "$r.blocked"; do [ ! -s "$out/$f" ] || list="$list $f"; done
+    for f in ".log-$r" "$r.done" ".ended-$r" ".changed-$r" ".checking-$r" "$r.blocked"; do [ ! -s "$out/$f" ] || list="$list $f"; done
   done
   # shellcheck disable=SC2086  # none of these names has a space
   ( cd "$out" && LC_ALL=C awk '{ print FILENAME "\t" FNR "\t" $0 }' PLAN $list ) 2>/dev/null
