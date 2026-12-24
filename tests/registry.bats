@@ -397,6 +397,25 @@ FACETS="models default valid worker install"
   [ "$(tab_name Orchestrator arch git)" = "Orchestrator + Architect + Git Operator" ]
 }
 
+@test "the folder on top of a pane is short, and says where it is" {
+  source_arkestra
+  mkdir -p "$FAKE_HOME/real"; ln -s real "$FAKE_HOME/link"
+  local HOME="$FAKE_HOME/link" real; real=$(canonical_dir "$FAKE_HOME/real")
+  [ "$(short_path "$HOME/projects/app")" = "~/projects/app" ]
+  [ "$(short_path "$real/projects/app")" = "~/projects/app" ]      # git says where a link leads
+  [ "$(short_path "$real")" = "~" ]
+  [ "$(short_path "$HOME-other/app")" != "~-other/app" ]
+  [ "$(short_path /srv/app)" = /srv/app ]
+  [ "$(short_path $'/srv/a\tb\033c')" = /srv/abc ]
+  [ "$(short_path "$real/projects/app/.worktrees/agents-12345678901")" = "…/app/.worktrees/agents-12345678901" ]
+  local long; long=$(printf 'x%.0s' 1 2 3 4 5 6 7 8 9 10); long="$long$long$long$long$long$long$long$long$long$long"
+  long=$(rex_title "$(pane_name lead agy)" "/srv/$long")
+  [[ "$long" == "Arkestra Orchestrator · Antigravity · "*xxx ]] || { echo "$long"; false; }
+  [ "${#long}" -le 128 ] || { echo "$long"; false; }                              # all that Rex takes
+  HOME=/; [ "$(short_path /srv/app)" = /srv/app ]
+  unset HOME; [ "$(short_path /srv/app)" = /srv/app ]
+}
+
 @test "the log adds up tokens and times, however narrow the pane was" {
   source_arkestra
   local out="$FAKE_HOME/out" n
