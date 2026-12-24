@@ -283,6 +283,27 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [ "$status" -eq 1 ]
 }
 
+@test "Codex leads if Claude is not logged in, unless Claude was asked for" {
+  stub_cli claude 'case "$*" in "auth status") printf "{\n  \"loggedIn\": %s\n}\n" "$IN" ;; esac'
+  stub_cli codex 'echo "Logged in using ChatGPT"'
+  local go='PATH="$BIN_DIR:/usr/bin:/bin"; cd "$REPO"; select_mux() { MUX=tmux; }; launch() { echo "lead: $ORCH."; }'
+  export BIN_DIR REPO IN=false
+  run with "$go; printf '\n\ny\n' | main --name x impl"
+  [[ "$output" == *"claude is not installed or not logged in, so codex leads"*"lead: codex."* ]] || { echo "$output"; false; }
+  run with "$go; printf '\ny\n' | main --name x --orch claude impl"
+  [[ "$output" == *"lead: claude."* ]] || { echo "$output"; false; }
+  IN=true
+  run with "$go; printf '\n\ny\n' | main --name x impl"
+  [[ "$output" == *"lead: claude."* && "$output" != *"not logged in"* ]] || { echo "$output"; false; }
+  # neither is ready, or it does not answer: as picked
+  IN=false; stub_cli codex 'echo "Not logged in"'
+  run with "$go; printf '\n\ny\n' | main --name x impl"
+  [[ "$output" == *"lead: claude."* ]] || { echo "$output"; false; }
+  stub_cli claude 'exec sleep 30'
+  run with "$go; printf '\n\ny\n' | main --name x impl"
+  [[ "$output" == *"lead: claude."* ]] || { echo "$output"; false; }
+}
+
 @test "before a launch each CLI is asked once, whatever the number of roles" {
   export TMPDIR="$HOME/tmp"; mkdir -p "$TMPDIR"
   run with 'OVH_coding=pi; OVH_impl=pi; OVH_git=pi; ask_ahead "coding impl git"; probe "coding impl git" <<< y'
