@@ -369,6 +369,16 @@ effort impl high" ]
   [ "$(ls "$HOME/.config/arkestra")" = agents.conf ]
 }
 
+@test "tabs separate the settings as well as spaces" {
+  mkdir -p "$HOME/.config/arkestra"; printf 'fallback\timpl\tcodex\t-\tm 2\nfallback  impl  pi  low  x/y\n' > "$HOME/.config/arkestra/agents.conf"
+  run with 'chain_for impl claude m1 /none; conf_fallback impl codex high "m 2"; fallbacks_for impl'
+  [ "$output" = "claude - m1
+codex - m 2
+pi low x/y
+codex high m 2
+pi  low  x/y" ] || { echo "$output"; false; }
+}
+
 @test "set refuses a role that does not exist" {
   run ark set designer </dev/null
   [ "$status" -ne 0 ]
