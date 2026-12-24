@@ -7,7 +7,7 @@
 # throwaway HOME). Skipped when Rex is not installed; ARKESTRA_TEST_REX=<path>
 # runs it against a particular build.
 #
-# shards: 9
+# shards: 10
 
 load helpers
 
@@ -94,6 +94,9 @@ pane_gone() { ! pane_live "$1"; }
 session_live() { lab window ls -s "$1" >/dev/null 2>&1; }
 session_gone() { ! session_live "$1"; }
 runs_sleep() { lab block call -s "$(team)" -b "$1" process | grep -q '"sleep"'; }
+# what the pane's program last said about itself; Rex shows it on the tab
+told() { lab 'do' -s "$(team)" "block=$1" -e 'local s = rex.block.call("com.superlogical.terminal", "program_status", {block_id = rex.args.block})
+  for _, r in ipairs(s.records) do print(r.state, r.msg) end' | grep -q "$2"; }
 shows() { lab capture -s "$(team)" -b "$1" | grep -q -- "$2"; }
 process_gone() { ! kill -0 "$1" 2>/dev/null; }
 
@@ -460,9 +463,10 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
 # ---------------------------------------------------------------------------
 
 @test "steps are shown in the pane and saved as plain text" {
-  stub_cli codex 'printf "%s\n" "$*" > args.txt; echo "$RUNS"; echo "$RAN"; echo "$SAYS"; echo "$ENDS"'
+  stub_cli codex 'printf "%s\n" "$*" > args.txt; echo "$RUNS"; sleep 3; echo "$RAN"; echo "$SAYS"; echo "$ENDS"'
   WORKER_CLI=codex launch_team "impl"
   ark dispatch impl "fix it"
+  within 5 told "$(pane_of impl)" "working.*impl: npm test"      # the tab has the current step
   run ark wait impl
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"tests pass"* ]]
@@ -471,6 +475,30 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   shows "$(pane_of impl)" "DONE"
   grep -q "npm test .*ok" "$WS/.agent-out/impl.out"
   ! grep -q -e "$(printf '\033')" -e '"type"' "$WS/.agent-out/impl.out"
+}
+
+@test "what changed and the check come with the result" {
+  stub_worker 'echo new > made.txt; echo "the last words"'
+  launch_team "impl"
+  run ark dispatch --wait --check "grep new made.txt" impl "task"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # without a SUMMARY its last line counts, not what arkestra wrote below that
+  [[ "$output" == *"✓ impl done  the last words"*"changed: 1 file +1: made.txt +1"*"check: ok, grep new made.txt"* ]] || { echo "$output"; false; }
+  within 5 shows "$(pane_of impl)" "check  *grep new made.txt: ok"
+  run ark dispatch impl "task" --wait --check "echo 'not ok 3'; exit 5"
+  [ "$status" -eq 1 ] || { echo "$status $output"; false; }
+  [[ "$output" == *"✗ impl CHECK FAILED"*"exit 5: not ok 3"* ]] || { echo "$output"; false; }
+  run ark status
+  [[ "$output" == *"impl"*"CHECK FAILED"* ]] || { echo "$output"; false; }
+}
+
+@test "a run that is cut off still tells what it left behind" {
+  stub_worker 'echo half > half.txt; exec sleep 60'
+  launch_team "impl"
+  ARKESTRA_STALL=3 ark dispatch impl "task"
+  run ark wait impl
+  [ "$status" -eq 124 ]
+  [[ "$output" == *"HUNG"*"changed: 1 file +1: half.txt +1"* ]] || { echo "$output"; false; }
 }
 
 @test "a quiet command is not a hang, a command without end is" {
