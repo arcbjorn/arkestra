@@ -915,14 +915,19 @@ style_session() {
   tmux setw -g window-status-bell-style "none"
 }
 
-# ensure arkestra's scratch paths are git-ignored in the repo (idempotent).
-# Appends a guarded block to .gitignore; never clobbers existing content.
-ensure_gitignore() {
-  local repo="$1" gi="$1/.gitignore"
-  grep -q '^# arkestra$' "$gi" 2>/dev/null && return 0   # block already present
-  { [ -s "$gi" ] && printf '\n'
-    printf '# arkestra\n.agent-out/\n.worktrees/\n'
-  } >> "$gi"
+# ignore_scratch <repo> — keep arkestra's folders out of git. Noted in the repo's own
+# exclude file, which its worktrees share, and not in .gitignore: that one belongs to
+# the project, and a change to it would end up in somebody's commit.
+ignore_scratch() {
+  local f p
+  f=$(cd "$1" && git rev-parse --git-path info/exclude 2>/dev/null) || return 0
+  case "$f" in /*) : ;; *) f="$1/$f" ;; esac
+  mkdir -p "$(dirname "$f")"
+  for p in .agent-out/ .worktrees/; do
+    if grep -qxF "$p" "$f" 2>/dev/null; then continue; fi
+    [ -z "$(tail -c 1 "$f" 2>/dev/null)" ] || echo >> "$f"      # a last line without an end
+    echo "$p" >> "$f"
+  done
 }
 
 # =====================================================================
@@ -1067,9 +1072,6 @@ rex_open_idle() {
 launch_rex() {
   local roles="$1" repo="$2" ws="$3" orch_cmd="$4" out="$3/.agent-out"
   local r v made orch pane label model harness
-  # A new worktree does not have the repo's uncommitted .gitignore entry, and our
-  # scratch files must not make it look like it holds unsaved work.
-  echo '*' > "$out/.gitignore"
   for r in $roles; do
     eval "model=\${RESOLVED_$r}"; eval "harness=\${RESOLVED_H_$r}"
     banner_for "$r" "$harness" "$model" > "$out/.banner-$r"
@@ -1527,7 +1529,7 @@ rex_cleanup_team() {
 # =====================================================================
 launch() {
   local roles="$1" repo="$2" ws="$3"
-  ensure_gitignore "$repo"
+  ignore_scratch "$repo"
   local out="$ws/.agent-out"; mkdir -p "$out"
   : > "$out/PANES.md"   # role -> pane map the orchestrator reads to dispatch
   local r; for r in $PRIORITY; do rm -f "${out:?}/.current-$r"; done   # runs of an earlier team
