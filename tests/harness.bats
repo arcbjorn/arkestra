@@ -19,16 +19,10 @@ teardown() { arkestra_teardown; }
 
 @test "all expected harnesses are recognized" {
   source_arkestra
-  for h in codex opencode pi agy dsh grok kimi; do
+  for h in codex opencode pi agy dsh grok kimi claude; do
     run is_harness "$h"
     [ "$status" -eq 0 ] || { echo "is_harness $h failed"; return 1; }
   done
-}
-
-@test "claude is not a worker harness (it orchestrates)" {
-  source_arkestra
-  run is_harness claude
-  [ "$status" -ne 0 ]
 }
 
 @test "an unknown harness is rejected" {
@@ -500,6 +494,62 @@ opened() {
   popd >/dev/null
 }
 
+# ---------------------------------------------------------------------------
+# claude
+# ---------------------------------------------------------------------------
+
+@test "claude offers the names that stand for the newest models" {
+  source_arkestra
+  stub_cli claude 'exit 0'
+  [ "$(list_models_for claude | tr '\n' ' ')" = "opus sonnet haiku fable " ]
+  valid_for claude claude-some-model-1                     # it has no list to check against
+  [ "$(default_for claude)" = default ]
+  mkdir -p "$HOME/.claude"; printf '{\n  "env": {},\n  "model": "opus[1m]",\n  "hooks": {}\n}\n' > "$HOME/.claude/settings.json"
+  [ "$(default_for claude)" = "opus[1m]" ]
+  rm "$BIN_DIR/claude"; is_harness claude
+  if PATH="$BIN_DIR:/usr/bin:/bin" valid_for claude opus; then echo "valid, but not installed"; false; fi
+  [ -z "$(PATH="$BIN_DIR:/usr/bin:/bin" list_models_for claude)" ]
+}
+
+@test "a claude worker asks nobody, gets no MCP servers and leaves nothing running" {
+  source_arkestra
+  stub_cli claude 'case "$*" in --help) echo "$FLAGS"; exit ;; esac; printf "%s\n" "$CLAUDE_CODE_DISABLE_BACKGROUND_TASKS|$BASH_DEFAULT_TIMEOUT_MS" "$@"'
+  export ARKESTRA_PRIVATE=show FLAGS="--permission-prompts <who>"
+  run eval "$(EFFORT=low worker_cmd claude "opus[1m]" "-fix 'it'")"
+  [ "$output" = "1|600000
+-p
+--model
+opus[1m]
+--permission-mode
+auto
+--permission-prompts
+none
+--effort
+low
+--strict-mcp-config
+--no-session-persistence
+--
+-fix 'it'" ] || { echo "$output"; false; }
+  FLAGS=""; run worker_cmd claude opus task                # older ones do not know it
+  [[ "$output" != *permission-prompts* && "$output" == *"--permission-mode auto --strict"* ]] || { echo "$output"; false; }
+  run harness_spec claude events "'opus'" "'task'"
+  [[ "$output" == *"--output-format stream-json --verbose -- 'task'" ]] || { echo "$output"; false; }
+}
+
+@test "claude workers cannot read old conversations, unless its own sandbox is on" {
+  [ "$(uname -s)" = Darwin ] || skip "macOS only"
+  source_arkestra
+  mkdir -p "$HOME/.ssh" "$HOME/.claude/projects/p" "$HOME/.claude/skills"
+  local f all=".ssh/id .claude/projects/p/s.jsonl .claude/.credentials.json .claude/skills/s"
+  for f in $all; do echo x > "$HOME/$f"; done
+  [ "$(opened claude opus $all)" = ".claude/.credentials.json .claude/skills/s ps" ] || { opened claude opus $all; false; }
+  printf '{ "enabledPlugins": {"p": true}, "sandbox": {\n "enabled": false } }' > "$HOME/.claude/settings.json"
+  [ "$(opened claude opus $all)" = ".claude/.credentials.json .claude/skills/s ps" ]
+  # a sandbox does not start inside another, and no command would run
+  printf '{ "sandbox": {\n "network": {},\n "enabled": true } }' > "$HOME/.claude/settings.json"
+  [ "$(opened claude opus $all)" = "$all ps" ] || { opened claude opus $all; false; }
+}
+
 @test "worker_cmd safely quotes a task containing a single quote" {
   source_arkestra
   run worker_cmd grok grok-4.5 "don't break"
@@ -515,11 +565,12 @@ opened() {
   [ "$(default_harness git)" = "pi" ]
 }
 
-@test "grok and kimi are not wired as a default for any role" {
+@test "grok, kimi and claude are not wired as a default for any role" {
   source_arkestra
   for role in arch coding impl logs git; do
     run default_harness "$role"
     [ "$output" != "grok" ]
     [ "$output" != "kimi" ]
+    [ "$output" != "claude" ]
   done
 }
