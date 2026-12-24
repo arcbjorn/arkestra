@@ -1082,6 +1082,9 @@ hang_verdict() {
   local quiet="$3" doing limit="$L_STALL" late="$L_LATE"
   [ "$quiet" -ge "$L_STALL" ] || { [ "$4" = 1 ] && [ "$quiet" -ge "$L_LATE" ]; } || return 1
   doing=$(in_flight "$1" "$2")
+  # Look again: if a long command ended after its silence was measured, nothing is running
+  # now, and by the short limit a healthy worker would seem to hang.
+  if [ -f "$2/$1.done" ] || { [ -n "${5:-}" ] && [ "$(size_of "$2/$1.events.jsonl")" != "$5" ]; }; then return 1; fi
   if [ -n "$doing" ]; then
     limit="${ARKESTRA_COMMAND:-600}"; [ "$limit" -ge "$L_STALL" ] || limit="$L_STALL"
     late="$limit"
@@ -1654,7 +1657,7 @@ rex_supervise() {
   local role="$1" pane="$2" out="$3"
   local d="$out/$role.done" b="$out/$role.blocked"
   local hard="${ARKESTRA_TIMEOUT:-300}" view="$out/.view-$role" ev="$out/$role.events.jsonl"
-  local now quiet late code sum verdict reason asked="" last_sig="" sig
+  local now quiet late code sum verdict reason asked="" last_sig="" sig seen
   limits "$role" "$out"
   now=$(date +%s)
   local deadline=$(( now + hard )) last_change="$now" last_ok="$now"
@@ -1686,7 +1689,7 @@ rex_supervise() {
     fi
 
     # With events, only they are progress: the pane has a clock that runs by itself.
-    if [ -f "$view" ]; then sig=$(size_of "$ev"); else sig="$P_SIG"; fi
+    if [ -f "$view" ]; then sig=$(size_of "$ev"); seen="$sig"; else sig="$P_SIG"; seen=""; fi
     if [ -f "$out/.checking-$role" ]; then sig="$sig|check"; fi
     if [ "$sig" != "$last_sig" ]; then
       last_sig="$sig"; last_change="$now"
@@ -1707,7 +1710,7 @@ rex_supervise() {
     if [ "$late" = 1 ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
       verdict="TIMEOUT: exceeded the ${hard}s cap"      # strict means strict, prompt or not
     elif [ -z "$asked" ]; then                          # a human takes as long as they take
-      verdict=$(hang_verdict "$role" "$out" "$quiet" "$late") || verdict=""
+      verdict=$(hang_verdict "$role" "$out" "$quiet" "$late" "$seen") || verdict=""
       if [ ! -f "$view" ] && { [ -n "$verdict" ] || [ "$quiet" -ge "$L_SOON" ]; } \
          && reason=$(printf '%s\n' "$P_TEXT" | prompt_reason); then
         asked=screen; printf '%s\n' "$reason" > "$b"; verdict=""
@@ -2257,7 +2260,7 @@ tmux_supervise() {
   local role="$1" pane="$2" run="$3" out="$4"
   local d="$out/$role.done" mark="$out/.current-$role" pane_pid
   local hard="${ARKESTRA_TIMEOUT:-300}" view="" grows="$out/$role.out.raw"
-  local now sig last_sig="" quiet late reason verdict="" code=124
+  local now sig last_sig="" quiet late reason verdict="" code=124 seen=""
   pane_pid=$(cat "$out/.pid-$role" 2>/dev/null)
   if [ -f "$out/.view-$role" ]; then view=1; grows="$out/$role.events.jsonl"; fi
   limits "$role" "$out"
@@ -2281,6 +2284,7 @@ tmux_supervise() {
     # size-based check misses while script buffers.
     # With events, only they are progress: the pane has a clock that runs by itself.
     sig=$(size_of "$grows")
+    [ -z "$view" ] || seen="$sig"
     [ -n "$view" ] || sig="$sig|$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum 2>/dev/null)"
     if [ -f "$out/.checking-$role" ]; then sig="$sig|check"; fi
     if [ "$sig" != "$last_sig" ]; then last_sig="$sig"; last_change="$now"; fi
@@ -2296,7 +2300,7 @@ tmux_supervise() {
     if [ -z "$view" ] && [ "$quiet" -ge "$L_SOON" ] && reason=$(pane_blocked_reason "$pane"); then
       verdict="BLOCKED: waiting on $reason after ${quiet}s (headless worker: no one can answer it)"; break
     fi
-    if verdict=$(hang_verdict "$role" "$out" "$quiet" "$late"); then break; fi
+    if verdict=$(hang_verdict "$role" "$out" "$quiet" "$late" "$seen"); then break; fi
     verdict=""
     sleep 3
   done
