@@ -1044,7 +1044,8 @@ proc_line() { TZ=UTC0 LC_ALL=C ps -o pid= -o lstart= -p "$1" 2>/dev/null | awk '
 note_procs() {
   local f="$2/.procs-$1" now
   now=$(procs "$f") || return 0
-  if [ -n "$now" ]; then printf '%s\n' "$now" > "$f.tmp" && mv -f "$f.tmp" "$f"; fi
+  # not if the run ended in the meantime, and took its list away
+  if [ -n "$now" ] && printf '%s\n' "$now" > "$f.tmp" && [ -f "$f" ]; then mv -f "$f.tmp" "$f"; fi
 }
 # end_procs <role> <out> [<pid>] — end what is left: ask first, and two seconds later insist
 end_procs() {
@@ -1067,9 +1068,10 @@ end_procs() {
 end_team_procs() {
   local role p=""
   rm -f "${1:?}"/.block-* "${1:?}"/.current-*
-  for role in $PRIORITY; do end_procs "$role" "$1" & p="$p $!"; done
+  # what has a result has ended by itself, and may leave a server running
+  for role in $PRIORITY; do [ -f "$1/$role.done" ] || { end_procs "$role" "$1" & p="$p $!"; }; done
   # shellcheck disable=SC2086
-  wait $p || true
+  [ -z "$p" ] || wait $p || true
 }
 
 # in_flight <role> <out> — the command that is running right now, if the worker says so,
@@ -1870,7 +1872,8 @@ launch() {
   local out="$ws/.agent-out"; mkdir -p "$out"
   : > "$out/PANES.md"   # role -> pane map the orchestrator reads to dispatch
   local r; for r in $PRIORITY; do      # runs of an earlier team
-    rm -f "${out:?}/.current-$r" "${out:?}/.open-$r"; end_procs "$r" "$out"
+    rm -f "${out:?}/.current-$r" "${out:?}/.open-$r"
+    [ -f "$out/$r.done" ] || end_procs "$r" "$out"
   done
 
   # ROSTER: the orchestrator must dispatch ONLY to roles actually on this team.
