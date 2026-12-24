@@ -85,7 +85,7 @@ def changed($old; $new):
 #   {k: "note", text, bad}            worth a dim line; bad: the reason, if nothing follows
 #   {k: "fatal", text}                the run failed
 #   {k: "usage", tokens, cost}        so far, in total; "more": to be added
-#   {k: "done"}                       the run finished
+#   {k: "done"}                       the run finished; "after": it did, whatever went wrong before
 
 def plan($done; $all; $next): {k: "step", verb: "plan", word: "", ok: true,
   at: "\([$done + 1, $all] | min)/\($all)", label: (if $done >= $all then "\($all)/\($all)  all done" else "\($done + 1)/\($all)  \($next // "" | flat)" end)};
@@ -238,7 +238,8 @@ def pi:
   elif .type == "tool_execution_end" then
     (.result.content | said) as $out | ended(.toolCallId; .isError | not; $out | code; $out)
   elif .type == "agent_end" and .willRetry != true then
-    [.messages // [] | .[] | select(.role == "assistant")] | .[-1] // {} | if failed then {k: "fatal", text: reason} else {k: "done"} end
+    # the last one counts: when its context is full, pi ends with an error, makes room and goes on
+    [.messages // [] | .[] | select(.role == "assistant")] | .[-1] // {} | if failed then {k: "fatal", text: reason} else {k: "done", after: "all"} end
   else empty end;
 
 def reasonix:
@@ -438,7 +439,7 @@ def step($e):
   elif $e.k == "fatal" then settle | .fatal = $e.text
   elif $e.k == "usage" and $e.more then .tokens += $e.tokens | if ($e.cost // 0) > 0 then .cost += $e.cost else . end
   elif $e.k == "usage" then settle | .tokens = $e.tokens | .cost = ($e.cost // null)
-  elif $e.k == "done" then .done = true
+  elif $e.k == "done" then .done = true | if $e.after then .fatal = null else . end
   else . end
   | tell($e);
 
@@ -474,7 +475,7 @@ else
       elif $e.k == "say" then heard | .last = $e.text | .noted = null | .after = null
       elif $e.k == "note" then if $e.bad then .noted = ($e.text | flat) else . end
       elif $e.k == "fatal" then .fatal = $e.text
-      elif $e.k == "done" then .done = true
+      elif $e.k == "done" then .done = true | if $e.after then .fatal = null else . end
       elif $e.k == "start" or $e.k == "step" then heard | .noted = null | worked($e)
       else . end)
     | heard | verdict as $v | (if $v.ok then "ok" else "fail" end) + "\n" + $v.sum + "\n" + checks + "\n"
