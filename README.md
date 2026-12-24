@@ -323,9 +323,10 @@ The orchestrator (pane 0) is untouched — its conversation survives.
 
 - **≤2 workers**: one window — orchestrator left, workers stacked right.
 - **>2 workers**: orchestrator + first worker in window 0, the rest 2-per-window.
-- Tabs are named after who is in them, as in `Engineer + Implementer`. In Rex every pane
-  also has its role and CLI on top, as in `Architect · Codex`; the lead's is called
-  `Arkestra Orchestrator · Claude`.
+- Tabs are named after who is in them, as in `Engineer + Implementer`.
+- Every pane has its role, its CLI and the team's folder on top, as in
+  `Architect · Codex · ~/projects/app`; the lead's is called `Arkestra Orchestrator`. In tmux
+  (3.2 or newer) the folder is on the right, and shortened if there is no room for it.
 - `arkestra sessions` / `arkestra attach [name]` lists the running teams and
   takes you to one.
 
