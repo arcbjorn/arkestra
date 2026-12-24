@@ -356,6 +356,30 @@ harness_for() {
 # (the worker sees stray flags -> "Unknown option: -"). Idiom: ' -> '\''
 shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
+# ---- questions to the CLIs. "Which models do you have" takes one or two seconds each
+# time, and several roles ask the same. So within a launch each is asked only once, and
+# ahead: while the person still answers the questions about the team (ask_ahead).
+ANSWERS="" ASKING=""
+ask_cli() {
+  local f t
+  [ -n "$ANSWERS" ] || { "$@" 2>/dev/null; return; }
+  f="$ANSWERS/$(printf '%s' "$*" | tr -c 'a-zA-Z0-9' _)"
+  if [ ! -f "$f" ]; then t=$(mktemp "$f.XXXXXX"); "$@" > "$t" 2>/dev/null || true; mv -f "$t" "$f"; fi
+  cat "$f"
+}
+ask_ahead() {  # <roles>
+  local r h seen=" "
+  ANSWERS=$(mktemp -d "${TMPDIR:-/tmp}/arkestra.XXXXXX") || { ANSWERS=""; return 0; }
+  trap 'rm -rf "${ANSWERS:-/nonexistent}"' EXIT
+  for r in $1; do
+    h=$(harness_for "$r")
+    case "$seen" in *" $h "*) continue ;; esac
+    seen="$seen$h "
+    ( default_for "$h"; valid_for "$h" x ) >/dev/null 2>&1 </dev/null &
+    ASKING="$ASKING $!"
+  done
+}
+
 # =====================================================================
 # HARNESS REGISTRY
 # =====================================================================
@@ -403,7 +427,7 @@ harness_spec() {
 
   # ---- codex -------------------------------------------------------------
   codex:models)  # codex ships no model list; pi knows the openai-codex ids.
-                 pi --list-models 2>/dev/null | awk '/openai-codex/{print $2}' ;;
+                 ask_cli pi --list-models | awk '/openai-codex/{print $2}' ;;
   codex:default) grep -iE '^[[:space:]]*model[[:space:]]*=' "$HOME/.codex/config.toml" 2>/dev/null \
                    | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
   codex:valid)   codex --help >/dev/null 2>&1 ;;              # trust config/-m
@@ -412,25 +436,25 @@ harness_spec() {
   codex:install) echo "npm i -g @openai/codex  (arch role / alt orchestrator)" ;;
 
   # ---- opencode ----------------------------------------------------------
-  opencode:models)  opencode models 2>/dev/null ;;
+  opencode:models)  ask_cli opencode models ;;
   opencode:default) opencode_default ;;
-  opencode:valid)   opencode models 2>/dev/null | grep -qx "$m" ;;
+  opencode:valid)   ask_cli opencode models | grep -qx "$m" ;;
   opencode:worker)  echo "opencode run --dangerously-skip-permissions -m $m $t" ;;
   opencode:install) echo "https://opencode.ai  (coding role)" ;;
 
   # ---- pi ----------------------------------------------------------------
-  pi:models)  pi --list-models 2>/dev/null | sed -n '2,$p' | awk '{print $1"/"$2}' ;;
+  pi:models)  ask_cli pi --list-models | sed -n '2,$p' | awk '{print $1"/"$2}' ;;
   pi:default) pi_default ;;
   # provider/model or model, with or without a thinking level (:high). Exactly: pi
   # takes gpt-5 for some gpt-5-mini, and then the wrong model works on the task.
-  pi:valid)   pi --list-models 2>/dev/null | awk -v m="$m" '
+  pi:valid)   ask_cli pi --list-models | awk -v m="$m" '
                 BEGIN { t=m; sub(/:(off|minimal|low|medium|high|xhigh|max)$/, "", t) }
                 NR > 1 && ($2==m || $2==t || $1"/"$2==m || $1"/"$2==t) { f=1 } END { exit !f }' ;;
   pi:worker)  echo "pi --approve --model $m -p $t" ;;
   pi:install) echo "pi CLI  (impl/git roles)" ;;
 
   # ---- agy ---------------------------------------------------------------
-  agy:models)  agy models 2>/dev/null ;;
+  agy:models)  ask_cli agy models ;;
   agy:default) agy_default ;;
   agy:valid)   command -v agy >/dev/null 2>&1 ;;              # agy takes any label
   agy:worker)  echo "agy --dangerously-skip-permissions --model $m -p $t" ;;
@@ -440,9 +464,9 @@ harness_spec() {
   # doctor --json is authoritative: it resolves flag > ./reasonix.toml >
   # ~/.reasonix/config.toml itself. Its "name" fields are provider NAMES, which
   # is exactly what -model takes.
-  reasonix:models)  reasonix doctor --json 2>/dev/null \
+  reasonix:models)  ask_cli reasonix doctor --json \
                       | sed -E -n 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' ;;
-  reasonix:default) reasonix doctor --json 2>/dev/null \
+  reasonix:default) ask_cli reasonix doctor --json \
                       | sed -E -n 's/.*"default_model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -1 ;;
   reasonix:valid)   harness_spec reasonix models | grep -qx "$m" ;;
   # Any GLOBAL flag before `run` (--dangerously-skip-permissions / --yolo)
@@ -453,9 +477,9 @@ harness_spec() {
   # ---- grok --------------------------------------------------------------
   # `grok models` bullet lines: "  * <id> (default)" / "  - <id>". Works
   # unauthenticated, so it is safe to probe before login.
-  grok:models)  grok models 2>/dev/null \
+  grok:models)  ask_cli grok models \
                   | sed -E -n 's/^[[:space:]]*[*-][[:space:]]+([^ ]+).*/\1/p' ;;
-  grok:default) grok models 2>/dev/null \
+  grok:default) ask_cli grok models \
                   | sed -E -n 's/^Default model:[[:space:]]*(.+)$/\1/p' | head -1 ;;
   grok:valid)   harness_spec grok models | grep -qx "$m" ;;
   # -p is single-turn headless; --permission-mode auto approves tool runs.
@@ -470,7 +494,7 @@ harness_spec() {
   # `provider list --json` -> {"providers":{…},"models":{"<alias>":{…}}}; the
   # ALIASES are the keys of "models" (pretty-printed one per line at indent 4).
   # Logged out it prints "models":{} -> empty list -> probe blocks with /login.
-  kimi:models)  kimi provider list --json 2>/dev/null \
+  kimi:models)  ask_cli kimi provider list --json \
                   | sed -n '/"models"[[:space:]]*:/,/^  }/p' \
                   | sed -E -n 's/^    "([^"]+)"[[:space:]]*:.*/\1/p' ;;
   kimi:default) grep -iE '^[[:space:]]*default_model[[:space:]]*=' "$HOME/.kimi-code/config.toml" 2>/dev/null \
@@ -623,11 +647,11 @@ agy_default() {
 # pi's configured default provider/model from ~/.pi/agent/settings.json
 pi_default() {
   local s="$HOME/.pi/agent/settings.json"
-  [ -f "$s" ] || { pi --list-models 2>/dev/null | sed -n '2p' | awk '{print $1"/"$2}'; return; }
+  [ -f "$s" ] || { ask_cli pi --list-models | sed -n '2p' | awk '{print $1"/"$2}'; return; }
   local prov mdl
   prov=$(sed -E -n 's/.*"defaultProvider"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$s" | head -1)
   mdl=$(sed -E -n 's/.*"defaultModel"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$s" | head -1)
-  [ -n "$mdl" ] || { pi --list-models 2>/dev/null | sed -n '2p' | awk '{print $1"/"$2}'; return; }
+  [ -n "$mdl" ] || { ask_cli pi --list-models | sed -n '2p' | awk '{print $1"/"$2}'; return; }
   if [ -n "$prov" ]; then echo "$prov/$mdl"; else echo "$mdl"; fi
 }
 
@@ -806,6 +830,8 @@ order_roles() { local want=" $* " out=""; for p in $PRIORITY; do
 probe() {
   local roles="$1"; shift
   local blocked=0
+  # shellcheck disable=SC2086
+  [ -z "$ASKING" ] || wait $ASKING 2>/dev/null || true
   ui_title "pre-flight"
   printf "    ${GRAY}${B}%-6s  %-9s  %-26s  %s${NC}\n" ROLE HARNESS MODEL SOURCE >&2
   for r in $roles; do
@@ -2064,6 +2090,42 @@ show_result() {
 }
 
 # =====================================================================
+# `arkestra status` — a line per role: what it does now, or how it ended. Only looks:
+# nothing is changed or started.
+# =====================================================================
+cmd_status() {
+  local repo out line role harness model color state more since cli
+  repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
+  out="$repo/.agent-out"
+  [ -s "$out/PANES.md" ] || { printf "  no team is running here. All teams: %s sessions\n" "$INVOKE"; return 0; }
+  [ -n "$(team_in "$repo")" ] || printf "  ${YELLOW}the team is not running any more. This is what it left:${NC}\n"
+  while IFS= read -r line; do
+    role="${line%% *}"; [ -n "$role" ] || continue
+    harness=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
+    model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
+    more=""
+    if [ ! -f "$out/.current-$role" ] && [ ! -f "$out/.block-$role" ]; then color="$GRAY"; state="idle"
+    elif [ -f "$out/$role.done" ]; then
+      read_result "$role" "$out"; more="$R_SUM"
+      if [ "$R_CODE" = 0 ]; then color="$GREEN"; state="done"; else color="$RED"; state="$R_WORD"; fi
+    elif [ -f "$out/$role.blocked" ]; then
+      color="$YELLOW"; state="asks you"; more="$(cat "$out/$role.blocked" 2>/dev/null) (answer in its pane)"
+    else
+      since=$(cat "$out/.since-$role" 2>/dev/null || date +%s)
+      color="$CYAN"; state="works, $(took $(( $(date +%s) - since )))"
+      if ! supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null || true)"; then
+        color="$YELLOW"; state="unknown"; more="nothing watches this run any more; $INVOKE wait $role looks after it"
+      elif [ -f "$out/.checking-$role" ]; then more="check: $(cat "$out/.checking-$role" 2>/dev/null || true)"
+      elif cli=$(cat "$out/.view-$role" 2>/dev/null); then
+        more=$(render now "$cli" "$repo" < "$out/$role.events.jsonl" 2>/dev/null || true)
+      fi
+    fi
+    printf "  ${B}%-6s${NC}  ${color}%-14s${NC}  ${GRAY}%s · %s${NC}\n" "$role" "$state" "$harness" "$model"
+    [ -z "$more" ] || printf "          %s\n" "$more"
+  done < "$out/PANES.md"
+}
+
+# =====================================================================
 # `arkestra model [<role>] [[<harness>] <model>]` — change a LIVE team's worker
 # model without restarting. Workers are stateless per-dispatch (dispatch reads
 # harness/model from PANES.md each time), so rewriting PANES.md is enough — the
@@ -2625,6 +2687,15 @@ pick_model_for_harness() {
 cmd_set() {
   local role="${1:-}"
   case " $PRIORITY " in *" $role "*) :;; *) die "set <role>: one of $PRIORITY";; esac
+  if [ "${2:-}" = --effort ]; then
+    case "${3:-}" in low|medium|high|default) : ;; *) die "set $role --effort is low, medium, high or default" ;; esac
+    mkdir -p "$CONF_DIR"; touch "$CONF"
+    { awk -v r="$role" '!($1=="effort" && $2==r)' "$CONF"
+      [ "$3" = default ] || echo "effort $role $3"; } > "$CONF.tmp"
+    mv "$CONF.tmp" "$CONF"
+    printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} effort %s  ${DIM}(from the next task on)${NC}\n" "$role" "$3" >&2
+    return 0
+  fi
   ui_title "configure role" "$role"
 
   local current_harness current_model harness chosen
