@@ -124,6 +124,8 @@ What is special about some CLIs:
   lines are filtered out before they are saved.
 - **Kimi** reports errors only on stderr, and not that a command failed other than in its output.
 - **reasonix** gives its cost in yuan, unless it says otherwise, so only dollars are shown.
+- **Grok** ends a run as `cancelled` if it wanted to ask about a command. What it was is only
+  on stderr, so that line becomes the reason.
 
 ## What a result holds
 
