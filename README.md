@@ -245,7 +245,7 @@ closed to it, as far as its CLI has a sandbox that can do that:
 |------------------|--------------------------------------------------------------------------|
 | Codex            | closed, if its version has permission profiles (0.170 does; it is tried before each task) |
 | Grok             | closed on macOS. arkestra adds a profile named `arkestra` to `~/.grok/sandbox.toml` |
-| opencode, pi, agy, dsh, Kimi, Claude | closed on macOS. arkestra starts them inside the sandbox of the system |
+| opencode, pi, omp, agy, dsh, Kimi, Claude | closed on macOS. arkestra starts them inside the sandbox of the system |
 
 Private are SSH and GPG keys, the logins of AWS, Azure, Google Cloud and Kubernetes,
 `.netrc`, stored Git passwords, shell histories, and the logins, sessions and histories
@@ -277,7 +277,7 @@ to the lead: "ask the Architect". Commands take both, as in `arkestra dispatch a
 or `arkestra set git-operator`. Settings and file names use the short one.
 
 A harness is the agent CLI a role runs on. Any role can use any of them: codex,
-opencode, pi, agy, dsh, grok, kimi or claude.
+opencode, pi, omp, agy, dsh, grok, kimi or claude.
 
 ## Models and harnesses
 
@@ -532,6 +532,7 @@ own docs (`arkestra install` checks what's present):
 | `codex`    | arch / orchestrator | https://github.com/openai/codex                      |
 | `opencode` | coding (default)   | https://opencode.ai                                  |
 | `pi`       | impl/git (default) | https://pi.dev                                       |
+| `omp`      | any role           | https://omp.sh                                       |
 | `agy`      | logs (default)     | https://antigravity.google                           |
 | `dsh`      | any role           | https://github.com/deepseek-ai/deepseek-harness      |
 | `grok`     | any role           | https://docs.grok.com/build/overview                 |
@@ -541,7 +542,7 @@ own docs (`arkestra install` checks what's present):
 | `jq`       | steps in the pane (optional) | https://jqlang.org                         |
 | `gum`      | TUI (optional)     | https://github.com/charmbracelet/gum                 |
 
-About four of them:
+About five of them:
 
 - **`claude`** can lead the team and also work in it, on the same login:
   `arkestra set coding claude opus`. Both then use up the same plan. A worker follows your
@@ -554,6 +555,10 @@ About four of them:
   `grok update --legacy-stable` goes back. Grok judges by itself what is safe to run (its mode
   `auto`). If it wants to ask about a command, nobody can answer: the task fails, and the
   result names the command. With a model of your own instead of xAI's, it asks about most.
+- **`omp`** is oh my pi. It grew out of pi, but has settings, logins and models of its own. New
+  versions come almost daily, and some break things. Log in with `omp`, then `/login`, or put a
+  key like `OPENCODE_API_KEY` in the environment or in `~/.omp/.env`. Do not use a Claude plan
+  with it: Anthropic allows that only in its own apps.
 - **`dsh`** is DeepSeek's own agent, DeepSeek Harness. It is a developer preview, and its
   makers announce breaking changes. It needs `DEEPSEEK_API_KEY`, in the environment or in
   `~/.dsh/.env`, or a login saved in its Web UI (`dsh web`). Models of other providers
