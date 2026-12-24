@@ -223,6 +223,15 @@ EOF
   [ -z "$(render result kimi /ws < "$FIX/kimi.jsonl" | sed -n 4p)" ]      # it does not say
 }
 
+@test "the end of an attempt is not the end of oh my pi's run" {
+  local said='{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"SUMMARY: ok"}],"stopReason":"stop"}}'
+  local end='{"type":"agent_end","isTerminal":LAST,"messages":[{"role":"assistant","content":[],"stopReason":"stop"}]}'
+  run result omp <<< "$said"$'\n'"${end/LAST/false}"
+  [ "$output" = fail ] || { echo "$output"; false; }
+  run result omp <<< "$said"$'\n'"${end/LAST/false}"$'\n'"${end/LAST/true}"
+  [ "$output" = $'ok\nok' ] || { echo "$output"; false; }
+}
+
 @test "every CLI's reason for a failure is found" {
   local cli event want
   while IFS='|' read -r cli event want; do
@@ -235,6 +244,7 @@ pi|{"type":"agent_end","willRetry":false,"messages":[{"role":"assistant","conten
 dsh|{"type":"final","reason":{"kind":"error","error":{"code":"MISSING_CREDENTIAL","message":"no API key\nmore"}},"text":""}|no API key
 dsh|{"type":"final","reason":{"kind":"aborted"},"text":""}|stopped before it was finished
 dsh|{"type":"error","message":"unknown option"}|unknown option
+omp|{"type":"agent_end","isTerminal":true,"messages":[{"role":"assistant","content":[],"stopReason":"error","errorMessage":"429 5-hour usage limit reached."}]}|429 5-hour usage limit reached.
 claude|{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}|Not logged in · Please run /login
 claude|{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["it broke\nhere"]}|it broke
 claude|{"type":"result","subtype":"error_max_turns","is_error":true}|stopped before it was finished (error_max_turns)
