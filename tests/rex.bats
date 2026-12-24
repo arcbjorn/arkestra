@@ -361,6 +361,27 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   [[ "$output" == *"answered yes"* ]]
 }
 
+@test "the Claude lead hears of a question once, and then of the result" {
+  stub_worker 'msg=$(printf "Run npm install?" | base64)
+printf "\033]7501;state=blocked:app=fakecli:kind=permission:msg=%s\033\\" "$msg"
+read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: answered $a"'
+  launch_team "impl"
+  lead_hook "$WS" SessionStart
+  ARKESTRA_ORCH=claude ark dispatch impl "task"
+  run lead_hook "$WS" PostToolUse
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"WAITING FOR A HUMAN"*"Run npm install?"*"by itself"* ]] || { echo "$output"; false; }
+  # its turn ends: the next hook goes on from there, and has nothing new to say yet
+  lead_hook "$WS" Stop > "$FAKE_HOME/hook.log" 2>&1 &
+  local hook=$! rc=0
+  sleep 5
+  [ ! -s "$FAKE_HOME/hook.log" ] || { cat "$FAKE_HOME/hook.log"; false; }
+  type_in "$(pane_of impl)" "yes"
+  wait "$hook" || rc=$?
+  [ "$rc" = 2 ]
+  grep -q 'impl done  answered yes' "$FAKE_HOME/hook.log"
+}
+
 # 6s and not less: the prompt has to appear within it, also on a busy machine.
 @test "a prompt that is only visible on screen is recognized too" {
   stub_worker 'echo "Do you want to proceed? [y/N]"; read -r a; echo "SUMMARY: got $a"'
@@ -564,7 +585,7 @@ esac'
   [ -z "$(ls "$HOME/.local/state/arkestra/rex")" ]
   # with only the user's own session left there is nothing to offer
   run ark stop
-  [[ "$output" == *"no running sessions"* ]]
+  [[ "$output" == *"no running teams"* ]] || false
   session_live "$mine"
 }
 
