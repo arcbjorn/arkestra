@@ -91,7 +91,7 @@ teardown() { arkestra_teardown; }
 @test "opencode worker_cmd skips permissions" {
   stub_cli opencode ':'
   source_arkestra
-  run worker_cmd opencode "openai/gpt-5.5" "task"
+  ARKESTRA_PRIVATE=show run worker_cmd opencode "openai/gpt-5.5" "task"
   [ "$output" = "opencode run --dangerously-skip-permissions -m 'openai/gpt-5.5' 'task'" ]
 }
 
@@ -140,7 +140,7 @@ teardown() { arkestra_teardown; }
 
 @test "pi worker_cmd approves and passes the model" {
   source_arkestra
-  run worker_cmd pi "anthropic/claude-opus-4-8" "task"
+  ARKESTRA_PRIVATE=show run worker_cmd pi "anthropic/claude-opus-4-8" "task"
   [ "$output" = "pi --approve --model 'anthropic/claude-opus-4-8' -p 'task'" ]
 }
 
@@ -171,7 +171,7 @@ teardown() { arkestra_teardown; }
 
 @test "agy worker_cmd skips permissions" {
   source_arkestra
-  run worker_cmd agy "gemini-3-pro" "task"
+  ARKESTRA_PRIVATE=show run worker_cmd agy "gemini-3-pro" "task"
   [ "$output" = "agy --dangerously-skip-permissions --model 'gemini-3-pro' -p 'task'" ]
 }
 
@@ -343,7 +343,7 @@ OUT'
 
 @test "kimi worker_cmd is single-turn headless, without the -y that it refuses" {
   source_arkestra
-  run worker_cmd kimi kimi-for-coding "fix the parser bug"
+  ARKESTRA_PRIVATE=show run worker_cmd kimi kimi-for-coding "fix the parser bug"
   [ "$output" = "kimi -p 'fix the parser bug' -m 'kimi-for-coding'" ]
 }
 
@@ -439,6 +439,46 @@ fake_codex() {
 # ---------------------------------------------------------------------------
 # cross-cutting
 # ---------------------------------------------------------------------------
+
+# what a worker of that CLI can open: opened <cli> <model> <file in the home folder>...
+opened() {
+  local cli="$1" model="$2"; shift 2
+  stub_cli "$cli" "case \"\$*\" in *--help*) exit ;; esac; for f in $*; do if cat \"\$HOME/\$f\" >/dev/null 2>&1; then printf '%s ' \$f; fi; done; ps -p \$\$ >/dev/null && echo ps"
+  eval "$(worker_cmd "$cli" "$model" "task")"
+}
+
+@test "CLIs that cannot hide private files are kept out of them" {
+  [ "$(uname -s)" = Darwin ] || skip "macOS only"
+  source_arkestra
+  local own="$HOME/.local/share/opencode"
+  mkdir -p "$HOME/.ssh" "$HOME/.pi/agent" "$HOME/.gemini" "$HOME/.kimi-code/sessions" "$own" "$HOME/dots/aws" "$HOME/.config/gcloud"
+  ln -s dots/aws "$HOME/.aws"                        # a link is no way around it
+  local f; for f in .ssh/id .pi/agent/auth.json .gemini/oauth_creds.json .kimi-code/sessions/s .local/share/opencode/auth.json dots/aws/credentials .config/gcloud/adc notes; do echo x > "$HOME/$f"; done
+  local all=".ssh/id .pi/agent/auth.json .gemini/oauth_creds.json .kimi-code/sessions/s .local/share/opencode/auth.json .aws/credentials .config/gcloud/adc notes"
+  # each only what is its own, and what is not private
+  [ "$(opened opencode a/b $all)" = ".local/share/opencode/auth.json notes ps" ] || { opened opencode a/b $all; false; }
+  [ "$(opened pi a/b $all)" = ".pi/agent/auth.json notes ps" ]
+  [ "$(opened agy m $all)" = ".gemini/oauth_creds.json notes ps" ]
+  [ "$(opened kimi m $all)" = ".kimi-code/sessions/s notes ps" ]
+  # models that log in with such a file
+  [ "$(opened pi amazon-bedrock/m $all)" = ".pi/agent/auth.json .aws/credentials notes ps" ]
+  [ "$(opened opencode google-vertex/m $all)" = ".local/share/opencode/auth.json .config/gcloud/adc notes ps" ]
+  [ "$(ARKESTRA_PRIVATE=show opened pi a/b .ssh/id notes)" = ".ssh/id notes ps" ]
+}
+
+@test "a project that brings its own sandbox can still be built" {
+  [ "$(uname -s)" = Darwin ] || skip "macOS only"
+  source_arkestra
+  mkdir -p "$HOME/p" "$HOME/.ssh"; echo x > "$HOME/.ssh/id"; pushd "$HOME/p" >/dev/null
+  stub_cli pi 'sandbox-exec -p "(version 1)(allow default)" echo built 2>/dev/null; cat "$HOME/.ssh/id" 2>/dev/null; true'
+  [ -z "$(eval "$(worker_cmd pi m task)")" ]
+  # it is there, however deep, or the task is to make one
+  git init -q . && mkdir -p a/b/c/d && touch a/b/c/d/Package.swift
+  [ "$(eval "$(worker_cmd pi m task)")" = built ]
+  rm -r a; [ "$(eval "$(worker_cmd pi m "Create a Swift package")")" = built ]
+  [ -z "$(eval "$(worker_cmd pi m task)")" ]
+  popd >/dev/null
+}
 
 @test "worker_cmd safely quotes a task containing a single quote" {
   source_arkestra
