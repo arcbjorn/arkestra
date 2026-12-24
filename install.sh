@@ -114,8 +114,6 @@ printf "\n${BLUE}agent CLIs${NC} (install via their own docs if missing):\n"
 check_cli() {  # name  hint
   if command -v "$1" >/dev/null 2>&1; then ok "$1"; else miss "$1  ${GRAY}-> $2${NC}"; fi
 }
-# claude is not a worker harness (it orchestrates), so it is checked explicitly.
-check_cli claude "https://docs.claude.com/claude-code  (default orchestrator)"
 for h in $ALL_HARNESSES; do
   check_cli "$h" "$(install_hint_for "$h")"
 done
