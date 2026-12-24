@@ -865,7 +865,8 @@ kill "$clock" 2>/dev/null; wait "$clock" 2>/dev/null
 result=$(render result < "$out/$role.events.jsonl" 2>/dev/null) || result=fail
 sum=$(printf '%s\n' "$result" | sed -n 2p)
 ran=$(printf '%s\n' "$result" | sed -n 3p)
-printf '%s\n' "$result" | sed 1,3d > "$out/$role.answer.md"
+printf '%s\n' "$result" | sed -n 4p > "$out/.tokens-$role"
+printf '%s\n' "$result" | sed 1,4d > "$out/$role.answer.md"
 case "$ec:$result" in
   0:ok*) : ;;
   0:*)   ec=1 ;;                                   # it says so itself, or never answered
@@ -886,7 +887,7 @@ EOF
 # once it is certain that there will be a next one.)
 new_view() {
   local f
-  for f in "$1".out.raw "$1".err "$1".events.jsonl "$1".answer.md "$1".check ".sum-$1" ".view-$1" ".facts-$1" ".checking-$1"
+  for f in "$1".out.raw "$1".err "$1".events.jsonl "$1".answer.md "$1".check ".sum-$1" ".view-$1" ".facts-$1" ".checking-$1" ".tokens-$1"
   do rm -f "${2:?}/$f"; done
   [ -z "${3:-}" ] || printf '%s\n' "$3" > "$2/.view-$1"
 }
@@ -2714,7 +2715,7 @@ keep_run() {
   local n f
   n=$(cat "$2/.log-$1" 2>/dev/null) && [ -d "$2/log/$n" ] && [ -f "$2/$1.done" ] || return 0
   for f in "done" out answer.md check; do [ ! -f "$2/$1.$f" ] || cp "$2/$1.$f" "$2/log/$n/$f" || true; done
-  cp "$2/.ended-$1" "$2/log/$n/ended" 2>/dev/null || true
+  for f in ended tokens; do cp "$2/.$f-$1" "$2/log/$n/$f" 2>/dev/null || true; done
 }
 # runs <out> <total only?> — the list, or its last line. One awk for all of it, as a long
 # day has a hundred runs.
@@ -2727,7 +2728,7 @@ runs() {
   done
   for n in $(run_list "$1"); do
     [ "$n" -gt "$before" ] || continue
-    for r in who task ended "done" out; do [ ! -s "$1/log/$n/$r" ] || files="$files $n/$r"; done
+    for r in who task ended "done" tokens; do [ ! -s "$1/log/$n/$r" ] || files="$files $n/$r"; done
   done
   [ -n "$files" ] || return 0
   # shellcheck disable=SC2086
@@ -2751,7 +2752,7 @@ runs() {
                      else if (/^changed: [0-9]/) { sub(/^changed: /, ""); sub(/:.*/, ""); changed[n] = $0 }
                      else if (/^committed: /) changed[n] = $0
                      else if (/^check: FAILED/) checked[n] = 1 }
-    what == "out" && /^  [A-Z][A-Z ]*  [0-9].* [0-9.]+[kM]? tokens/ { t = $0; sub(/ tokens.*/, "", t); sub(/.* /, "", t); tokens[n] = t }
+    what == "tokens" { used += $0 }
     END {
       for (i = 1; i <= runs; i++) {
         n = order[i]; s = sum[n]; c = code[n]; end = ended[n]; word = ""
@@ -2762,7 +2763,6 @@ runs() {
         if (end == "") end = who[n, 5]
         time = end - who[n, 5]; if (time < 0) time = 0
         all += time
-        t = tokens[n]; m = t ~ /M/ ? 1000000 : t ~ /k/ ? 1000 : 1; sub(/[kM]/, "", t); used += t * m
         if (total) continue
         printf "  %s%3d%s  %s  %s%-6s%s  %-7s  %s%s %s\n", gray, n, nc, who[n, 6], bold, who[n, 1], nc, took(time), mark, nc, short(task[n], 78)
         s = short(word s, 100); if (changed[n] != "") s = s (s == "" ? "" : " · ") changed[n]
