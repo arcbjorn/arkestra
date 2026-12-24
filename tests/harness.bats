@@ -154,6 +154,53 @@ teardown() { arkestra_teardown; }
 }
 
 # ---------------------------------------------------------------------------
+# omp: oh my pi
+# ---------------------------------------------------------------------------
+
+@test "omp lists the models it has a login for, and takes them with a level" {
+  stub_cli omp '[ "$*" = "models --json" ] && echo "{\"models\":[{\"provider\":\"go\",\"id\":\"kimi-k3\",\"selector\":\"go/kimi-k3\"},{\"selector\":\"zai/glm-5\"}]}"'
+  source_arkestra
+  run list_models_for omp
+  [ "$output" = $'go/kimi-k3\nzai/glm-5' ] || { echo "$output"; false; }
+  valid_for omp go/kimi-k3 || false
+  valid_for omp go/kimi-k3:high || false
+  refute valid_for omp go/kimi
+  refute valid_for omp kimi-k3
+}
+
+@test "omp default model comes from its settings" {
+  source_arkestra
+  [ -z "$(default_for omp)" ]
+  mkdir -p "$FAKE_HOME/.omp/agent"
+  printf 'theme:\n  default: dark\nmodelRoles:\n  smol: a/b\n  default: "go/kimi-k3"\n' > "$FAKE_HOME/.omp/agent/config.yml"
+  [ "$(default_for omp)" = go/kimi-k3 ]
+}
+
+@test "omp asks nobody, keeps no session and gets arkestra's settings" {
+  stub_cli omp 'printf "%s\n" "$@"'
+  source_arkestra
+  run eval "$(EFFORT=xhigh ARKESTRA_PRIVATE=show worker_cmd omp "a/b" "-fix 'it'")"
+  [ "$output" = "-p
+--no-session
+--no-title
+--auto-approve
+--config
+$(self_dir)/omp.yml
+--model
+a/b
+--thinking
+xhigh
+--
+-fix 'it'" ] || { echo "$output"; false; }
+  [ -s "$(self_dir)/omp.yml" ]
+  # as events: the exit code is its own, and the endless repeats are left out
+  stub_cli omp 'echo "{\"type\":\"message_update\"}"; echo "$*"; exit 3'
+  run eval "$(ARKESTRA_PRIVATE=show harness_spec omp events "'m'" "'t'")"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"--mode json"* && "$output" != *message_update* ]] || { echo "$output"; false; }
+}
+
+# ---------------------------------------------------------------------------
 # agy
 # ---------------------------------------------------------------------------
 
