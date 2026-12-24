@@ -481,7 +481,7 @@ harness_spec() {
   pi:events)  echo "( set -o pipefail; $(fence .pi "$m" "$t")pi --approve --mode json --model $m$(effort_flag pi "$m") -p $t \
     | grep --line-buffered -vE '^.\"type\":\"(message_update|tool_execution_update)\"' )" ;;
   pi:effort)  echo "--thinking $m" ;;
-  pi:install) echo "pi CLI  (impl/git roles)" ;;
+  pi:install) echo "npm i -g @earendil-works/pi-coding-agent  (impl/git roles)" ;;
 
   # ---- agy ---------------------------------------------------------------
   agy:models)  ask_cli agy models ;;
