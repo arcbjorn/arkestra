@@ -49,7 +49,8 @@ answer follows in full, or the name of the file it is in
   `.agent-out/<role>.check`), or it says itself that it is "NOT DONE", and why.
 
 Do not poll panes while a worker is running. Use `wait` as the coordination
-primitive; `{{INVOKE}} status` is for when the user asks how it is going. After the
+primitive; `{{INVOKE}} status` is for when the user asks how it is going, and
+`{{INVOKE}} log` lists every task so far with its result, also if you lost track. After the
 worker finishes, inspect `.agent-out/<role>.out` when the result is insufficient or
 risky, or you need to diagnose failure.
 
