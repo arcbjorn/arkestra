@@ -8,6 +8,7 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [The step view](#the-step-view)
 - [What a result holds](#what-a-result-holds)
 - [Handing a task on](#handing-a-task-on)
+- [The map (experimental)](#the-map-experimental)
 - [Telling a hang from work](#telling-a-hang-from-work)
 - [On Rex](#on-rex)
 - [On tmux](#on-tmux)
@@ -19,10 +20,10 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [Tests](#tests)
 - [Portability rules](#portability-rules)
 
-Everything is in `arkestra.sh`, except the step view's layout, which is in `render.jq`, and
-two files with settings for one run: `dsh.yml` passes the model and the effort on to `dsh`, which
-has no options for them, and adds OpenCode Go; `omp.yml` keeps oh my pi from trying for minutes
-and from moving long commands to the background.
+Everything is in `arkestra.sh`, except the step view's layout, which is in `render.jq`, that of
+the experimental map, which is in `map.jq`, and two files with settings for one run: `dsh.yml`
+passes the model and the effort on to `dsh`, which has no options for them, and adds OpenCode Go;
+`omp.yml` keeps oh my pi from trying for minutes and from moving long commands to the background.
 Names in `code font` below are functions.
 
 ## One task, step by step
@@ -57,6 +58,7 @@ In the workspace, one folder per team. The contract that both multiplexers share
 | `<role>.check`                                | what the check printed                         |
 | `<role>.out`                                  | the worker's output as plain text: its steps and answer, or whatever its CLI prints |
 | `log/<number>/`                               | a run of its own: `task`, `who`, and copies of the files above |
+| `PLAN`                                        | the parts of the goal, if the lead was asked for a [map](#the-map-experimental) |
 
 Working files, for debugging only:
 
@@ -83,6 +85,7 @@ Working files, for debugging only:
 | `.sup-<role>`      | both        | process ID of the watchdog                            |
 | `.log-<role>`      | both        | the number of the role's last run in `log/`           |
 | `.log-before`      | both        | the last number of the team before this one           |
+| `.log-plan`        | both        | the last number before the goal in `PLAN`             |
 | `.ended-<role>`    | both        | when the last run ended                               |
 | `.tokens-<role>`   | both        | how many tokens it used, if its CLI tells             |
 | `.procs-<role>`    | both        | the processes of the current run, each with its start time |
@@ -190,6 +193,33 @@ lead. `mkdir` hands out the numbers, so two dispatches at once cannot get the sa
 
 `runs` makes the list with a single `awk` over all folders. Tokens are read from the last
 line of the step view, so a CLI that shows its own output has none.
+
+## The map (experimental)
+
+`arkestra map` shows the parts of a goal and how each is doing. It is an experiment, so it is
+kept apart: it is not in the help, the lead's briefs do not mention it, and it only reads what
+the runs leave anyway. `project.bats` checks the first two. To drop it, delete `map.jq`,
+`map.bats`, the section in `arkestra.sh`, and the few lines that call it: in `main`,
+`cmd_dispatch` and `launch`.
+
+- **The lead adds two things**: `PLAN` (`map_plan` checks and saves it), and a line
+  `PART <id>` in each task, which `new_run` keeps with the task. `map_hint` tells it if a task
+  has none, but dispatches anyway: a picture is no reason to stop work.
+- **A plan knows where it begins** (`.log-plan`), so a part does not inherit the results of an
+  earlier goal that used the same ID. The same goal line again is a change of the plan, another
+  one is a new plan. `launch` removes both files.
+- **`map_facts` collects, `map.jq` judges and draws.** Every line of the files that count goes
+  in as `<file> <line number> <text>`, the whole picture comes out. Nothing is kept in between.
+- **No state is anybody's word** (`judge`). A part is done if its check has passed in the last
+  run that changed one of its files, or in a later one, whoever's task that was.
+- **Where a box stands depends on the plan and the pane only**, never on what happens, so that
+  nothing jumps while somebody looks.
+- **An arrow that could be misread is worse than none.** `tracks` counts what makes the arrows
+  between two layers hard to read; from 50 on, one of them seems to go where another one goes,
+  and that drawing is not used. If neither shape is left, the parts are a list.
+- **The pane** (`map_live`) looks once a second, and draws if something is different. The clock
+  makes it different every second while somebody works. Each picture is written over the last
+  one in one go, so that nothing flickers.
 
 ## Telling a hang from work
 
@@ -443,6 +473,7 @@ either into the short one. A command that takes a role runs it through `role_id`
 | `cleanup.bats`     | what `stop` deletes and what it keeps, in real git repos            |
 | `integration.bats` | whole runs on a real tmux server                                   |
 | `rex.bats`         | whole runs on a real Rex server                                    |
+| `map.bats`         | the experimental map: states, plans, pictures; `arrows.jq` follows the arrows in made-up plans |
 | `project.bats`     | portability, docs that match the code, the commit hook             |
 
 Git, tmux and Rex are the real ones, because the mistakes that matter are invisible with
