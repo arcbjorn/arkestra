@@ -77,12 +77,15 @@ def changed($old; $new):
 # ---- one translator per CLI ----------------------------------------------------
 # Each turns one event of its CLI into any number of these:
 #   {k: "say", text}                  a whole message        {k: "chunk", text}   a piece of one
-#   {k: "start", id, verb, label}     a step begins; "all": the command, uncut
+#   {k: "start", id, verb, label}     a step begins; "all": the command, uncut; "did": what an
+#                                     edit will have done, {file, add, del}; "ago": seconds since then
 #   {k: "end", id, ok, word, why, file, add, del}            ... and ends
+#   {k: "busy"} {k: "idle"}           something runs, but the CLI says what only afterwards
 #   {k: "step", verb, label, word, ok, file}                 a step that is already over
 #   {k: "note", text, bad}            worth a dim line; bad: the reason, if nothing follows
 #   {k: "fatal", text}                the run failed
-#   {k: "usage", tokens, cost}        so far, in total       {k: "done"}          the run finished
+#   {k: "usage", tokens, cost}        so far, in total; "more": to be added
+#   {k: "done"}                       the run finished
 
 def plan($done; $all; $next): {k: "step", verb: "plan", word: "", ok: true,
   at: "\([$done + 1, $all] | min)/\($all)", label: (if $done >= $all then "\($all)/\($all)  all done" else "\($done + 1)/\($all)  \($next // "" | flat)" end)};
@@ -266,7 +269,7 @@ def settle: if (.chunks | test("\\S")) then .chunks as $c | .chunks = "" | messa
 def quick($v): $v | among(["edit", "write", "del", "plan"]);
 def begin($e):
   settle | release | .noted = null | .said = true | worked($e)
-  | if quick($e.verb) and $e.id != "now" then .running[$e.id] = {verb: $e.verb, label: ($e.label // "" | cut(room; $e.verb)), since: .t} else
+  | if quick($e.verb) and $e.id != "now" then .running[$e.id] = {verb: $e.verb, label: ($e.label // "" | cut(room; $e.verb)), since: .t, did: $e.did} else
   ($e.label // "" | cut((if $e.verb == "read" then $cols - gutter - 1 else room end); $e.verb)) as $label
   | if ($e.verb | among(["read", "find", "list"])) and .open.verb? == $e.verb and (.open.names | index($label)) != null then .
     elif $e.verb == "read" and .open.verb? == "read" and .open.used + 2 + ($label | length) < $cols
@@ -275,8 +278,10 @@ def begin($e):
       | .open = {id: $e.id, verb: $e.verb, used: (gutter + ($label | length)), label: $label, names: [$label]} end
   | .running[$e.id] = {verb: $e.verb, label: $label, since: .t} end;
 
-def finish($e):
-  if .running[$e.id] == null and ($e.label // "") == "" then . else      # it never began here
+def finish($end):
+  .running[$end.id] as $r
+  | ($end | if .ok then . + ($r.did // {}) else . end) as $e
+  | if .running[$e.id] == null and ($e.label // "") == "" then . else      # it never began here
   (.running[$e.id] // {verb: $e.verb, label: ($e.label // "" | cut(room)), since: .t}) as $r
   | .running |= del(.[$e.id])
   | (.t - $r.since | dur) as $took
@@ -339,13 +344,14 @@ def step($e):
   tracked($e) |
   if $e.k == "chunk" then .chunks += $e.text
   elif $e.k == "say" then settle | message($e.text)
-  elif $e.k == "start" then begin($e)
+  elif $e.k == "start" then .t as $t | .t = ([.t - ($e.ago // 0), 0] | max) | begin($e) | .t = $t
   elif $e.k == "end" then finish($e)
   elif $e.k == "step" then
     begin($e + {id: "now"}) | .running |= del(.now) | if $e.file then .files[$e.file] = true else . end
     | put((if ($e.word // "") != "" then (" " * ([room - ($e.label | cut(room) | length), 0] | max) // "") + " " + paint(if $e.ok then "38;5;2" else "38;5;1" end; $e.word) else "" end) + "\n") | .open = null
   elif $e.k == "note" then settle | close | put("  " + ($e.text | flat | cut($cols - 3) | dim) + "\n") | if $e.bad then .noted = ($e.text | flat) else . end
   elif $e.k == "fatal" then settle | .fatal = $e.text
+  elif $e.k == "usage" and $e.more then .tokens += $e.tokens | if ($e.cost // 0) > 0 then .cost += $e.cost else . end
   elif $e.k == "usage" then settle | .tokens = $e.tokens | .cost = ($e.cost // null)
   elif $e.k == "done" then .done = true
   else . end
@@ -365,10 +371,14 @@ if $mode == "view" then
 else
   # Both are asked about runs of any length, one of them again and again, so they skip
   # what the view needs: a model's thoughts are most of the lines and say nothing here.
-  def events: inputs | select(startswith("{\"type\":\"thought\"") | not) | try (fromjson | translate) catch empty;
+  def events: inputs
+    | select(startswith("{\"type\":\"thought\"") | not)
+    | try (fromjson | translate) catch empty;
   if $mode == "state" then
-    reduce (events | select(.k == "start" or .k == "end")) as $e ({};
-      if $e.k == "end" then del(.[$e.id]) elif $e.verb | among(["run", "tool", "web"]) then .[$e.id] = $e.label else . end)
+    reduce (events | select(.k | among(["start", "end", "busy", "idle"]))) as $e ({};
+      if $e.k == "busy" then .busy = "a step that \($cli) names only when it is over"
+      elif $e.k == "idle" then del(.busy)
+      elif $e.k == "end" then del(.[$e.id]) elif $e.verb | among(["run", "tool", "web"]) then .[$e.id] = $e.label else . end)
     | [.[]] | .[0] // empty | cut(200)
   elif $mode == "now" then
     reduce (events | select(.k == "start" or .k == "step")) as $e (""; $e.verb + " " + ($e.label // "")) | select(. != "") | cut(60) + "\n"
