@@ -463,8 +463,8 @@ harness_spec() {
   opencode:models)  ask_cli opencode models ;;
   opencode:default) opencode_default ;;
   opencode:valid)   ask_cli opencode models | grep -qx "$m" ;;
-  opencode:worker)  echo "opencode run$(opencode_own) --dangerously-skip-permissions -m $m $t" ;;
-  opencode:events)  echo "opencode run$(opencode_own) --dangerously-skip-permissions --format json -m $m $t" ;;
+  opencode:worker)  echo "$(fence .local/share/opencode "$m" "$t")opencode run$(opencode_own) --dangerously-skip-permissions -m $m $t" ;;
+  opencode:events)  echo "$(fence .local/share/opencode "$m" "$t")opencode run$(opencode_own) --dangerously-skip-permissions --format json -m $m $t" ;;
   opencode:install) echo "https://opencode.ai  (coding role)" ;;
 
   # ---- pi ----------------------------------------------------------------
@@ -475,9 +475,9 @@ harness_spec() {
   pi:valid)   ask_cli pi --list-models | awk -v m="$m" '
                 BEGIN { t=m; sub(/:(off|minimal|low|medium|high|xhigh|max)$/, "", t) }
                 NR > 1 && ($2==m || $2==t || $1"/"$2==m || $1"/"$2==t) { f=1 } END { exit !f }' ;;
-  pi:worker)  echo "pi --approve --model $m$(effort_flag pi "$m") -p $t" ;;
+  pi:worker)  echo "$(fence .pi "$m" "$t")pi --approve --model $m$(effort_flag pi "$m") -p $t" ;;
   # for every piece of an answer or of output pi repeats all that came before it
-  pi:events)  echo "( set -o pipefail; pi --approve --mode json --model $m$(effort_flag pi "$m") -p $t \
+  pi:events)  echo "( set -o pipefail; $(fence .pi "$m" "$t")pi --approve --mode json --model $m$(effort_flag pi "$m") -p $t \
     | grep --line-buffered -vE '^.\"type\":\"(message_update|tool_execution_update)\"' )" ;;
   pi:effort)  echo "--thinking $m" ;;
   pi:install) echo "pi CLI  (impl/git roles)" ;;
@@ -486,8 +486,8 @@ harness_spec() {
   agy:models)  ask_cli agy models ;;
   agy:default) agy_default ;;
   agy:valid)   command -v agy >/dev/null 2>&1 ;;              # agy takes any label
-  agy:worker)  echo "agy --dangerously-skip-permissions$(agy_model "$m") -p $t" ;;
-  agy:events)  echo "agy --dangerously-skip-permissions$(agy_model "$m") --output-format stream-json -p $t" ;;
+  agy:worker)  echo "$(fence .gemini "$m" "$t")agy --dangerously-skip-permissions$(agy_model "$m") -p $t" ;;
+  agy:events)  echo "$(fence .gemini "$m" "$t")agy --dangerously-skip-permissions$(agy_model "$m") --output-format stream-json -p $t" ;;
   agy:effort)  echo "--effort $m" ;;
   agy:install) echo "curl -fsSL https://antigravity.google/cli/install.sh | bash  (logs role)" ;;
 
@@ -535,8 +535,8 @@ harness_spec() {
                   | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
   kimi:valid)   harness_spec kimi models | grep -qx "$m" ;;
   # -p runs one prompt and approves every action by itself; it refuses to run with -y.
-  kimi:worker)  echo "kimi -p $t -m $m" ;;
-  kimi:events)  echo "kimi --output-format stream-json -p $t -m $m" ;;
+  kimi:worker)  echo "$(fence .kimi-code "$m" "$t")kimi -p $t -m $m" ;;
+  kimi:events)  echo "$(fence .kimi-code "$m" "$t")kimi --output-format stream-json -p $t -m $m" ;;
   kimi:install) echo "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash  (any role; then /login)" ;;
 
   # ---- unknown harness ---------------------------------------------------
@@ -589,13 +589,60 @@ suggest_for() { list_models_for "$1" | head -6 | sed 's/^/      /'; }
 # searching the transcripts of other agents, so keys, logins, histories and
 # transcripts are off limits. Not the agents' whole folders: Grok takes instructions
 # and skills from ~/.claude, Codex its own from ~/.codex.
-# Only for CLIs whose own sandbox can do it. ARKESTRA_PRIVATE=show turns it off.
+# Codex and Grok have a sandbox that can do it, the others get one (fence).
+# ARKESTRA_PRIVATE=show turns it off.
 PRIVATE=".ssh .gnupg .aws .azure .kube .config/gcloud .netrc .git-credentials .password-store
   .zsh_history .bash_history .local/share/fish/fish_history
   .claude/projects .claude/file-history .claude/paste-cache .claude/uploads .claude/history.jsonl .claude/.credentials.json
   .codex/sessions .codex/archived_sessions .codex/history.jsonl .codex/auth.json
-  .grok/sessions .grok/auth.json .gemini/oauth_creds.json .gemini/tmp .local/share/opencode
-  .pi/agent/sessions .pi/agent/auth.json .kimi-code/sessions .kimi-code/credentials .kimi-code/oauth"
+  .grok/sessions .grok/auth.json .gemini/oauth_creds.json .gemini/tmp
+  .gemini/antigravity-cli/conversations .gemini/antigravity-cli/conversation_summaries.db
+  .gemini/antigravity-cli/brain .gemini/antigravity-cli/history.jsonl .local/share/opencode
+  .pi/agent/sessions .pi/agent/auth.json .reasonix/.env .reasonix/projects
+  .kimi-code/sessions .kimi-code/credentials .kimi-code/oauth .kimi-code/user-history"
+
+# real_path <path> — without links. The system's sandbox knows files only by that name, and
+# would let everything through for a rule about a link.
+real_path() {
+  local f="$1" to i=0
+  while [ -L "$f" ] && [ "$i" -lt 20 ]; do
+    i=$((i+1)); to=$(readlink "$f")
+    case "$to" in /*) f="$to" ;; *) f="$(dirname "$f")/$to" ;; esac
+  done
+  if [ -d "$f" ]; then ( cd "$f" && pwd -P )
+  elif [ -d "$(dirname "$f")" ]; then printf '%s/%s\n' "$(cd "$(dirname "$f")" && pwd -P)" "$(basename "$f")"
+  else printf '%s\n' "$f"; fi
+}
+
+# fence <folder> <model> <task> — what goes in front of a CLI that has no sandbox for this, so that it
+# and all it starts cannot open private files. <folder> is the CLI's own, which it needs.
+# macOS only: Linux would take bubblewrap, which was not tested.
+fence() {
+  local f part at rest home rules="" free top
+  [ "${ARKESTRA_PRIVATE:-hide}" != show ] && [ -x /usr/bin/sandbox-exec ] || return 0
+  home=$(real_path "$HOME")
+  case "$home" in *[\"\\]*) return 0 ;; esac
+  for f in $PRIVATE; do
+    case "$f" in "$1"/*|"$1") continue ;; esac
+    case "$2:$f" in *bedrock*:.aws|*vertex*:.config/gcloud) continue ;; esac      # such a model logs in there
+    # a link anywhere on the way? Looking costs nothing, resolving each path would
+    at="$HOME"; rest="$f/"; part=""
+    while [ -n "$rest" ]; do
+      at="$at/${rest%%/*}"; rest="${rest#*/}"
+      if [ -L "$at" ]; then part=$(real_path "$HOME/$f"); break; fi
+    done
+    rules="$rules (subpath \"${part:-$home/$f}\")"
+  done
+  # ps has special rights, with which nothing starts in a sandbox; it opens no files. Swift
+  # and Xcode bring a sandbox of their own, and one does not start inside another. The task
+  # counts too: it may be to start such a project.
+  free="(literal \"/bin/ps\")"; top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  case "$3$(git -C "$top" ls-files -co --exclude-standard -- '*Package.swift' '*.pbxproj' 2>/dev/null | head -n 1)" in
+    *[Ss]wift*|*[Xx]code*|*.pbxproj*) free="$free (literal \"/usr/bin/sandbox-exec\")" ;;
+  esac
+  rules="(version 1)(allow default)(deny file-read* file-write*$rules)(allow process-exec (with no-sandbox) $free)"
+  printf 'sandbox-exec -p %s ' "$(shquote "$rules")"
+}
 
 # codex_access — the flags for a Codex worker: write in the workspace, not outside, and
 # do not read the above. Permission profiles are new in Codex, so this one is tried
