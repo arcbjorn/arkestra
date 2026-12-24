@@ -68,11 +68,14 @@ Runs on macOS (its stock bash 3.2 is fine) and Linux.
 In the git repository you want to work on:
 
 ```bash
-arkestra                         # default roles: coding arch git
-arkestra arch coding impl logs git       # all roles
+arkestra                                 # the whole team, all five roles
+arkestra arch coding git                 # only these
 arkestra --name api coding impl          # a named team (run several at once)
 ark coding git --start                   # short alias; launch and jump straight in
 ```
+
+Without names, a role is left out if its CLI is missing or does not offer the model, and
+the table says so. An idle worker is only a shell: it uses no tokens until it gets a task.
 
 Pick the workspace, confirm the pre-flight table, and open the team: it is a new
 session in Rex's session list, or a tmux session to attach to (`--start` takes
