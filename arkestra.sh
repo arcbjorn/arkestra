@@ -1231,7 +1231,7 @@ probe() {
   # shellcheck disable=SC2086
   [ -z "$ASKING" ] || wait $ASKING 2>/dev/null || true
   ui_title "pre-flight"
-  printf "    ${GRAY}${B}%-6s  %-9s  %-26s  %s${NC}\n" ROLE HARNESS MODEL SOURCE >&2
+  printf "    ${GRAY}${B}%-12s  %-9s  %-26s  %s${NC}\n" ROLE HARNESS MODEL SOURCE >&2
   for r in $roles; do
     local harness model src
     harness=$(harness_for "$r")            # --flag > conf > default_harness
@@ -1240,12 +1240,12 @@ probe() {
     elif model=$(conf_get "$r"); [ -n "$model" ]; then src="config"
     else model=$(default_for "$harness"); src="cli"; fi
     if valid_for "$harness" "$model"; then
-      printf "  ${GREEN}●${NC} ${B}%-6s${NC}  ${CYAN}%-9s${NC}  %-26s  ${DIM}%s${NC}\n" \
-        "$r" "$harness" "$model" "$src" >&2
+      printf "  ${GREEN}●${NC} ${B}%-12s${NC}  ${CYAN}%-9s${NC}  %-26s  ${DIM}%s${NC}\n" \
+        "$(role_name "$r")" "$harness" "$model" "$src" >&2
       eval "RESOLVED_$r=\"\$model\""; eval "RESOLVED_H_$r=\"\$harness\""
     else
-      printf "  ${RED}●${NC} ${B}%-6s${NC}  ${CYAN}%-9s${NC}  ${RED}%-26s${NC}  ${DIM}%s${NC}\n" \
-        "$r" "$harness" "$model" "$src" >&2
+      printf "  ${RED}●${NC} ${B}%-12s${NC}  ${CYAN}%-9s${NC}  ${RED}%-26s${NC}  ${DIM}%s${NC}\n" \
+        "$(role_name "$r")" "$harness" "$model" "$src" >&2
       printf "    ${YELLOW}↳ not available for %s. try:${NC} %s\n" \
         "$harness" "$(list_models_for "$harness" | head -3 | tr '\n' ' ')" >&2
       blocked=1
