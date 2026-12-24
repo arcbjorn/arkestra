@@ -462,7 +462,7 @@ harness_spec() {
   opencode:models)  ask_cli opencode models ;;
   opencode:default) opencode_default ;;
   opencode:valid)   ask_cli opencode models | grep -qx "$m" ;;
-  opencode:worker)  echo "opencode run --dangerously-skip-permissions -m $m $t" ;;
+  opencode:worker)  echo "opencode run$(opencode_own) --dangerously-skip-permissions -m $m $t" ;;
   opencode:install) echo "https://opencode.ai  (coding role)" ;;
 
   # ---- pi ----------------------------------------------------------------
@@ -667,6 +667,10 @@ opencode_default() {
       | head -1 | sed -E 's/.*"model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/'
   fi
 }
+
+# opencode_own — since version 2 the work is done by a background service that all opencode
+# windows share. It goes on after the worker is gone, so ours gets a server of its own.
+opencode_own() { if opencode run --help 2>/dev/null </dev/null | grep -q -e --standalone; then printf ' --standalone'; fi; }
 
 # agy stores no user default, but logs the selected model label on each run.
 # Read the newest cli log; fall back to "agy default".
