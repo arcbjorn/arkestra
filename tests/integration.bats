@@ -12,7 +12,7 @@
 # The agent CLIs are stubbed, so nothing here needs claude/codex/pi installed and
 # no model is ever called. tmux itself is real; the tests skip without it.
 #
-# shards: 14
+# shards: 16
 
 load helpers
 
@@ -75,11 +75,129 @@ launch_team() {
   [ "$status" -eq 0 ]
 }
 live() { command tmux -L "$TMUX_SOCK" has-session -t "=$1" 2>/dev/null; }
+shows() { command tmux -L "$TMUX_SOCK" capture-pane -p -t "$(pane_of "$1")" | grep -q -- "$2"; }
 pane_of() { sed -n "s/^$1 .*pane=\([^ ]*\).*/\1/p" "$REPO/.agent-out/PANES.md"; }
 
 # await_done <role> [secs] — block until the sentinel lands, like `wait` does.
 await_done() {
   within "${2:-30}" test -f "$REPO/.agent-out/$1.done"
+}
+
+# ---------------------------------------------------------------------------
+# what came of it
+# ---------------------------------------------------------------------------
+
+@test "the result says which files changed, whatever the worker says" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker '[ -f made.txt ] || { echo new > made.txt; echo more >> f.txt; }; echo "SUMMARY: did a lot"'
+  launch_team "impl"
+  echo "not the worker's" > mine.txt; mv mine.txt "$REPO/"
+  local before; before=$(find "$REPO/.git" -type f | wc -l)
+  run ark_in_repo dispatch --wait impl "task"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"changed: 2 files +2: f.txt +1, made.txt +1"* ]] || { echo "$output"; false; }
+  # nothing is left behind, not in the repository either
+  [ "$(find "$REPO/.git" -type f | wc -l)" = "$before" ]
+  [ ! -e "$REPO/.agent-out/.tree-impl" ]
+  run ark_in_repo dispatch --wait impl "again"
+  [[ "$output" == *"done  did a lot"*"changed: no files"* ]] || { echo "$output"; false; }
+}
+
+@test "the git role's result counts its commits" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo 1 > a; git add a; git commit -qm "feat(a): add a"; echo 2 > b; git add b; git commit -qm "feat(b): add b"; echo "SUMMARY: committed"'
+  launch_team "git"
+  run ark_in_repo dispatch --wait git "commit these files: a, b"
+  [[ "$output" == *"committed: 2 commits"* && "$output" != *"changed:"* ]] || { echo "$output"; false; }
+}
+
+@test "a task is done only if its check succeeds" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "$*" > task.txt; echo "SUMMARY: made it"'
+  launch_team "impl"
+  run ark_in_repo dispatch impl "make it" --check "grep -q 'make it' task.txt" --wait
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"✓ impl done  made it"*"check: ok, grep -q 'make it' task.txt"* ]] || { echo "$output"; false; }
+  grep -q "run to check your work.*grep -q 'make it' task.txt" "$REPO/task.txt"      # the worker knows it
+
+  run ark_in_repo dispatch --wait --check "echo fine; echo 'Error: 2 is not 3'; echo bye; exit 7" impl "make it"
+  [ "$status" -eq 1 ] || { echo "$status $output"; false; }
+  [[ "$output" == *"✗ impl CHECK FAILED  made it"*"exit 7: Error: 2 is not 3"*"HALT"*"impl.check"* ]] || { echo "$output"; false; }
+  grep -q bye "$REPO/.agent-out/impl.check"
+}
+
+@test "no check after a failed run, and a long check is not a hang" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'case "$*" in *bad*) exit 4 ;; esac; echo "SUMMARY: ok"'
+  launch_team "impl"
+  run ark_in_repo dispatch --wait --check "touch checked" impl "bad"
+  [ "$status" -eq 4 ] || { echo "$status $output"; false; }
+  [ ! -e "$REPO/checked" ]
+  export ARKESTRA_STALL=2
+  ark_in_repo dispatch --check "sleep 7" impl "good"
+  within 5 grep -q sleep "$REPO/.agent-out/.checking-impl"
+  run ark_in_repo status
+  [[ "$output" == *"impl"*"works"*"check: sleep 7"* ]] || { echo "$output"; false; }
+  run ark_in_repo wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "a worker that could not do its task has not succeeded" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: NOT DONE: there is no such file"'
+  launch_team "impl"
+  run ark_in_repo dispatch --wait impl "task"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✗ impl NOT DONE  there is no such file"* ]] || { echo "$output"; false; }
+}
+
+@test "what a reader found reaches the lead in full, a writer's words do not" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "a.js:3 is wrong"; echo "b.js:9 as well"; case "$*" in *long*) seq 1 3000 ;; esac; echo "SUMMARY: two findings"'
+  launch_team "arch impl"
+  run ark_in_repo dispatch --wait arch "review"
+  [[ "$output" == *"✓ arch done  two findings"*"a.js:3 is wrong"*"b.js:9 as well"* ]] || { echo "$output"; false; }
+  run ark_in_repo dispatch --wait arch "a long review"
+  [[ "$output" == *"lines: .agent-out/arch.answer.md"* && "$output" != *"b.js:9"* ]] || { echo "$output"; false; }
+  grep -q "b.js:9" "$REPO/.agent-out/arch.answer.md"
+  run ark_in_repo dispatch --wait impl "write"
+  [[ "$output" == *"two findings"* && "$output" != *"b.js:9"* ]] || { echo "$output"; false; }
+}
+
+@test "wait takes several roles, or the first that is finished" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'case "$*" in *slow*) sleep 4 ;; *bad*) exit 3 ;; esac; echo "SUMMARY: ok"'
+  launch_team "arch logs"
+  run ark_in_repo wait
+  [[ "$status" -ne 0 && "$output" == *"nothing to wait for"* ]] || { echo "$output"; false; }
+
+  ark_in_repo dispatch arch "slow"; ark_in_repo dispatch logs "quick"
+  run ark_in_repo wait --any
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"logs done"*"no result yet: arch"* && "$output" != *"arch done"* ]] || { echo "$output"; false; }
+  run ark_in_repo wait --any arch logs                     # logs is known by now
+  [[ "$output" == *"arch done"* && "$output" != *"logs"* ]] || { echo "$output"; false; }
+
+  ark_in_repo dispatch arch "bad"; ark_in_repo dispatch logs "quick"
+  run ark_in_repo wait                                     # all that work
+  [ "$status" -eq 3 ] || { echo "$status $output"; false; }
+  [[ "$output" == *"arch FAILED (exit 3)"*"logs done"* ]] || { echo "$output"; false; }
+}
+
+@test "status tells what everybody does, and touches nothing" {
+  stub_cli claude 'exec sleep 600'
+  stub_cli codex 'echo "$RUNS"; exec sleep 30'
+  WORKER_CLI=codex launch_team "arch impl logs"
+  sed -i.bak '/^arch/!s/harness=codex/harness=fakecli/' "$REPO/.agent-out/PANES.md"
+  stub_worker 'echo "SUMMARY: broke"; exit 2'
+  ark_in_repo dispatch arch "task"
+  ark_in_repo dispatch impl "task"; await_done impl
+  within 10 grep -q "npm test" "$REPO/.agent-out/arch.events.jsonl"
+  local before; before=$(ls -a "$REPO/.agent-out" | cksum)
+  run ark_in_repo status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"arch "*"works, "*"codex"*"run npm test"*"impl "*"FAILED (exit 2)"*"broke"*"logs "*"idle"* ]] || { echo "$output"; false; }
+  [ "$(ls -a "$REPO/.agent-out" | cksum)" = "$before" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -297,7 +415,7 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
   [ -z "$output" ]
   run lead_hook "$REPO" PostToolUse 0
   [ "$status" -eq 2 ] || { echo "exit $status: $output"; false; }      # 2 wakes Claude
-  [ "$output" = "✓ impl done  all done" ] || { echo "$output"; false; }
+  [ "$output" = $'✓ impl done  all done\n  changed: no files' ] || { echo "$output"; false; }
   run lead_hook "$REPO" Stop 0
   [ "$status" -eq 0 ]
   [ -z "$output" ]
@@ -619,6 +737,17 @@ done_line() { sed -n "$1p" "$REPO/.agent-out/impl.done"; }
   ark_in_repo dispatch impl "task" >/dev/null 2>&1
   await_done impl
   [ "$(done_line 2)" = "tests pass" ]
+}
+
+@test "a clock beside a long step shows that the pane is not stuck" {
+  stub_cli claude 'exec sleep 600'
+  stub_cli codex 'echo "$RUNS"; sleep 14; echo "$RAN"; echo "$SAYS"; echo "$ENDS"'
+  WORKER_CLI=codex launch_team "impl"
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  within 14 shows impl "npm test  *1[0-3]s"
+  await_done impl
+  shows impl "npm test  *ok 1[2-9]"                       # its result takes the place
+  refute grep -q "$(printf '\033')" "$REPO/.agent-out/impl.out"
 }
 
 @test "a worker survives the view breaking off" {
