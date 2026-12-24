@@ -387,6 +387,29 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [ "$status" -eq 1 ]; [[ "$output" == *"set all claude sonnet"* ]] || { echo "$output"; false; }
 }
 
+@test "a part of a default can be changed, and all of it brought back" {
+  local conf="$HOME/.config/arkestra/agents.conf"
+  export ARKESTRA_DEFAULTS="$HOME/defaults.conf"
+  printf 'arch claude opus\neffort arch xhigh\nfallback arch codex high m1\nfallback arch pi - x/y\ngit claude haiku\neffort git high\n' > "$ARKESTRA_DEFAULTS"
+  # one more fallback, behind those that are there
+  ark set arch --fallback opencode good/model </dev/null 2>/dev/null
+  [ "$(cat "$conf")" = $'arch claude opus\neffort arch xhigh\nfallback arch codex high m1\nfallback arch pi - x/y\nfallback arch opencode - good/model' ] || { cat "$conf"; false; }
+  # none at all; the default ones must not come back
+  ark set arch default 2>/dev/null; [ ! -s "$conf" ]
+  run bash "$ARKESTRA" set arch --fallback none
+  [ "$status" -eq 0 ]; [[ "$output" == *"claude"*"opus"*"effort xhigh"* && "$output" != *"or"*"codex"* ]] || { echo "$output"; false; }
+  [ "$(cat "$conf")" = $'arch claude opus\neffort arch xhigh' ] || { cat "$conf"; false; }
+  # no effort of ours, but as the CLI is set up
+  ark set git --effort default 2>/dev/null
+  grep -qx 'git claude haiku' "$conf"; refute grep -q 'effort git' "$conf"
+  # only the effort: everything else goes on following the defaults
+  ark set all default 2>/dev/null; ark set arch --effort low 2>/dev/null
+  [ "$(cat "$conf")" = 'effort arch low' ] || { cat "$conf"; false; }
+  run bash "$ARKESTRA" set all default
+  [ "$status" -eq 0 ]; [[ "$output" == *"Architect"*"opus"*"effort xhigh"*"codex"*"Git Operator"*"haiku"* ]] || { echo "$output"; false; }
+  [ ! -s "$conf" ]
+}
+
 @test "settings that are a link stay one" {
   mkdir -p "$HOME/dotfiles" "$HOME/.config/arkestra"; echo '# mine' > "$HOME/dotfiles/agents.conf"
   ln -s "$HOME/dotfiles/agents.conf" "$HOME/.config/arkestra/agents.conf"
