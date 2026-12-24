@@ -26,6 +26,7 @@ setup() {
   # own sessions are never listed, targeted, or killed by the suite.
   TMUX_SOCK="arkestra-test-$$-${BATS_TEST_NUMBER:-0}"
   export TMUX_SOCK
+  when_gone command tmux -L "$TMUX_SOCK" kill-server
   # Shadow tmux with a wrapper that pins -L. arkestra calls plain `tmux`
   # everywhere, so this is how the tests isolate the server without the script
   # needing a test-only flag.
