@@ -120,6 +120,9 @@ short_path() {
   fi
   printf '%s\n' "$p" | clip 60
 }
+# rex_title <name> <folder> — a Rex pane has one text on top, 128 characters at most, and no
+# right side to put the folder on
+rex_title() { printf '%s · %s' "$1" "$(short_path "$2")"; }
 
 # in_lead — is it a team's lead that runs this command, and not a person? The lead's
 # process gets ARKESTRA_ORCH; the shell that is left when it quits does not.
@@ -1518,9 +1521,9 @@ rex_load_team() {
 }
 
 # rex_open <name> <workspace> <place> <anchor> [flags] -- <cmd...> — open a pane with that
-# name on top, and echo its id. place: right | below (split the anchor) or tab:<label>.
+# name and the folder on top, and echo its id. place: right | below (split the anchor) or tab:<label>.
 rex_open() {
-  local name="$1" ws="$2" place="$3" anchor="$4" made id; shift 4
+  local name ws="$2" place="$3" anchor="$4" made id; name=$(rex_title "$1" "$2"); shift 4
   case "$place" in
     tab:*) made=$(rex_cli window new -s "$REX_SES" "${place#tab:}" --focus=false -c "$ws" --json "$@") || return 1
            id=$(printf '%s\n' "$made" | rex_first_block)
@@ -1576,7 +1579,7 @@ launch_rex() {
   orch=$(printf '%s\n' "$made" | rex_first_block)
   [ -n "$REX_SES" ] && [ -n "$orch" ] || die "Rex returned no session or pane id"
   # without a name of its own, Rex would show the one of the CLI
-  rex_cli block rename -s "$REX_SES" "$orch" "Arkestra Orchestrator · $(cli_name "$ORCH")" >/dev/null 2>&1 || true
+  rex_cli block rename -s "$REX_SES" "$orch" "$(rex_title "$(pane_name lead "$ORCH")" "$ws")" >/dev/null 2>&1 || true
   printf 'session=%s\nserver=%s\nbin=%s\n' "$REX_SES" "$REX_ENDPOINT" "$REX_BIN" > "$out/REX"
   # Rex sessions carry no metadata of ours, so remember what this one is for.
   # `stop` only ever touches sessions that have a file here.
@@ -1937,7 +1940,7 @@ rex_refresh_banner() {
   [ "$(cat "$2/.block-$1" 2>/dev/null)" != "$pane" ] || return 0
   rex_probe "$pane"
   if [ "$P_STATE" = ok ] && [ -z "$P_EXIT" ] && is_shell_name "$P_FG"; then
-    rex_cli block rename -s "$REX_SES" "$pane" "$(pane_name "$1" "$3")" >/dev/null 2>&1 || true
+    rex_cli block rename -s "$REX_SES" "$pane" "$(rex_title "$(pane_name "$1" "$3")" "${2%/.agent-out}")" >/dev/null 2>&1 || true
     rex_cli send -s "$REX_SES" -b "$pane" "clear; cat $(shquote "$2/.banner-$1")" >/dev/null 2>&1 \
       && rex_cli send-key -s "$REX_SES" -b "$pane" enter >/dev/null 2>&1 || true
   fi
