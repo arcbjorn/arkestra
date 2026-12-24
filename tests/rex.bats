@@ -127,23 +127,24 @@ process_gone() { ! kill -0 "$1" 2>/dev/null; }
   [[ "$output" == *"Orchestrator + Architect"*"Engineer + Implementer"*"Investigator + Git Operator"* ]] || { echo "$output"; false; }
 }
 
-@test "every pane has its role and its CLI on top, the lead's too" {
+@test "every pane has its role, its CLI and the folder on top, the lead's too" {
   name_of() { lab block inspect -s "$(team)" "$1" | sed -n 's/^label: //p'; }
   names() { local b; for b in $(lab 'do' -s "$(team)" -e 'for _, b in ipairs(rex.session.list_blocks{}.blocks) do print(b.block_id) end'); do name_of "$b"; done; }
   stub_cli claude 'printf "\033]2;Claude Code\007"; exec sleep 600'       # it calls its pane something else
   stub_cli codex 'exit 0'
   stub_worker 'echo hello'
   launch_team "impl git"
+  local at; at=$(source_arkestra; short_path "$WS"); [ -n "$at" ]
   run names
-  [ "$(printf '%s\n' "$output" | sort)" = $'Arkestra Orchestrator · Claude\nGit Operator · fakecli\nImplementer · fakecli' ] || { echo "$output"; false; }
+  [ "$(printf '%s\n' "$output" | sort)" = "Arkestra Orchestrator · Claude · $at"$'\n'"Git Operator · fakecli · $at"$'\n'"Implementer · fakecli · $at" ] || { echo "$output"; false; }
 
   ark dispatch impl "task"; ark wait impl                  # the task gets a new pane
-  [ "$(name_of "$(pane_of impl)")" = "Implementer · fakecli" ]
+  [ "$(name_of "$(pane_of impl)")" = "Implementer · fakecli · $at" ]
   ark model git codex m2                                   # another CLI, in an idle pane
-  [ "$(name_of "$(pane_of git)")" = "Git Operator · Codex" ]
+  [ "$(name_of "$(pane_of git)")" = "Git Operator · Codex · $at" ]
   lab block close -s "$(team)" "$(pane_of impl)"           # and in a tab of its own
   ark dispatch impl "task"
-  [ "$(name_of "$(pane_of impl)")" = "Implementer · fakecli" ]
+  [ "$(name_of "$(pane_of impl)")" = "Implementer · fakecli · $at" ]
   lab window ls -s "$(team)" | grep -q ' Implementer '
 }
 
