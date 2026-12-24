@@ -2540,6 +2540,13 @@ EOF
   if [ -n "$waits" ]; then cmd_wait "$role" || DISPATCHED=$?; fi
 }
 
+# tmux_type <pane> <command> — into its shell. A pane that is scrolled back takes the keys for
+# itself, so it leaves that first. (-q is not in every tmux.)
+tmux_type() {
+  tmux copy-mode -q -t "$1" 2>/dev/null || tmux send-keys -t "$1" -X cancel 2>/dev/null || true
+  tmux send-keys -t "$1" "$2" Enter
+}
+
 # tmux_dispatch <role> <pane> <harness> <model> <task> <out>
 tmux_dispatch() {
   local role="$1" pane="$2" harness="$3" model="$4" task="$5" out="$6"
@@ -2615,7 +2622,7 @@ put_result "$role" "$run" "$out" "$ec" "$sum"
 EOF
   } > "$out/.run-$role.tmp"
   mv -f "$out/.run-$role.tmp" "$out/.run-$role.sh"     # new inode: bash reads a running script as it goes
-  tmux send-keys -t "$pane" "clear; bash $(shquote "$out/.run-$role.sh")" Enter
+  tmux_type "$pane" "clear; bash $(shquote "$out/.run-$role.sh")"
   tmux_start_supervisor "$role" "$pane" "$run" "$out"
 
   say_dispatched "$role" "$pane" "$out"
