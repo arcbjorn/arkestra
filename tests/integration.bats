@@ -1001,6 +1001,60 @@ echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":
 }
 
 # ---------------------------------------------------------------------------
+# the map (experimental); map.bats has the rest
+# ---------------------------------------------------------------------------
+
+@test "the map follows a real team, and the next team starts without it" {
+  stub_cli claude 'exec sleep 600'
+  stub_cli codex 'case "$*" in *slow*) echo "$RUNS"; exec sleep 60 ;; esac; mkdir -p src; echo "$*" > src/a.js; echo "$SAYS"; echo "$ENDS"'
+  WORKER_CLI=codex launch_team "arch impl"
+  run ark_in_repo map
+  [[ "$output" == *"map --plan"* ]] || { echo "$output"; false; }
+  run ark_in_repo map --plan < <(printf '%s\n' 'goal: g' 'one: first part | src/*' 'two: second part | | one')
+  [[ "$status" = 0 && "$output" == *"one two"* ]] || { echo "$output"; false; }
+
+  # a task without its part is done all the same, but the lead is told
+  run ark_in_repo dispatch arch "look around" --wait
+  [[ "$status" = 0 && "$output" == *'no line "PART <id>"'*"(one two)"*"Architect done"* ]] || { echo "$output"; false; }
+  run ark_in_repo dispatch impl $'GOAL make it\nPART one' --check "test -s src/a.js" --wait
+  [[ "$status" = 0 && "$output" != *"PART"* ]] || { echo "$output"; false; }
+  run ark_in_repo map
+  [[ "$output" == *"1 of 2 parts done"*"src/a.js"*"test -s src/a.js ok"* ]] || { echo "$output"; false; }
+
+  ark_in_repo dispatch impl $'GOAL slow\nPART two' >/dev/null 2>&1
+  within 10 grep -q "npm test" "$REPO/.agent-out/impl.events.jsonl"
+  run ark_in_repo map
+  [[ "$output" == *"second part"*"works "*"Implementer: run npm test"* ]] || { echo "$output"; false; }
+
+  ark_in_repo stop --all --yes --keep-out >/dev/null 2>&1
+  launch_team "impl"
+  run ark_in_repo map
+  [[ "$output" == *"map --plan"* && "$output" != *"first part"* ]] || { echo "$output"; false; }
+}
+
+@test "the map in a pane keeps up, takes a new size, and q leaves the pane as it was" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'mkdir -p src; echo x > src/a.js; echo "SUMMARY: made it"'
+  launch_team "impl"
+  screen() { tmux capture-pane -p -t =watch: | grep -q -- "$1"; }
+  gone() { ! screen "$1"; }
+  tmux new-session -d -s watch -x 120 -y 30 -c "$REPO" "echo before; bash '$ARKESTRA' map; echo \"left with \$?\"; stty -a | tr ' ;' '\n\n' | grep -x echo; exec sleep 60"
+  within 10 screen "map --plan"
+  ark_in_repo map --plan < <(printf '%s\n' 'goal: the goal' 'one: first part | src/*' 'two: second part | | one') >/dev/null
+  within 10 screen "0 of 2 parts done"
+  within 10 screen "▶"
+  ark_in_repo dispatch impl $'GOAL make it\nPART one' --check true --wait >/dev/null 2>&1
+  within 10 screen "1 of 2 parts done"
+  tmux resize-window -t =watch: -x 50 -y 30
+  within 10 screen "▼"
+  tmux send-keys -t =watch: x; sleep 0.3; gone "left with"
+  tmux send-keys -t =watch: q
+  within 5 screen "left with 0"
+  screen before; within 5 screen '^echo$'
+  gone "first part"
+}
+
+# ---------------------------------------------------------------------------
 # the whole thing, as a person runs it
 # ---------------------------------------------------------------------------
 
