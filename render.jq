@@ -203,10 +203,14 @@ def check:
         and test("(^|[^[:alnum:]_.-]|--)(tests?|spec|lint|check|build|tsc|typecheck|type-check|pytest|unittest|jest|vitest|mocha|rspec|phpunit|mypy|pyright|ruff|eslint|clippy|vet|shellcheck|bats|verify)([^[:alnum:]_.-]|$)|(^|[ /])tests?[./_-]|[._-](test|spec)[.]")) | flat)
   | if length == 0 then null
     else {name: (join(" && ") | cut(60)), sure: (all(. as $c | $end | contains($c)) and ($end | contains("|") | not))} end end;
+def outdates: .label // "" | test("\\.(md|txt|rst)$") | not;      # an edit after which tests may fail
 def tracked($e):
   if $e.k == "start" or $e.k == "step" then
-    (if ($e.verb | among(["edit", "write", "del"])) or ($e.all // "" | test("(^|[ ;&])(sed|perl) +-[a-z]*i|apply_patch")) then .edits += 1 else . end)
+    (if ($e.verb | among(["edit", "write", "del"])) and $e.id then .editing[$e.id] = ($e | outdates)      # if it succeeds
+     elif ($e.verb | among(["edit", "write", "del"])) then if $e.ok != false and ($e | outdates) then .edits += 1 else . end
+     elif ($e.all // "" | test("(^|[ ;&])(sed|perl) +-[a-z]*i|apply_patch")) then .edits += 1 else . end)
     | if $e.verb == "run" and $e.id then .shell[$e.id] = ($e.all // $e.label) else . end
+  elif $e.k == "end" and .editing[$e.id] != null then .editing[$e.id] as $counts | .editing |= del(.[$e.id]) | if $counts and $e.ok then .edits += 1 else . end
   elif $e.k == "end" and .shell[$e.id] then
     (.shell[$e.id] | try check catch null) as $c | .shell |= del(.[$e.id])
     | if $c then .checks[$c.name] = {how: (if $c.sure | not then "ran, result not known" elif $e.ok then "ok" else "FAILED" end), edits} else . end
@@ -214,7 +218,7 @@ def tracked($e):
 def checks: .edits as $n
   | [.checks | to_entries[] | "\(.key) \(.value.how)" + (if .value.edits < $n then " (before the last edit)" else "" end)]
   | .[-3:] | join(", ");
-def untested: {checks: {}, edits: 0, shell: {}};
+def untested: {checks: {}, edits: 0, editing: {}, shell: {}};
 
 # ---- the view ------------------------------------------------------------------
 def narrow: $cols < 56;                               # no space for the clock
