@@ -73,7 +73,8 @@ PRIORITY="arch coding impl logs git"
 role_name() {
   case "$1" in
     arch) echo "Architect" ;; coding) echo "Engineer" ;; impl) echo "Implementer" ;;
-    logs) echo "Investigator" ;; git) echo "Git Operator" ;; *) printf '%s\n' "$1" ;;
+    logs) echo "Investigator" ;; git) echo "Git Operator" ;; lead) echo "Arkestra Orchestrator" ;;
+    *) printf '%s\n' "$1" ;;
   esac
 }
 # role_id <name> — the short name for either of the two, in upper or lower case. Anything else
@@ -101,6 +102,23 @@ tab_name() {
   local r t=""
   for r in "$@"; do t="$t${t:+ + }$(role_name "$r")"; done
   printf '%s' "$t"
+}
+# short_path <folder> — as people write it: ~ for the home folder, only the end of a long one
+short_path() {
+  local p h rest
+  p=$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')
+  for h in "${HOME:-}" "$(canonical_dir "${HOME:-/}")"; do
+    case "$h" in ''|/) continue ;; esac
+    case "$p" in "$h") p="~" ;; "$h"/*) p="~${p#"$h"}" ;; esac
+  done
+  if [ "${#p}" -gt 40 ]; then
+    rest="$p"
+    while [ "${#rest}" -gt 38 ]; do
+      case "$rest" in */*) rest="${rest#*/}" ;; *) break ;; esac
+    done
+    p="…/$rest"
+  fi
+  printf '%s\n' "$p" | clip 60
 }
 
 # in_lead — is it a team's lead that runs this command, and not a person? The lead's
