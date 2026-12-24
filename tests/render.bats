@@ -22,7 +22,7 @@ view() {
 }
 result() { render result "$1" /ws | head -2; }      # how it ended, and the summary
 ran() { render result "$1" /ws | sed -n 3p; }        # the checks it ran by itself
-answer() { render result "$1" /ws | sed 1,3d; }      # its last message
+answer() { render result "$1" /ws | sed 1,4d; }      # its last message
 state() { render state "$1" /ws; }
 said() { printf '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":%s}}\n' "$(printf '%s' "$1" | jq -Rs .)"; }
 
@@ -211,6 +211,16 @@ EOF
          printf "$call" b Edit '{\"path\":\"a.js\"}'; echo '{"role":"tool","tool_call_id":"b","content":"old_string not found in a.js"}') | ran kimi)" = "npm test ok" ]
   # the last outcome counts
   [ "$( (shell "npm test" 1; echo "$edit"; shell "npm test" 0) | ran codex)" = "npm test ok" ]
+}
+
+@test "the tokens are told as a number, added up where a CLI tells them step by step" {
+  local cli n
+  for cli in codex grok opencode pi dsh; do
+    n=$(render result "$cli" /ws < "$FIX/$cli.jsonl" | sed -n 4p)
+    [ "$n" -gt 1000 ] || { echo "$cli: $n"; false; }
+  done
+  [ "$n" = 16120 ] || { echo "$n"; false; }                 # dsh: 13 steps with 1240 each
+  [ -z "$(render result kimi /ws < "$FIX/kimi.jsonl" | sed -n 4p)" ]      # it does not say
 }
 
 @test "every CLI's reason for a failure is found" {
