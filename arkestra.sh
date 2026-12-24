@@ -453,7 +453,8 @@ OTHER COMMANDS:
                                          uses it; orchestrator keeps its context).
   @ status                    what every worker does now, or how it ended
   @ log [<number>]            every task so far and what came of it; one in full
-  @ ping [<role>...]          ask every role for one word: do login and model work?
+  @ ping [<role>...]          ask every role for one word, and its fallbacks: do login
+                                         and model work?
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
       --wait                    block until the result is there, and print it
       --check "<command>"       run this afterwards; if it fails, so has the task
@@ -2945,7 +2946,7 @@ ping_end() {  # <folder with one folder per question>
 }
 
 cmd_ping() {
-  local roles="" r harness model tmp key pids="" rc=0 sec why
+  local roles="" r harness model tmp key pids="" rc=0 sec why name last=""
   for r in "$@"; do
     r=$(role_id "$r"); is_role "$r" || die "ping [<role>...] — roles: $PRIORITY"
     roles="$roles $r"
@@ -2962,22 +2963,26 @@ cmd_ping() {
   # shellcheck disable=SC2064
   trap "ping_end '${tmp:?}'" EXIT
   trap 'exit 130' INT; trap 'exit 143' TERM
-  for r in $roles; do      # roles with the same CLI and settings share an answer
+  for r in $roles; do
     harness=$(harness_for "$r"); model=$(conf_get "$r"); [ -n "$model" ] || model=$(default_for "$harness")
-    EFFORT=$(effort_for "$r"); key=$(printf '%s' "$harness $model $EFFORT" | tr -c 'a-zA-Z0-9' _)
+    chain_for "$r" "$harness" "$model" /nonexistent | sed "s/^/$r /"
+  done > "$tmp/all"
+  while read -r r harness EFFORT model <&3; do      # those with the same CLI and settings share an answer
+    EFFORT="${EFFORT#-}"; key=$(printf '%s' "$harness $model $EFFORT" | tr -c 'a-zA-Z0-9' _)
     printf '%s\t%s\t%s\t%s\n' "$r" "$key" "$harness" "$model" >> "$tmp/list"
     [ ! -d "$tmp/$key" ] || continue
-    mkdir "$tmp/$key"; ping_one "$tmp/$key" "$harness" "$model" & pids="$pids $!"
-  done
+    mkdir "$tmp/$key"; ping_one "$tmp/$key" "$harness" "$model" 3<&- & pids="$pids $!"
+  done 3< "$tmp/all"
   while IFS="$(printf '\t')" read -r r key harness model; do
     # shellcheck disable=SC2086
     while [ ! -s "$tmp/$key/result" ] && kill -0 $pids 2>/dev/null; do sleep 0.2; done
     [ -s "$tmp/$key/result" ] || printf 'fail\n0\nit could not be asked\n' > "$tmp/$key/result"
     sec=$(sed -n 2p "$tmp/$key/result"); why=$(sed -n 3p "$tmp/$key/result" | clip 200)
+    name=$(role_name "$r"); if [ "$r" = "$last" ]; then name="  or"; fi; last="$r"
     if [ "$(head -n 1 "$tmp/$key/result")" = ok ]; then
-      printf "  ${GREEN}✓${NC} ${B}%-12s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}  answered in %ss\n" "$(role_name "$r")" "$harness" "$model" "$sec"
+      printf "  ${GREEN}✓${NC} ${B}%-12s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}  answered in %ss\n" "$name" "$harness" "$model" "$sec"
     else
-      rc=1; printf "  ${RED}✗${NC} ${B}%-12s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}\n                  %s\n" "$(role_name "$r")" "$harness" "$model" "$why"
+      rc=1; printf "  ${RED}✗${NC} ${B}%-12s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}\n                  %s\n" "$name" "$harness" "$model" "$why"
     fi
   done < "$tmp/list"
   return "$rc"
