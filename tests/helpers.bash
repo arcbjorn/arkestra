@@ -24,6 +24,8 @@ arkestra_setup() {
         ARKESTRA_STALL ARKESTRA_COMMAND ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT \
         ARKESTRA_VIEW ARKESTRA_PRIVATE CODEX_HOME GROK_HOME GROK_SANDBOX NO_COLOR
   export ARKESTRA_NO_GUM=1      # plain prompts, answered on stdin
+  # Nor must it depend on which models are preferred today. registry.bats looks at the real ones.
+  export ARKESTRA_DEFAULTS="$BATS_TEST_DIRNAME/fixtures/defaults.conf"
 }
 
 arkestra_teardown() {
