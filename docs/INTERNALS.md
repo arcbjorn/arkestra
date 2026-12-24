@@ -106,7 +106,7 @@ writes and both multiplexers run:
 - **It decides how the run ended.** Exit codes are not enough: a CLI can exit with 0
   after an error, or without having answered. `render result` says `ok` or `fail`, gives
   the summary, the checks that it saw, and the answer; if the events hold no reason for a
-  failure, the last line of stderr is it.
+  failure, stderr does (`reason`): its last `error:` line, or else its last line.
 - **What it says about checks is a guess** from the look of a command (`check`): `npm test`
   is one, `rg "npm test"` is not. It only informs. "Result not known" means that the exit
   code is not the check's own, as in `npm test | tail`.
