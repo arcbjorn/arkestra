@@ -157,9 +157,10 @@ said() { printf '{"type":"item.completed","item":{"id":"m","type":"agent_message
   ( echo "$RUNS"; sleep 3; echo "$RAN" ) \
     | jq -nRj --unbuffered --arg mode view --arg cli codex --arg ws /ws --argjson cols 80 --argjson color 0 \
         --arg role r --arg model m --arg app "" --arg task t -f "$BATS_TEST_DIRNAME/../render.jq" > "$f" 3>&- &
+  local view=$!
   within 2 grep -q "npm test" "$f"
   ! grep -q " ok" "$f"
-  wait
+  wait "$view"                                      # by itself it would wait for the clock of bats too
   grep -Eq "npm test +ok [23]" "$f"
 }
 
