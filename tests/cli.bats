@@ -378,7 +378,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   team 'impl    pane=%1  harness=pi  model=m'
   run ark status
   [ "$status" -eq 0 ]
-  [[ "$output" == *"not running any more"*"impl"*"idle"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"not running any more"*"Implementer"*"idle"* ]] || { echo "$output"; false; }
 }
 
 @test "dispatch without a task, or without a team, says so" {
@@ -547,7 +547,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   { echo "arch codex m1"; echo "coding opencode a/b"; echo "impl codex m1"; echo "logs agy m1"; echo "git dsh m1"; } > "$conf"
   ARKESTRA_PING=3 run bash "$ARKESTRA" ping
   [ "$status" -eq 1 ]
-  [[ "$output" == *"✓ arch "*"codex"*"answered in"*"✗ coding"*"This API key has expired."*"✓ impl "*"✗ logs "*"no answer within 3s"*"✗ git "*"no such provider"* ]] \
+  [[ "$output" == *"✓ Architect "*"codex"*"answered in"*"✗ Engineer"*"This API key has expired."*"✓ Implementer "*"✗ Investigator "*"no answer within 3s"*"✗ Git Operator "*"no such provider"* ]] \
     || { echo "$output"; false; }
   [ "$(grep -c codex "$HOME/asked")" = 1 ]                     # two roles, one question
   grep -q -- '--standalone' "$HOME/asked"
