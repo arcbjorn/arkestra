@@ -12,7 +12,7 @@
 # The agent CLIs are stubbed, so nothing here needs claude/codex/pi installed and
 # no model is ever called. tmux itself is real; the tests skip without it.
 #
-# shards: 11
+# shards: 14
 
 load helpers
 
@@ -58,11 +58,11 @@ ark_in_repo() {
 # stub_worker <body> — the agent CLI a dispatched worker runs.
 stub_worker() { stub_cli fakecli "$1"; }
 
-# launch_team <roles> — drive launch() directly with resolved roles, skipping
+# launch_team <roles> [<workspace>] — drive launch() directly with resolved roles, skipping
 # the interactive pickers (workspace, orchestrator, pre-flight confirm) that a
 # human answers. Everything after that point is the real code path.
 launch_team() {
-  local roles="$1" assigns="" r
+  local roles="$1" ws="${2:-$REPO}" assigns="" r
   for r in $roles; do
     assigns="$assigns RESOLVED_$r=m1; RESOLVED_H_$r=${WORKER_CLI:-fakecli};"
   done
@@ -70,10 +70,12 @@ launch_team() {
     source '$ARKESTRA'
     SESSION='$SESSION_UNDER_TEST'; ORCH='claude'; HAS_GUM=0
     $assigns
-    launch '$roles' '$REPO' '$REPO' >/dev/null 2>&1
+    launch '$roles' '$REPO' '$ws' >/dev/null 2>&1
   "
   [ "$status" -eq 0 ]
 }
+live() { command tmux -L "$TMUX_SOCK" has-session -t "=$1" 2>/dev/null; }
+pane_of() { sed -n "s/^$1 .*pane=\([^ ]*\).*/\1/p" "$REPO/.agent-out/PANES.md"; }
 
 # await_done <role> [secs] — block until the sentinel lands, like `wait` does.
 await_done() {
@@ -114,8 +116,17 @@ await_done() {
   stub_cli claude 'exec sleep 600'
   stub_worker 'exit 0'
   launch_team "impl"
-  grep -q '.agent-out/' "$REPO/.gitignore"
-  grep -q '.worktrees/' "$REPO/.gitignore"
+  [ -z "$(git -C "$REPO" status --porcelain)" ]       # and not by changing .gitignore
+}
+
+@test "the Claude lead may wait for an hour, and is marked as the lead" {
+  stub_cli claude 'printf "%s\n" "$ARKESTRA_ORCH" "$@" > claude.args; exec sleep 600'
+  stub_worker 'exit 0'
+  launch_team "impl"
+  within 10 test -s "$REPO/claude.args"
+  [ "$(sed -n 1p "$REPO/claude.args")" = claude ]
+  local f; f=$(sed -n '/^--settings$/{n;p;}' "$REPO/claude.args")
+  [ "$(jq -r '.env | .BASH_DEFAULT_TIMEOUT_MS, .BASH_MAX_TIMEOUT_MS' "$f" | sort -u)" = 3600000 ]
 }
 
 # ---------------------------------------------------------------------------
@@ -193,6 +204,186 @@ await_done() {
 
   grep -q "don't" "$REPO/args.txt"
   grep -q 'break' "$REPO/args.txt"
+}
+
+@test "a long task arrives whole, also while the pane's shell is still busy" {
+  # A terminal takes 1 KB of typed text while nobody reads it; the rest used to be lost.
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'for a; do :; done; printf "%s" "$a" > got.txt; echo "SUMMARY: read it"'
+  launch_team "impl"
+  command tmux -L "$TMUX_SOCK" send-keys -t "$(pane_of impl)" 'sleep 2' Enter
+  local task; task="$(printf 'line %s of a long task; ' $(seq 1 200))END"
+  ark_in_repo dispatch impl "$task" >/dev/null 2>&1
+  await_done impl 20
+  [[ "$(cat "$REPO/got.txt")" == *"line 200 of a long task; END"* ]] || { wc -c "$REPO/got.txt"; false; }
+}
+
+@test "a second dispatch is refused while the first still works" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 4; echo "SUMMARY: the first"'
+  launch_team "impl"
+  ark_in_repo dispatch impl "one" >/dev/null 2>&1
+  local n
+  for n in 1 2; do                                   # at once, and when it is well under way
+    run ark_in_repo dispatch impl "two"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"still working"*"wait impl"* ]] || { echo "$output"; false; }
+    sleep 1.5
+  done
+  run ark_in_repo wait impl
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the first"* ]] || { echo "$output"; false; }
+  stub_worker 'echo "SUMMARY: the second"'
+  ark_in_repo dispatch impl "two" >/dev/null 2>&1      # at once after the result
+  run ark_in_repo wait impl
+  [[ "$output" == *"the second"* ]] || { echo "$output"; false; }
+}
+
+@test "dispatch leaves a pane alone while the user runs something in it" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: ok"'
+  launch_team "impl"
+  command tmux -L "$TMUX_SOCK" send-keys -t "$(pane_of impl)" 'cat > typed.txt' Enter
+  within 10 test -e "$REPO/typed.txt"
+  run ark_in_repo dispatch impl "task"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"something is running in the impl pane"* ]] || { echo "$output"; false; }
+  [ ! -s "$REPO/typed.txt" ]
+}
+
+@test "wait recovers when the watchdog was killed" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 600'
+  launch_team "impl"
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1
+  kill -9 "$(cat "$REPO/.agent-out/.sup-impl")"
+  command tmux -L "$TMUX_SOCK" kill-pane -t "$(pane_of impl)"
+  ( let_go_of_bats; cd "$REPO" && exec bash "$ARKESTRA" wait impl ) > "$FAKE_HOME/wait.log" 2>&1 &
+  await_done impl 15 || { kill $!; echo "still waiting"; false; }
+  wait $! || true
+  grep -q CLOSED "$FAKE_HOME/wait.log"
+}
+
+@test "the git role keeps the user's keys, others do not" {
+  # a codex with a sandbox that works, which the others have to be put in
+  printf '#!/usr/bin/env bash\n[ "$1" = sandbox ] && { echo hidden; exit; }\nprintf "%%s\\n" "$*" > args.txt; echo "$SAYS"; echo "$ENDS"\n' > "$BIN_DIR/codex"
+  chmod +x "$BIN_DIR/codex"
+  stub_cli claude 'exec sleep 600'
+  WORKER_CLI=codex launch_team "impl git"
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1; await_done impl
+  grep -qF '.ssh"="deny"' "$REPO/args.txt"
+  ark_in_repo dispatch git "task" >/dev/null 2>&1; await_done git
+  grep -q -- '-s workspace-write' "$REPO/args.txt"
+}
+
+# ---------------------------------------------------------------------------
+# the wake-up: a Claude lead's hooks bring it the results
+# ---------------------------------------------------------------------------
+
+# as_lead <args...> — run arkestra the way the Claude lead does
+as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
+
+@test "a result comes to the Claude lead by itself, once" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 2; printf "\033[31mred\033[0m\nSUMMARY: all done\n"'
+  launch_team "impl logs"
+  lead_hook "$REPO" SessionStart                      # Claude Code is up, and runs hooks
+  run as_lead dispatch impl "task"
+  [[ "$output" == *"come to you by itself"* && "$output" != *"wait impl"* ]] || { echo "$output"; false; }
+
+  # hook 0 is the first role's, 1 the second's, which has nothing to do
+  run lead_hook "$REPO" PostToolUse 1
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run lead_hook "$REPO" PostToolUse 0
+  [ "$status" -eq 2 ] || { echo "exit $status: $output"; false; }      # 2 wakes Claude
+  [ "$output" = "✓ impl done  all done" ] || { echo "$output"; false; }
+  run lead_hook "$REPO" Stop 0
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "a failure is brought to the lead with what to do about it" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: no such file"; exit 7'
+  launch_team "impl"
+  lead_hook "$REPO" SessionStart
+  as_lead dispatch impl "task" >/dev/null 2>&1
+  run lead_hook "$REPO" Stop
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"impl FAILED (exit 7)"*"no such file"*"HALT"* ]] || { echo "$output"; false; }
+}
+
+@test "a lead that waits by itself is not told a second time" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 3; echo "SUMMARY: ok"'
+  launch_team "impl"
+  lead_hook "$REPO" SessionStart
+  as_lead dispatch impl "task" >/dev/null 2>&1
+  lead_hook "$REPO" PostToolUse > "$FAKE_HOME/hook.log" 2>&1 &
+  local hook=$! rc=0
+  run as_lead wait impl
+  [ "$status" -eq 0 ]
+  wait "$hook" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$FAKE_HOME/hook.log" ] || { echo "exit $rc"; cat "$FAKE_HOME/hook.log"; false; }
+}
+
+@test "a watcher of the last task does not report the next one" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: ok"'
+  launch_team "impl"
+  lead_hook "$REPO" SessionStart
+  as_lead dispatch impl "one" >/dev/null 2>&1; await_done impl
+  # the first result was never fetched; both hooks run for the second task
+  as_lead dispatch impl "two" >/dev/null 2>&1
+  lead_hook "$REPO" PostToolUse > "$FAKE_HOME/a" 2>&1 & local a=$!
+  lead_hook "$REPO" Stop > "$FAKE_HOME/b" 2>&1 & local b=$!
+  wait "$a" || true; wait "$b" || true
+  [ "$(cat "$FAKE_HOME/a" "$FAKE_HOME/b" | grep -c 'impl done')" = 1 ]
+}
+
+@test "stopping the team ends its hooks without a word" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 600'
+  launch_team "impl"
+  lead_hook "$REPO" SessionStart
+  as_lead dispatch impl "task" >/dev/null 2>&1
+  lead_hook "$REPO" Stop > "$FAKE_HOME/hook.log" 2>&1 &
+  local hook=$! rc=0
+  sleep 1
+  ark_in_repo stop --yes >/dev/null 2>&1
+  wait "$hook" || rc=$?
+  [ "$rc" != 2 ]
+}
+
+@test "without its hooks the lead is told to wait, and so is Codex" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: ok"'
+  launch_team "impl"
+  run as_lead dispatch impl "task"                    # hooks are switched off: no mark
+  [[ "$output" == *"wait impl"* ]] || { echo "$output"; false; }
+  await_done impl
+  lead_hook "$REPO" SessionStart
+  ARKESTRA_ORCH=codex run ark_in_repo dispatch impl "task"
+  [[ "$output" == *"wait impl"* ]] || { echo "$output"; false; }
+  await_done impl
+  run ark_in_repo dispatch impl "task"                # a person
+  [[ "$output" == *"wait impl"* ]] || { echo "$output"; false; }
+}
+
+@test "a lead cannot start a second writer, a second reader is fine" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 3; echo "SUMMARY: ok"'
+  launch_team "coding impl logs"
+  as_lead dispatch impl "task" >/dev/null 2>&1
+  run as_lead dispatch coding "task"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"'impl' is still working"* ]] || { echo "$output"; false; }
+  run as_lead dispatch logs "task"
+  [ "$status" -eq 0 ]
+  await_done impl
+  run as_lead dispatch coding "task"
+  [ "$status" -eq 0 ]
 }
 
 @test "dispatch refuses a role that is not on the team" {
@@ -516,6 +707,59 @@ esac'
   # --keep-out: the results stay for inspection
   [ -f "$REPO/.agent-out/PANES.md" ]
   rm -rf "${first:?}"
+}
+
+@test "stop, run by the lead, ends its own team and nothing else" {
+  # Two teams in worktrees of one repo, and a session of the user's. The lead's first
+  # attempt is the one it should not make.
+  local a="$REPO/.worktrees/agents-a" b="$REPO/.worktrees/agents-b"
+  git -C "$REPO" worktree add -q -b agents/a "$a" master
+  git -C "$REPO" worktree add -q -b agents/b "$b" master
+  stub_cli claude "while [ ! -f '$FAKE_HOME/go' ] || [ \"\$PWD\" != '$a' ]; do sleep 0.2; done
+bash '$ARKESTRA' stop --yes > '$FAKE_HOME/stop.log' 2>&1
+bash '$ARKESTRA' stop --current >> '$FAKE_HOME/stop.log' 2>&1; sleep 600"
+  stub_worker 'exit 0'
+  launch_team "impl" "$b"; local other="$SESSION_UNDER_TEST"
+  SESSION_UNDER_TEST="$SESSION_UNDER_TEST-a"; launch_team "impl" "$a"
+  command tmux -L "$TMUX_SOCK" new-session -d -s mine 'sleep 600'
+  touch "$FAKE_HOME/go"
+  gone() { ! live "$SESSION_UNDER_TEST"; }
+  within 20 gone || { cat "$FAKE_HOME/stop.log"; false; }
+  grep -q 'you lead a team' "$FAKE_HOME/stop.log"
+  [ ! -d "$a" ]
+  refute git -C "$REPO" rev-parse -q --verify agents/a
+  live "$other"; live mine
+  [ -f "$b/.agent-out/PANES.md" ]
+  # and --all, by a person, means all teams
+  run ark_in_repo stop --all
+  refute live "$other"
+  live mine
+  [ ! -d "$b" ]
+}
+
+@test "a second team is told that the checkout is taken" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'exit 0'
+  launch_team "impl"
+  run bash -c "source '$ARKESTRA'; team_in '$REPO'"
+  [ "$output" = "$SESSION_UNDER_TEST" ]
+  command tmux -L "$TMUX_SOCK" kill-session -t "=$SESSION_UNDER_TEST"
+  run bash -c "source '$ARKESTRA'; team_in '$REPO'"
+  [ -z "$output" ]
+}
+
+@test "uninstall leaves running teams alone and says so" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'exit 0'
+  SESSION_UNDER_TEST=arkestra-1; launch_team "impl"
+  mkdir -p "$HOME/.grok"
+  printf '[profiles.mine]\n\n# arkestra: keeps\n[profiles.arkestra]\n# arkestra: end\n' > "$HOME/.grok/sandbox.toml"
+  run bash "$BATS_TEST_DIRNAME/../install.sh" --uninstall </dev/null
+  [[ "$output" == *"still running in tmux"* ]] || { echo "$output"; false; }
+  live arkestra-1
+  # what it had added to Grok's settings goes, what was there stays
+  [ "$(grep -c . "$HOME/.grok/sandbox.toml")" = 1 ]
+  grep -q mine "$HOME/.grok/sandbox.toml"
 }
 
 # ---------------------------------------------------------------------------
