@@ -197,6 +197,7 @@ conf_set() {
 # harness (CLI) and that CLI's own configured model. Add a line ONLY to override.
 # Resolution: 1) --<role> flag (session) 2) this file 3) the default.
 # Format: <role> <harness> <model>   (set via `arkestra set <role>`).
+# Roles: arch coding impl logs git
 EOF
   fi
   local tmp="$CONF.tmp"
@@ -324,11 +325,12 @@ usage() {
   @ [roles...] [--<role> model] ...
 
 ROLES (fixed priority, give any subset; unused are skipped):
-  arch    codex     architecture / second opinion
-  coding  opencode  complex coding
-  impl    pi        direct implementation
-  logs    agy       deep log / investigation
-  git     git ops via pi (small/fast)
+  arch    Architect     codex     architecture / second opinion
+  coding  Engineer      opencode  complex coding
+  impl    Implementer   pi        direct implementation
+  logs    Investigator  agy       deep log / investigation
+  git     Git Operator  pi        git operations (small/fast)
+Panes and results show the full name. Commands take both (git-operator).
 
 OVERRIDE a role's model for this session (else the saved/CLI default):
   @ coding arch --coding opencode/claude-opus-4-8 --arch gpt-5.5
@@ -2211,6 +2213,7 @@ cmd_dispatch() {
     [ "$#" -eq 0 ] || shift
   done
   [ -n "$role" ] && [ -n "$task" ] || die "dispatch [--wait] [--check \"<command>\"] [--effort low|medium|high] <role> \"<task>\""
+  role=$(role_id "$role")
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   local out="$repo/.agent-out"
   local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$out/PANES.md" 2>/dev/null || true)
@@ -2510,7 +2513,7 @@ tmux_wait() {
 cmd_wait() {
   local any="" roles="" open="" r one rc=0 repo out
   while [ "$#" -gt 0 ]; do
-    case "$1" in --any) any=1 ;; -*) die "wait [--any] [<role>...]" ;; *) roles="$roles $1" ;; esac; shift
+    case "$1" in --any) any=1 ;; -*) die "wait [--any] [<role>...]" ;; *) roles="$roles $(role_id "$1")" ;; esac; shift
   done
   repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   out="$repo/.agent-out"
@@ -2702,7 +2705,8 @@ ping_end() {  # <folder with one folder per question>
 cmd_ping() {
   local roles="" r harness model tmp key pids="" rc=0 sec why
   for r in "$@"; do
-    case " $PRIORITY " in *" $r "*) roles="$roles $r" ;; *) die "ping [<role>...] — roles: $PRIORITY" ;; esac
+    r=$(role_id "$r"); is_role "$r" || die "ping [<role>...] — roles: $PRIORITY"
+    roles="$roles $r"
   done
   if [ -z "$roles" ]; then
     for r in $PRIORITY; do if command -v "$(harness_for "$r")" >/dev/null 2>&1; then roles="$roles $r"; fi; done
@@ -2962,6 +2966,7 @@ cmd_model() {
     role=$(choice_value "$picked_role")
     [ -n "$role" ] || die "nothing picked"
   fi
+  role=$(role_id "$role")
 
   local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$panes" 2>/dev/null)
   [ -n "$line" ] || die "role '$role' not on the running team (no $role line in PANES.md)"
@@ -3434,7 +3439,7 @@ pick_harness_for_role() {
   done
   [ -n "$hopts" ] || die "no supported agent CLI found on PATH ($ALL_HARNESSES)"
 
-  h=$(ui_choose "harness (CLI) for $role:" "$hopts")
+  h=$(ui_choose "harness (CLI) for the $(role_name "$role"):" "$hopts")
   h=$(choice_value "$h")
   [ -n "$h" ] || h="${current:-$def}"
   printf '%s' "$h"
@@ -3465,18 +3470,18 @@ pick_model_for_harness() {
 # `arkestra set <role>` — pick HARNESS, then a model from it; save to conf.
 # =====================================================================
 cmd_set() {
-  local role="${1:-}"
-  case " $PRIORITY " in *" $role "*) :;; *) die "set <role>: one of $PRIORITY";; esac
+  local role name; role=$(role_id "${1:-}"); name=$(role_name "$role")
+  is_role "$role" || die "set <role>: one of $PRIORITY"
   if [ "${2:-}" = --effort ]; then
     case "${3:-}" in low|medium|high|default) : ;; *) die "set $role --effort is low, medium, high or default" ;; esac
     mkdir -p "$CONF_DIR"; touch "$CONF"
     { awk -v r="$role" '!($1=="effort" && $2==r)' "$CONF"
       [ "$3" = default ] || echo "effort $role $3"; } > "$CONF.tmp"
     mv "$CONF.tmp" "$CONF"
-    printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} effort %s  ${DIM}(from the next task on)${NC}\n" "$role" "$3" >&2
+    printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} effort %s  ${DIM}(from the next task on)${NC}\n" "$name" "$3" >&2
     return 0
   fi
-  ui_title "configure role" "$role"
+  ui_title "configure role" "$name"
 
   local current_harness current_model harness chosen
   current_harness=$(conf_harness "$role")
@@ -3489,7 +3494,7 @@ cmd_set() {
   fi
 
   conf_set "$role" "$harness" "$chosen"
-  printf "\n  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s\n" "$role" "$harness" "$chosen" >&2
+  printf "\n  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s\n" "$name" "$harness" "$chosen" >&2
   printf "  ${DIM}saved to %s${NC}\n" "$CONF" >&2
 }
 
@@ -3523,11 +3528,11 @@ main() {
       --orch) shift; [ "$#" -gt 0 ] || die "--orch needs a value (claude|codex)"; orch="$1" ;;
       --mux) shift; [ "$#" -gt 0 ] || die "--mux needs a value (rex|tmux)"; ARKESTRA_MUX="$1" ;;
       --start) start=1 ;;
-      --arch|--coding|--impl|--logs|--git)
-        local rr="${1#--}"; shift; [ "$#" -gt 0 ] || die "--$rr needs a model"
-        eval "OVR_$rr=\"\$1\""; want="$want $rr" ;;
-      arch|coding|impl|logs|git) want="$want $1" ;;
-      *) die "unknown arg '$1' (try: $INVOKE --help)" ;;
+      *)      # a role, or --<role> and a model for this session
+        local rr; rr=$(role_id "${1#--}")
+        is_role "$rr" || die "unknown arg '$1' (try: $INVOKE --help)"
+        case "$1" in --*) shift; [ "$#" -gt 0 ] || die "--$rr needs a model"; eval "OVR_$rr=\"\$1\"" ;; esac
+        want="$want $rr" ;;
     esac
     shift
   done
