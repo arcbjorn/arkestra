@@ -19,7 +19,7 @@ teardown() { arkestra_teardown; }
 
 @test "all expected harnesses are recognized" {
   source_arkestra
-  for h in codex opencode pi agy reasonix grok kimi; do
+  for h in codex opencode pi agy dsh grok kimi; do
     run is_harness "$h"
     [ "$status" -eq 0 ] || { echo "is_harness $h failed"; return 1; }
   done
@@ -191,49 +191,54 @@ teardown() { arkestra_teardown; }
 }
 
 # ---------------------------------------------------------------------------
-# reasonix
+# dsh (DeepSeek Harness)
 # ---------------------------------------------------------------------------
 
-@test "reasonix model list and default come from doctor --json" {
-  # Real `doctor --json` is pretty-printed: one "name" per line (the extraction
-  # regex is greedy, so it relies on that).
-  stub_cli reasonix '[ "$1" = "doctor" ] && cat <<OUT
-{
-  "default_model": "deepseek-flash",
-  "models": [
-    { "name": "deepseek-flash" },
-    { "name": "deepseek-pro" }
-  ]
-}
+@test "dsh default model comes from its settings, another provider with its name" {
+  stub_cli dsh 'cat <<OUT
+- id: agent
+  name: "@deepseek-ai/dsh-agent"
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: ${PROVIDER:-deepseek-official}
+    model: deepseek-flash
+- id: other
+  config:
+    model: no
 OUT'
   source_arkestra
-  run list_models_for reasonix
-  [ "${lines[0]}" = "deepseek-flash" ]
-  [ "${lines[1]}" = "deepseek-pro" ]
-  run default_for reasonix
-  [ "$output" = "deepseek-flash" ]
-}
-
-@test "reasonix validation matches a provider name" {
-  stub_cli reasonix '[ "$1" = "doctor" ] && cat <<OUT
-{
-  "models": [
-    { "name": "deepseek-flash" },
-    { "name": "deepseek-pro" }
-  ]
-}
-OUT'
-  source_arkestra
-  run valid_for reasonix "deepseek-flash"
+  [ "$(default_for dsh)" = "deepseek-flash" ]
+  [ "$(PROVIDER=openrouter default_for dsh)" = "openrouter/deepseek-flash" ]
+  run valid_for dsh "openrouter/deepseek/whatever"        # it has no list to check against
   [ "$status" -eq 0 ]
-  run valid_for reasonix "deepseek-ghost"
+  rm "$BIN_DIR/dsh"; run valid_for dsh "deepseek-flash"
   [ "$status" -ne 0 ]
 }
 
-@test "reasonix worker_cmd uses 'run' with no global flags" {
+@test "dsh gets the model and the effort through arkestra's patch" {
+  stub_cli dsh 'printf "%s\n" "$ARKESTRA_DSH_MODEL|$ARKESTRA_DSH_EFFORT" "$@"'
   source_arkestra
-  run worker_cmd reasonix "deepseek-flash" "task"
-  [ "$output" = "reasonix run --model 'deepseek-flash' 'task'" ]
+  run eval "$(ARKESTRA_PRIVATE=show worker_cmd dsh "a/b" "-fix 'it'")"
+  [ "$output" = "a/b|
+headless
+--patch
+$(self_dir)/dsh.yml
+--permission-mode
+danger-full-access
+--
+-fix 'it'" ] || { echo "$output"; false; }
+  [ -s "$(self_dir)/dsh.yml" ]
+  run eval "$(EFFORT=medium ARKESTRA_PRIVATE=show harness_spec dsh events "'m'" "'t'")"
+  [[ "$output" == "m|high"*"--json"* ]] || { echo "$output"; false; }      # it knows no medium
+}
+
+@test "a role that is still on reasonix is told what to use instead" {
+  stub_cli reasonix ':'
+  source_arkestra
+  run is_harness reasonix; [ "$status" -ne 0 ]
+  run valid_for reasonix m; [ "$status" -ne 0 ]
+  [[ "$(list_models_for reasonix)" == *dsh* ]]
 }
 
 # ---------------------------------------------------------------------------
