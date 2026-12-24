@@ -331,8 +331,8 @@ OTHER COMMANDS:
                                          uses it; orchestrator keeps its context).
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
   @ wait <role>               (block until the role has a result; print
-                                         exit code + summary. A Claude orchestrator
-                                         gets it by itself, and need not wait.
+                                         what came of it. A Claude orchestrator gets it by
+                                         itself, and need not wait.
                                          exit 75, Rex only: the worker is asking
                                          something; answer in its pane, wait again.)
   @ stop [--all] [--current] [--keep-out] [--yes]
@@ -744,21 +744,14 @@ has_view() {
 }
 
 # view_script <role> <cli> <model> <task> <out> — the part of a pane's program that
-# runs the worker and shows its steps. Leaves the exit code in $ec and the summary in
-# $sum. No worker can wait for an answer here: its input is empty.
+# runs the worker and shows its steps, after what run_tools prints. Leaves the exit code
+# in $ec and the summary in $sum. No worker can wait for an answer: its input is empty.
 view_script() {
   local m t; m=$(shquote "$3"); t=$(shquote "$(compose_task "$1" "$4")")
-  printf 'role=%s cli=%s model=%s\nws=%s\nout=%s\njq=%s\nprogram=%s\ntask=%s\n' \
-    "$(shquote "$1")" "$(shquote "$2")" "$m" "$(shquote "${5%/.agent-out}")" "$(shquote "$5")" \
+  printf 'cli=%s model=%s\njq=%s\nprogram=%s\ntask=%s\n' "$(shquote "$2")" "$m" \
     "$(shquote "$(command -v jq)")" "$(shquote "$(self_dir)/render.jq")" "$(shquote "$4")"
   printf 'worker() {\n%s\n}\n' "$(harness_spec "$2" events "$m" "$t")"
   cat <<'EOF'
-size=$(stty size 2>/dev/null) || size=80
-cols=${size#* }
-case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
-[ "$cols" -ge 40 ] || cols=40
-[ "$cols" -le 100 ] || cols=100
-if [ -n "${NO_COLOR:-}" ]; then color=0; else color=1; fi
 render() {
   "$jq" -nRj --unbuffered --arg mode "$1" --arg cli "$cli" --arg ws "$ws" --argjson cols "$cols" \
     --argjson color "$color" --arg role "$role" --arg model "$model" --arg task "$task" \
@@ -778,6 +771,7 @@ ec=${PIPESTATUS[0]}
 
 result=$(render result < "$out/$role.events.jsonl" 2>/dev/null) || result=fail
 sum=$(printf '%s\n' "$result" | sed -n 2p)
+ran=$(printf '%s\n' "$result" | sed -n 3p)
 case "$ec:$result" in
   0:ok*) : ;;
   0:*)   ec=1 ;;                                   # it says so itself, or never answered
@@ -797,13 +791,135 @@ EOF
 # the next one shows its steps. (The result, .done and .out, is the caller's to drop,
 # once it is certain that there will be a next one.)
 new_view() {
-  rm -f "${2:?}/$1.out.raw" "${2:?}/$1.err" "${2:?}/$1.events.jsonl" "${2:?}/.sum-$1" "${2:?}/.view-$1"
+  local f
+  for f in "$1".out.raw "$1".err "$1".events.jsonl ".sum-$1" ".view-$1" ".facts-$1"
+  do rm -f "${2:?}/$f"; done
   [ -z "${3:-}" ] || printf '%s\n' "$3" > "$2/.view-$1"
 }
 
 # view_collect <role> <out> — the steps as plain text, without arkestra's header
 view_collect() {
-  sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" "$2/$1.out.raw" 2>/dev/null | sed '1,/^╰─$/d' > "$2/$1.out"
+  local esc; esc=$(printf '\033')
+  sed -e "s/$esc\[[0-9;?]*[a-zA-Z]//g" -e "s/$esc\][^$esc]*${esc}[\\]//g" "$2/$1.out.raw" 2>/dev/null \
+    | sed '1,/^╰─$/d' > "$2/$1.out"
+}
+
+# =====================================================================
+# WHAT REALLY HAPPENED: files, commits
+# =====================================================================
+# A worker's summary is its own word. What the script can find out itself is added to the
+# result, a line each, for the lead and for whoever looks at the pane:
+#
+#   changed    the files that are different now, with line counts. From two pictures of
+#              the working tree, so edits made through the shell count as well
+#   committed  the commits made since (git role)
+#   ran        the tests and builds that the worker ran by itself, if its events tell
+#
+#   .facts-<role>     these lines          .tree-<role>/  the picture from before
+#
+# From tree_add to wrap_up the functions are also copied into the pane's program.
+
+# tree_add <role> <out> <seconds> — take a picture of all files, as git would commit them,
+# and print its tree id. Index and objects are arkestra's own: the repository does not
+# notice. It takes some hundredths of a second. With gigabytes of new files it takes
+# longer than anybody wants to wait, and then there is none.
+tree_add() {
+  local t="$2/.tree-$1" n=0 p
+  (
+    export GIT_INDEX_FILE="$t/index" GIT_OBJECT_DIRECTORY="$t/objects" GIT_OPTIONAL_LOCKS=0
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=$(cat "$t/repo"); export GIT_ALTERNATE_OBJECT_DIRECTORIES
+    cd "${2%/.agent-out}" || exit 1
+    git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.looseCompression=0 \
+      add -A --ignore-errors -- . ':(exclude).agent-out' ':(exclude).worktrees' >/dev/null 2>&1 </dev/null & p=$!
+    while kill -0 "$p" 2>/dev/null; do
+      n=$((n+1)); [ "$n" -le $(( $3 * 50 )) ] || { kill "$p"; exit 1; }
+      sleep 0.02
+    done
+    git write-tree 2>/dev/null
+  )
+}
+
+# tree_before <role> <out> — remember how things are before the run (for writers only)
+tree_before() {
+  local t="${2:?}/.tree-$1" ws="${2%/.agent-out}"
+  rm -rf "$t"
+  writes "$1" || return 0
+  mkdir -p "$t/objects"
+  git -C "$ws" rev-parse -q --verify HEAD > "$t/head" 2>/dev/null || true
+  ( cd "$ws" && cd "$(git rev-parse --git-path objects)" && pwd ) > "$t/repo" 2>/dev/null || return 0
+  cp "$(git -C "$ws" rev-parse --absolute-git-dir)/index" "$t/index" 2>/dev/null || true
+  tree_add "$1" "$2" 5 > "$t/before" 2>/dev/null || rm -f "$t/before"
+}
+
+# tree_changes <role> <out> — "2 files +41 -3: a.js +40 -3, b.js +1", or "no files".
+# Nothing, if nobody can say.
+tree_changes() {
+  local t="$2/.tree-$1" now
+  [ "$1" != git ] && [ -s "$t/before" ] && now=$(tree_add "$1" "$2" 20) && [ -n "$now" ] || return 0
+  GIT_OBJECT_DIRECTORY="$t/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES=$(cat "$t/repo") \
+    git -C "${2%/.agent-out}" -c core.quotePath=false diff --no-ext-diff --no-renames --numstat "$(cat "$t/before")" "$now" 2>/dev/null \
+    | awk -F '\t' '
+        function c(a, d) { return (a > 0 ? " +" a : "") (d > 0 ? " -" d : "") }
+        { n++; a += $1; d += $2; if (n <= 8) l = l (n > 1 ? ", " : "") $3 c($1, $2) }
+        END { if (!n) print "no files"
+              else print n " file" (n > 1 ? "s" : "") c(a, d) ": " l (n > 8 ? ", and " n - 8 " more" : "") }'
+}
+
+# commits_since <role> <out> — how many the git role made
+commits_since() {
+  local h; h=$(cat "$2/.tree-$1/head" 2>/dev/null)
+  [ "$1" = git ] && [ -n "$h" ] || return 0
+  h=$(git -C "${2%/.agent-out}" rev-list --count "$h..HEAD" 2>/dev/null) || return 0
+  if [ "$h" = 0 ]; then echo nothing; elif [ "$h" = 1 ]; then echo "1 commit"; else echo "$h commits"; fi
+}
+
+# facts <role> <out> — the lines that need no worker and no pane. The watchdog writes
+# them if a run did not come to its own end: what did it leave behind?
+facts() {
+  local w; w=$(tree_changes "$1" "$2"); [ -z "$w" ] || echo "changed: $w"
+  w=$(commits_since "$1" "$2"); [ -z "$w" ] || echo "committed: $w"
+}
+
+# wrap_up — how every run's program ends. Finds the facts and shows them.
+# Uses $role $out $ec $ran.
+# shellcheck disable=SC2154  # run_tools sets what it uses
+wrap_up() {
+  local f="$out/.facts-$role" line
+  facts "$role" "$out" > "$f"
+  if [ -n "${ran:-}" ]; then echo "ran: $ran" >> "$f"
+  elif [ -f "$out/.view-$role" ] && [ "$ec" = 0 ] && grep -q '^changed: [0-9]' "$f"; then
+    echo "ran: no test, build or lint that arkestra could see" >> "$f"
+  fi
+  show() {  # <what> <text> <color>
+    local w="$1" l
+    printf '%s\n' "$2" | fold -s -w "$((cols - 13))" | while IFS= read -r l; do
+      if [ "$color" = 1 ]; then printf '  \033[38;5;8m%-9s\033[0m \033[%sm%s\033[0m\n' "$w" "$3" "$l"
+      else printf '  %-9s %s\n' "$w" "$l"; fi
+      w=""
+    done | keep
+  }
+  keep() { if [ -f "$out/.view-$role" ]; then tee -a "$out/$role.out.raw"; else cat; fi; }
+  # where only the pane has the worker's output, rex_collect cuts it off here
+  if [ ! -f "$out/.view-$role" ] && [ -s "$f" ]; then echo "  ── after the run"; fi
+  while IFS= read -r line; do
+    case "$line" in ran:*) continue ;; esac                      # the card has it already
+    show "${line%%: *}" "${line#*: }" 0
+  done < "$f"
+}
+
+# run_tools <role> <out> — the first part of a pane's program: its settings, and
+# the functions above
+run_tools() {
+  printf 'role=%s out=%s\nws=%s\n' "$(shquote "$1")" "$(shquote "$2")" "$(shquote "${2%/.agent-out}")"
+  cat <<'EOF'
+size=$(stty size 2>/dev/null) || size=80
+cols=${size#* }
+case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
+[ "$cols" -ge 40 ] || cols=40
+[ "$cols" -le 100 ] || cols=100
+if [ -n "${NO_COLOR:-}" ]; then color=0; else color=1; fi
+EOF
+  declare -f writes tree_add tree_changes commits_since facts wrap_up put_result
 }
 
 # ---- telling a hang from work, for both multiplexers ------------------
@@ -1296,6 +1412,7 @@ rex_dispatch() {
     fi
   fi
 
+  tree_before "$role" "$out"
   if has_view "$harness"; then view=1; cmd=$(view_script "$role" "$harness" "$model" "$task" "$out")
   else cmd=$(worker_cmd "$harness" "$model" "$(compose_task "$role" "$task")")
        cmd="cat \"\$header\"
@@ -1316,8 +1433,10 @@ say() { printf '\033]7501;state=%s:app=%s:msg=%s\033\\' "$1" "$app" "$(printf '%
 trap : INT    # Ctrl-C reaches the worker; its exit is still reported
 say working "$title"
 EOF
+    run_tools "$role" "$out"
     printf '%s\n' "$cmd"
     cat <<'EOF'
+wrap_up
 if [ "$ec" = 0 ]; then say idle "$title"; else say error "$title"; fi
 exit "$ec"
 EOF
@@ -1357,16 +1476,25 @@ rex_collect() {
   if [ -f "$3/.view-$1" ]; then view_collect "$1" "$3"; return 0; fi
   local o="$3/$1.out" t="$3/.out-$1.tmp"
   rex_cli capture -s "$REX_SES" -b "$2" --trim --unwrap > "$t" 2>/dev/null || return 1
-  if grep -q '^╭─ ▶ ' "$t"; then sed '1,/^╰─$/d' "$t" > "$o"; else cp "$t" "$o"; fi
+  if grep -q '^╭─ ▶ ' "$t"; then sed '1,/^╰─$/d' "$t"; else cat "$t"; fi | sed '/^  ── after the run$/,$d' > "$o"
   rm -f "${3:?}/.out-$1.tmp"
 }
 
-# rex_result <role> <pane> <out> <code> <summary> — write .done, once, and only
-# for the run that is still current. Moved into place so `wait` never reads half.
+# put_result <role> <run> <out> <code> <summary> — write .done: the exit code, the summary,
+# and the facts. A run that did not come to its end has none yet, so they are looked up
+# now. Moved into place so `wait` never reads half.
+put_result() {
+  [ -f "$3/.facts-$1" ] || facts "$1" "$3" > "$3/.facts-$1" 2>/dev/null
+  { printf '%s\n%s\n' "$4" "$5"; cat "$3/.facts-$1"; } > "$3/.done-$1.tmp" && mv -f "$3/.done-$1.tmp" "$3/$1.done"
+  rm -rf "${3:?}/.tree-$1"
+}
+
+# rex_result <role> <pane> <out> <code> <summary> — the result, once, and only for the
+# run that is still current
 rex_result() {
   local d="$3/$1.done"
   [ "$(cat "$3/.block-$1" 2>/dev/null)" = "$2" ] && [ ! -f "$d" ] || return 0
-  printf '%s\n%s\n' "$4" "$5" > "$3/.done-$1.tmp" && mv -f "$3/.done-$1.tmp" "$d"
+  put_result "$@"
   rm -f "${3:?}/$1.blocked"
 }
 
@@ -1803,6 +1931,7 @@ cmd_dispatch() {
   # still busy": it would report this run as hung, and interrupt it.
   local mark="$out/.current-$role" run view="" cmd
   run="$$-$(date +%s)"
+  tree_before "$role" "$out"
   echo "$run" > "$mark"; echo "$pane_pid" > "$out/.pid-$role"
   rm -f "$out/$role.done" "$out/$role.out" "$out/.waker-$role"
   if has_view "$harness"; then view=1; new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
@@ -1815,6 +1944,7 @@ cmd_dispatch() {
   # The lead reads .done (tiny), and opens .out only when it needs detail.
   {
     printf '#!/usr/bin/env bash\ntrap : INT\n'
+    run_tools "$role" "$out"
     if [ -n "$view" ]; then
       view_script "$role" "$harness" "$model" "$task" "$out"
       declare -f view_collect
@@ -1824,8 +1954,7 @@ cmd_dispatch() {
       cmd=$(worker_cmd "$harness" "$model" "$(compose_task "$role" "$task")")
       run_banner_for "$role" "$harness" "$model" "$task" > "$out/.runhdr-$role"
       # shellcheck disable=SC2016  # for the program, not for us
-      printf 'role=%s out=%s empty=%s\ncat "$out/.runhdr-$role"\n%s\nec=$?\n' \
-        "$(shquote "$role")" "$(shquote "$out")" "$(shquote "$EMPTY_RUN")" \
+      printf 'empty=%s\ncat "$out/.runhdr-$role"\n%s\nec=$?\n' "$(shquote "$EMPTY_RUN")" \
         "$(pty_wrap "$cmd 2>&1" "$(shquote "$out/$role.out.raw")")"
       cat <<'EOF'
 # Strip, in order: color and cursor escapes; carriage returns; backspace/EOT bytes; the
@@ -1844,10 +1973,13 @@ EOF
     cat <<'EOF'
 # Once the watchdog has given up on this run, or the role has another one, a late
 # finish must not report over that. Moved into place, so `wait` never reads half.
-[ "$(cat "$mark" 2>/dev/null)" = "$run" ] || exit 0
-view_collect "$role" "$out"
-[ "$(cat "$mark" 2>/dev/null)" = "$run" ] || exit 0
-printf '%s\n%s\n' "$ec" "$sum" > "$out/.done-$role.tmp" && mv -f "$out/.done-$role.tmp" "$out/$role.done"
+mine() { [ "$(cat "$mark" 2>/dev/null)" = "$run" ]; }
+mine || exit 0
+view_collect "$role" "$out"      # an empty answer turns into a failure here
+wrap_up
+mine || exit 0
+[ ! -f "$out/.view-$role" ] || view_collect "$role" "$out"      # with what wrap_up added
+put_result "$role" "$run" "$out" "$ec" "$sum"
 EOF
   } > "$out/.run-$role.tmp"
   mv -f "$out/.run-$role.tmp" "$out/.run-$role.sh"     # new inode: bash reads a running script as it goes
@@ -1913,11 +2045,11 @@ tmux_start_supervisor() {  # role  pane  run  out
   echo "$!" > "$4/.sup-$1"
 }
 
-# tmux_result <role> <run> <out> <code> <summary> — write .done, once, and only for the
-# run that is still current. Moved into place so `wait` never reads half.
+# tmux_result <role> <run> <out> <code> <summary> — the result, once, and only for the run
+# that is still current
 tmux_result() {
   [ "$(cat "$3/.current-$1" 2>/dev/null)" = "$2" ] && [ ! -f "$3/$1.done" ] || return 0
-  printf '%s\n%s\n' "$4" "$5" > "$3/.done-$1.tmp" && mv -f "$3/.done-$1.tmp" "$3/$1.done"
+  put_result "$@"
 }
 
 # tmux_supervise <role> <pane> <run> <out> — the watchdog: follow one run to its result.
@@ -2074,7 +2206,7 @@ cmd_wake() {
   if [ "$(cat "$out/.waker-$role" 2>/dev/null)" != "$$" ]; then return 0; fi     # already known, or replaced
   if supervisor_alive "$(cat "$out/.waiter-$role" 2>/dev/null || true)"; then return 0; fi
   rm -f "$out/.waker-$role"
-  if [ "$rc" = 0 ]; then text=$(show_result "$role" "$out" 2>&1) || true; fi
+  if [ "$rc" = 0 ]; then rm -f "$out/.open-$role"; text=$(show_result "$role" "$out" 2>&1) || true; fi
   printf '%s\n' "$text" | sed "s/$(printf '\033')\[[0-9;]*m//g" >&2
   return 2
 }
@@ -2087,74 +2219,44 @@ await_result() {
   else tmux_wait "$1" "$2"; fi
 }
 
-# show_result <role> <out> — tell it in two lines, and return the worker's exit code
-show_result() {
-  local role="$1" d="$2/$1.done"
-  local ec sum
-  ec=$(sed -n '1p' "$d"); sum=$(sed -n '2p' "$d")
-  case "$ec" in
-    0)   printf "${GREEN}✓ %s done${NC}  %s\n" "$role" "$sum" ;;
-    124) # A 124 is either BLOCKED (sitting on a prompt no headless worker can
-         # answer) or wedged. They need different responses from the lead, so
-         # say which one it is instead of a generic "hung".
-         case "$sum" in
-           BLOCKED:*)
-             printf "${RED}✗ %s BLOCKED ON A PROMPT${NC}  %s\n" "$role" "$sum" >&2
-             printf "  ${YELLOW}↳ The worker is waiting for input nobody can give. Tell the user what to approve (check the %s pane); retrying the same task will block again.${NC}\n" "$role" >&2 ;;
-           *)
-             printf "${RED}✗ %s TIMED OUT/HUNG${NC}  %s\n" "$role" "$sum" >&2
-             if [ "${ARKESTRA_ORCH:-}" = codex ]; then
-               printf "  ${YELLOW}↳ Decide next step: inspect .agent-out/%s.out, retry narrower, swap model, or ask.${NC}\n" "$role" >&2
-             else
-               printf "  ${YELLOW}↳ HALT: do NOT do this work yourself. Report it; inspect .agent-out/%s.out only if needed.${NC}\n" "$role" >&2
-             fi ;;
-         esac ;;
-    *)   printf "${RED}✗ %s FAILED (exit %s)${NC}  %s\n" "$role" "$ec" "$sum" >&2
-         if [ "${ARKESTRA_ORCH:-}" = codex ]; then
-           printf "  ${YELLOW}↳ Decide next step: inspect .agent-out/%s.out, retry narrower, swap model, or ask.${NC}\n" "$role" >&2
-         else
-           printf "  ${YELLOW}↳ HALT: do NOT do this work yourself. Report it; inspect .agent-out/%s.out only if needed.${NC}\n" "$role" >&2
-         fi ;;
+# read_result <role> <out> — sets R_CODE and R_SUM from .done, and R_WORD, what to call it.
+read_result() {
+  R_CODE=$(sed -n 1p "$2/$1.done" 2>/dev/null); R_CODE="${R_CODE:-1}"
+  R_SUM=$(sed -n 2p "$2/$1.done" 2>/dev/null)
+  case "$R_CODE:$R_SUM" in
+    0:*)           R_WORD="done" ;;
+    124:BLOCKED:*) R_WORD="BLOCKED ON A PROMPT" ;;
+    124:*)         R_WORD="TIMED OUT/HUNG" ;;
+    *)             R_WORD="FAILED (exit $R_CODE)" ;;
   esac
+}
+
+# show_result <role> <out> — tell it in a few lines, and return the worker's exit code
+show_result() {
+  local role="$1" out="$2" log=".agent-out/$1.out"
+  read_result "$role" "$out"
+  if [ "$R_CODE" = 0 ]; then
+    printf "${GREEN}✓ %s done${NC}  %s\n" "$role" "$R_SUM"
+    sed -e 1,2d -e 's/^/  /' "$out/$role.done"
+    return 0
+  fi
+  {
+    printf "${RED}✗ %s %s${NC}  %s\n" "$role" "$R_WORD" "$R_SUM"
+    sed -e 1,2d -e 's/^/  /' "$out/$role.done"
+    # They need different responses from the lead: a prompt no headless worker can answer,
+    # and everything else.
+    if [ "$R_WORD" = "BLOCKED ON A PROMPT" ]; then
+      printf "  ${YELLOW}↳ The worker is waiting for input nobody can give. Tell the user what to approve (check the %s pane); retrying the same task will block again.${NC}\n" "$role"
+    elif [ "${ARKESTRA_ORCH:-}" = codex ]; then
+      printf "  ${YELLOW}↳ Decide next step: inspect %s, retry narrower, swap model, or ask.${NC}\n" "$log"
+    else
+      printf "  ${YELLOW}↳ HALT: do NOT do this work yourself. Report it; inspect %s only if needed.${NC}\n" "$log"
+    fi
+  } >&2
   # exit code mirrors the worker so a caller (or the orchestrator) can branch on it.
   return "$R_CODE"
 }
 
-# =====================================================================
-# `arkestra status` — a line per role: what it does now, or how it ended. Only looks:
-# nothing is changed or started.
-# =====================================================================
-cmd_status() {
-  local repo out line role harness model color state more since cli
-  repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  out="$repo/.agent-out"
-  [ -s "$out/PANES.md" ] || { printf "  no team is running here. All teams: %s sessions\n" "$INVOKE"; return 0; }
-  [ -n "$(team_in "$repo")" ] || printf "  ${YELLOW}the team is not running any more. This is what it left:${NC}\n"
-  while IFS= read -r line; do
-    role="${line%% *}"; [ -n "$role" ] || continue
-    harness=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
-    model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
-    more=""
-    if [ ! -f "$out/.current-$role" ] && [ ! -f "$out/.block-$role" ]; then color="$GRAY"; state="idle"
-    elif [ -f "$out/$role.done" ]; then
-      read_result "$role" "$out"; more="$R_SUM"
-      if [ "$R_CODE" = 0 ]; then color="$GREEN"; state="done"; else color="$RED"; state="$R_WORD"; fi
-    elif [ -f "$out/$role.blocked" ]; then
-      color="$YELLOW"; state="asks you"; more="$(cat "$out/$role.blocked" 2>/dev/null) (answer in its pane)"
-    else
-      since=$(cat "$out/.since-$role" 2>/dev/null || date +%s)
-      color="$CYAN"; state="works, $(took $(( $(date +%s) - since )))"
-      if ! supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null || true)"; then
-        color="$YELLOW"; state="unknown"; more="nothing watches this run any more; $INVOKE wait $role looks after it"
-      elif [ -f "$out/.checking-$role" ]; then more="check: $(cat "$out/.checking-$role" 2>/dev/null || true)"
-      elif cli=$(cat "$out/.view-$role" 2>/dev/null); then
-        more=$(render now "$cli" "$repo" < "$out/$role.events.jsonl" 2>/dev/null || true)
-      fi
-    fi
-    printf "  ${B}%-6s${NC}  ${color}%-14s${NC}  ${GRAY}%s · %s${NC}\n" "$role" "$state" "$harness" "$model"
-    [ -z "$more" ] || printf "          %s\n" "$more"
-  done < "$out/PANES.md"
-}
 
 # =====================================================================
 # `arkestra model [<role>] [[<harness>] <model>]` — change a LIVE team's worker
@@ -2791,12 +2893,14 @@ main() {
   case "$orch" in ""|claude|codex) : ;;
     *) die "--orch must be claude or codex (got '$orch')" ;; esac
 
+  ask_ahead "$roles"
   select_mux                                 # Rex if usable, else tmux
   SESSION=$(resolve_session "$name")         # unique <repo>-<name|N>; no collision
   ORCH=$(pick_orchestrator "$orch")          # claude (default) or codex for pane 0
   command -v "$ORCH" >/dev/null 2>&1 || die "$ORCH (orchestrator) is required"
   local ws; ws=$(pick_workspace "$repo") || exit $?
   probe "$roles" || exit $?
+  rm -rf "${ANSWERS:-/nonexistent}"; ANSWERS=""
   launch "$roles" "$repo" "$ws"
 
   # --start: jump straight into the team. Inside an existing tmux client we must
