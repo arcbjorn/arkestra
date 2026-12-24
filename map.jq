@@ -45,6 +45,10 @@ def changed_files:      # "2 files +41 -3: a.js +40 -3, b.js +1, and 3 more"
     | {files: map(select(test("^and [0-9]+ more$") | not) | capture("^(?<f>.*?)( \\+(?<a>[0-9]+))?( -(?<d>[0-9]+))?$") | {f, a: (.a | num), d: (.d | num)}),
        more: (map(select(test("^and [0-9]+ more$")) | split(" ")[1] | tonumber) | add // 0)} end;
 
+def all_files($line):      # the whole list, a line each: "<added> <removed> <file>"
+  {files: map(capture("^(?<a>[0-9]+) (?<d>[0-9]+) (?<f>.*)$") | {f: (.f | clean), a: (.a | num), d: (.d | num)})}
+  | .more = ([($line // "" | capture("^changed: (?<n>[0-9]+)") | .n | num) - (.files | length), 0] | max);
+
 def runs:
   . as $f
   | [keys[] | select(startswith("log/") and endswith("/who")) | split("/")[1] | tonumber] | sort
@@ -53,6 +57,8 @@ def runs:
       | ($f["log/\($n)/done"] // (if $latest then $f["\($role).done"] else null end)) as $d
       | ($d[1] // "" | clean) as $sum
       | ([$d[2:][]? | select(startswith("check: "))][0] // null) as $check
+      | ([$d[2:][]? | select(startswith("changed: "))][0] // null) as $changed
+      | ($f["log/\($n)/changed"] // (if $latest then $f[".changed-\($role)"] else null end)) as $list
       | {n: $n, role: $role, since: ($who[4] | num),
          part: ([$f["log/\($n)/task"][]? | capture("^ *PART:? +(?<p>[A-Za-z0-9_-]+)") | .p][0] // null),
          ended: (($f["log/\($n)/ended"] // (if $latest then $f[".ended-\($role)"] else null end))[0] // $who[4] | num),
@@ -67,8 +73,10 @@ def runs:
                 elif $d[0] == "124" and ($sum | startswith("BLOCKED")) then "blocked" elif $d[0] == "124" then "hung" else "failed" end),
          cmd: (if $check == null then null else $check | sub("^check: (ok|FAILED), "; "") | sub(": exit [0-9]+(: .*)?$"; "") end),
          passed: ($check != null and ($check | startswith("check: ok"))),
+         # of a role that writes, nobody knows it if nothing is said
+         touched: (if $changed == null then $role | among(["coding", "impl"]) else $changed | startswith("changed: no files") | not end),
          why: (if $check != null and ($check | startswith("check: FAILED")) then ($check | capture(": exit (?<x>[0-9]+)(: (?<w>.*))?$") | .w // "exit \(.x)" | clean) else null end)}
-        + ([$d[2:][]? | select(startswith("changed: "))][0] | changed_files));
+        + (if $list != null and $changed != null then $list | all_files($changed) else $changed | changed_files end));
 
 def glob: rtrimstr("/") | gsub("(?<c>[.+^${}()|\\[\\]\\\\])"; "\\\(.c)") | gsub("\\*+"; ".*") | gsub("\\?"; ".") | "^\(.)(/.*)?$";
 
@@ -96,7 +104,7 @@ def judge($runs; $changes):
          elif $last.ok | not then {state: $last.word, look: "bad", at: $last.ended}
          elif $cmd != null and $good < $moved then {state: "recheck", look: "warn", at: $by["\($moved)"].ended}
          elif $cmd == null and $moved > $last.n then {state: "changed", look: "warn", at: $by["\($moved)"].ended}
-         elif $cmd == null and $mine != [] then {state: "unchecked", look: "warn", at: $last.ended}
+         elif $cmd == null and ($mine != [] or any($own[]; .touched)) then {state: "unchecked", look: "warn", at: $last.ended}
          else {state: "done", look: "good", at: (if $good > $last.n then $by["\($good)"].ended else $last.ended end)} end) as $s
       | $p + $s + {last: $last, tries: ($bad + 1), cmd: $cmd, by: $by["\($moved)"], ready: ($last != null and $last.live == null and $last.ok),
           files: ($mine | group_by(.f) | map({f: .[0].f, a: (map(.a) | add), d: (map(.d) | add)}) | sort_by(-(.a + .d))),
