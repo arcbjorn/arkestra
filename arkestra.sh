@@ -274,7 +274,8 @@ conf_swap() {
   awk -v r="$2" -v c="$3" -v m="$4" -v new="$5" "
     { l = \$0; sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +/, \"\", l) }
     $1 { if (new != \"\") print new; new = \"\"; next } { print } END { if (new != \"\") print new }" "$CONF" > "$CONF.tmp"
-  mv "$CONF.tmp" "$CONF"
+  # a link, as into a folder of dotfiles, stays one
+  if [ -L "$CONF" ]; then cat "$CONF.tmp" > "$CONF"; rm -f "$CONF.tmp"; else mv "$CONF.tmp" "$CONF"; fi
 }
 conf_effort() { conf_swap '$1 == "effort" && $2 == r' "$1" "" "" "$([ "$2" = default ] || echo "effort $1 $2")"; }
 # conf_fallback <role> [<cli> <effort> <model>] — one more, at the end; without it, none any more
