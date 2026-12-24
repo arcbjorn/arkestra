@@ -153,7 +153,8 @@ def grok:
   elif .type == "max_turns_reached" then {k: "fatal", text: "stopped at the limit of turns, before it was finished"}
   elif .type == "end" then
     {k: "usage", tokens: ((.usage.total_tokens // 0)), cost: .total_cost_usd},
-    (if .stopReason // "" | among(["max_tokens", "max_turn_requests", "refusal", "cancelled"])
+    (if .stopReason == "cancelled" then empty                # stderr says what it would have asked
+     elif .stopReason // "" | among(["max_tokens", "max_turn_requests", "refusal"])
      then {k: "fatal", text: "stopped before it was finished (\(.stopReason))"} else {k: "done"} end)
   else empty end;
 
