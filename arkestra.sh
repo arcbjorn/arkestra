@@ -817,7 +817,7 @@ pi_default() {
 banner_for() {
   local role="$1" harness="$2" model="$3"
   printf '\033[38;5;8m┌─ \033[38;5;4m%s\033[38;5;8m · \033[38;5;6m%s\033[38;5;8m · %s\n│  \033[38;5;3midle\033[38;5;8m · orchestrator dispatches here\n└─\033[0m\n' \
-    "$role" "$harness" "$model"
+    "$(role_name "$role")" "$harness" "$model"
 }
 
 # ---- run_banner: a styled header printed in the pane right before a dispatched
@@ -829,7 +829,7 @@ run_banner_for() {
   local role="$1" harness="$2" model="$3" task="$4"
   local t; t=$(printf '%s' "$task" | tr '\n' ' ' | clip 72)
   printf '\033[38;5;8m╭─ \033[1;38;5;2m▶ %s\033[0;38;5;8m · \033[38;5;6m%s\033[38;5;8m · %s\n│  \033[38;5;7m%s\033[38;5;8m\n╰─\033[0m\n' \
-    "$role" "$harness" "$model" "$t"
+    "$(role_name "$role")" "$harness" "$model" "$t"
 }
 
 # ---- pty_wrap: emit a command that runs $1 (a shell command STRING) under a
@@ -882,7 +882,7 @@ view_script() {
   cat <<'EOF'
 render() {
   "$jq" -nRj --unbuffered --arg mode "$1" --arg cli "$cli" --arg ws "$ws" --argjson cols "$cols" \
-    --argjson color "$color" --arg role "$role" --arg model "$model" --arg task "$task" \
+    --argjson color "$color" --arg role "$name" --arg model "$model" --arg task "$task" \
     --arg app "${app:-}" -f "$program"
 }
 plain() { sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" | tr -d '\000-\010\013-\037\177'; }
@@ -1067,7 +1067,7 @@ wrap_up() {
   done < "$f"
   [ -n "$check" ] && [ "$ec" = 0 ] || return 0
 
-  if [ -n "${app:-}" ]; then say working "$role: $check"; fi
+  if [ -n "${app:-}" ]; then say working "$name: $check"; fi
   printf '%s\n' "$check" > "$out/.checking-$role"
   : > "$out/$role.check"
   t0=$(date +%s); pid=""
@@ -1095,7 +1095,7 @@ wrap_up() {
 # run_tools <role> <out> <check> — the first part of a pane's program: its settings, and
 # the functions above
 run_tools() {
-  printf 'role=%s out=%s\nws=%s\ncheck=%s\n' "$(shquote "$1")" "$(shquote "$2")" "$(shquote "${2%/.agent-out}")" "$(shquote "$3")"
+  printf 'role=%s name=%s out=%s\nws=%s\ncheck=%s\n' "$(shquote "$1")" "$(shquote "$(role_name "$1")")" "$(shquote "$2")" "$(shquote "${2%/.agent-out}")" "$(shquote "$3")"
   cat <<'EOF'
 size=$(stty size 2>/dev/null) || size=80
 cols=${size#* }
@@ -1674,7 +1674,7 @@ rex_dispatch() {
 $cmd
 ec=\$?"; fi
   run_banner_for "$role" "$harness" "$model" "$task" > "$out/.runhdr-$role"
-  title="$role: $(printf '%s' "$task" | tr '\n\r\t' '   ' | clip 72)"
+  title="$name: $(printf '%s' "$task" | tr '\n\r\t' '   ' | clip 72)"
   # The pane's program. Its own status reports (OSC 7501) put the worker's state
   # on the Rex tab: working while it runs, error if it failed. Success goes back
   # to idle, not "done" — the orchestrator reads the result, so a finished worker
