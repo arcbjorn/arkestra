@@ -377,8 +377,39 @@ FACETS="models default valid worker install"
     if [ -n "$(harness_spec "$h" events m t)" ]; then
       [ "$t" = yes ] || { echo "no translator for $h"; return 1; }
       # same command, plus the switch: it must still carry the model and the task
-      case "$(harness_spec "$h" events MODEL TASK)" in "$h "*MODEL*TASK*|"$h "*TASK*MODEL*) : ;; *) return 1 ;; esac
+      case "$(harness_spec "$h" events MODEL TASK)" in *"$h "*MODEL*TASK*|*"$h "*TASK*MODEL*) : ;; *) echo "$h"; return 1 ;; esac
       has_view "$h"
     else [ "$t" = no ] || { echo "$h has a translator but no events"; return 1; }; fi
+  done
+}
+
+# ---------------------------------------------------------------------------
+# how the CLIs report their steps
+# ---------------------------------------------------------------------------
+
+@test "opencode works in a server of its own, where it has that choice" {
+  source_arkestra
+  # its shared background service would go on after the worker was stopped
+  stub_cli opencode 'echo "  --auto"; echo "  --standalone   Run with a private server"'
+  [[ "$(harness_spec opencode worker m t)" == "opencode run --standalone "* ]] || false
+  [[ "$(harness_spec opencode events m t)" == *" --standalone "*"--format json"* ]] || false
+  stub_cli opencode 'echo "  --auto"'
+  [[ "$(harness_spec opencode worker m t)" != *standalone* ]] || false
+}
+
+@test "what pi repeats is not kept, and its exit code is" {
+  source_arkestra
+  stub_cli pi 'echo "{\"type\":\"message_update\",\"x\":1}"; echo "{\"type\":\"tool_execution_update\"}"; echo "{\"type\":\"agent_end\"}"; exit 3'
+  run bash -c "$(harness_spec pi events m t)"
+  [ "$status" -eq 3 ]
+  [ "$output" = '{"type":"agent_end"}' ]
+}
+
+@test "every CLI but the lead's has a step view" {
+  source_arkestra
+  local h
+  for h in $ALL_HARNESSES; do
+    [ -n "$(harness_spec "$h" events m t)" ] || { echo "$h has none"; return 1; }
+    [ -s "$BATS_TEST_DIRNAME/fixtures/$h.jsonl" ] || { echo "no recording of $h"; return 1; }
   done
 }
