@@ -2,9 +2,11 @@
 #
 # THE STEP VIEW: events of an agent CLI -> lines a person can follow (render.jq)
 #
-# fixtures/<cli>.jsonl are real runs of the CLIs, shortened, without IDs and local
-# paths; fixtures/<cli>.txt is what they should look like. After a deliberate change
-# of the view, `UPDATE=1 bats tests/render.bats` saves the new look there: read the diff.
+# fixtures/<cli>.jsonl are real runs of the CLIs, shortened, without IDs and local paths
+# (opencode, pi, reasonix and Kimi with a scripted model behind them, so that all do the
+# same job, with a failing command, read and edit in it); fixtures/<cli>.txt is what they
+# should look like. After a deliberate change of the view, `UPDATE=1 bats tests/render.bats`
+# saves the new look there: read the diff.
 
 load helpers
 
@@ -185,9 +187,9 @@ npm test|0|npm test ok
 /bin/zsh -lc 'npm test'|1|npm test FAILED
 make check >/dev/null 2>&1|1|make check FAILED
 go vet ./... && go test ./...|0|go vet ./... && go test ./... ok
-npm test % tail -5|0|npm test ran, result not known
-npm test; git status|0|npm test ran, result not known
-npm test %% true|0|npm test ran, result not known
+npm test % tail -5|0|npm test, result not known
+npm test; git status|0|npm test, result not known
+npm test %% true|0|npm test, result not known
 cat tests/run.sh|0|
 rg "npm test" README.md|0|
 git commit -m "test: add a spec"|0|
@@ -202,8 +204,38 @@ EOF
   [ "$( (echo "$edit"; echo "$RUNS"; echo "$RAN") | ran codex)" = "npm test ok" ]
   [ "$( (echo "$RUNS"; echo "$RAN"; echo "$edit") | ran codex)" = "npm test ok (before the last edit)" ]
   [ "$( (echo "$RUNS"; echo "$RAN"; shell "sed -i '' s/a/b/ a.js" 0) | ran codex)" = "npm test ok (before the last edit)" ]
+  # notes and an edit that failed change nothing
+  [ "$( (echo "$RUNS"; echo "$RAN"; echo "${edit//a.js/a.md}") | ran codex)" = "npm test ok" ]
+  local call='{"role":"assistant","tool_calls":[{"id":"%s","function":{"name":"%s","arguments":"%s"}}]}\n'
+  [ "$( (printf "$call" a Bash '{\"command\":\"npm test\"}'; echo '{"role":"tool","tool_call_id":"a","content":"fine"}'
+         printf "$call" b Edit '{\"path\":\"a.js\"}'; echo '{"role":"tool","tool_call_id":"b","content":"old_string not found in a.js"}') | ran kimi)" = "npm test ok" ]
   # the last outcome counts
   [ "$( (shell "npm test" 1; echo "$edit"; shell "npm test" 0) | ran codex)" = "npm test ok" ]
+}
+
+@test "every CLI's reason for a failure is found" {
+  local cli event want
+  while IFS='|' read -r cli event want; do
+    run result "$cli" <<< "$event"
+    [ "$output" = $'fail\n'"$want" ] || { echo "$cli: $output"; return 1; }
+  done <<'EOF'
+opencode|{"type":"error","error":{"type":"provider.auth","message":"This API key has expired. Create a new one.","status":401}}|This API key has expired. Create a new one.
+opencode|{"type":"step_finish","part":{"reason":"length","tokens":{"input":1,"output":1}}}|stopped before it was finished (length)
+pi|{"type":"agent_end","willRetry":false,"messages":[{"role":"assistant","content":[],"stopReason":"error","errorMessage":"No API key for provider: openai"}]}|No API key for provider: openai
+reasonix|{"kind":"turn_done","status":"failed","err":"credits exhausted (HTTP 402)\nmore"}|credits exhausted (HTTP 402)
+EOF
+  # pi tries again after some errors, and then its answer counts
+  run result pi < <(echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"busy"}}'
+    echo '{"type":"agent_end","willRetry":true,"messages":[{"role":"assistant","stopReason":"error"}]}'
+    echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"SUMMARY: fine"}],"stopReason":"stop"}}'
+    echo '{"type":"agent_end","willRetry":false,"messages":[{"role":"assistant","stopReason":"stop"}]}')
+  [ "$output" = $'ok\nfine' ] || { echo "$output"; false; }
+}
+
+@test "a step that opencode has not named yet counts as work" {
+  local begins='{"type":"step_start","part":{"type":"step-start"}}' ends='{"type":"step_finish","part":{"reason":"tool-calls","tokens":{}}}'
+  [[ "$(echo "$begins" | state opencode)" == *opencode* ]] || false
+  [ -z "$( (echo "$begins"; echo "$ends") | state opencode)" ]
 }
 
 @test "the plan is shown, not the tool that keeps it" {
