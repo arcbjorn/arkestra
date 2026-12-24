@@ -215,7 +215,7 @@ EOF
 
 @test "the tokens are told as a number, added up where a CLI tells them step by step" {
   local cli n
-  for cli in codex grok opencode pi dsh; do
+  for cli in codex grok opencode pi claude dsh; do
     n=$(render result "$cli" /ws < "$FIX/$cli.jsonl" | sed -n 4p)
     [ "$n" -gt 1000 ] || { echo "$cli: $n"; false; }
   done
@@ -235,6 +235,10 @@ pi|{"type":"agent_end","willRetry":false,"messages":[{"role":"assistant","conten
 dsh|{"type":"final","reason":{"kind":"error","error":{"code":"MISSING_CREDENTIAL","message":"no API key\nmore"}},"text":""}|no API key
 dsh|{"type":"final","reason":{"kind":"aborted"},"text":""}|stopped before it was finished
 dsh|{"type":"error","message":"unknown option"}|unknown option
+claude|{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}|Not logged in · Please run /login
+claude|{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["it broke\nhere"]}|it broke
+claude|{"type":"result","subtype":"error_max_turns","is_error":true}|stopped before it was finished (error_max_turns)
+claude|{"type":"result","subtype":"success","is_error":false,"stop_reason":"max_tokens","result":"half a"}|stopped before it was finished (max_tokens)
 EOF
   # pi tries again after some errors, and then its answer counts
   run result pi < <(echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"busy"}}'
@@ -247,6 +251,23 @@ EOF
     echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"SUMMARY: fine"}],"stopReason":"stop"}}'
     echo '{"type":"agent_end","willRetry":false,"messages":[{"role":"assistant","stopReason":"stop"}]}')
   [ "$output" = $'ok\nfine' ] || { echo "$output"; false; }
+}
+
+@test "what a helper of Claude does is shown, what it says is not" {
+  local call='{"type":"assistant","parent_tool_use_id":%s,"message":{"content":[{"type":"tool_use","id":"%s","name":"%s","input":%s}]}}\n'
+  local back='{"type":"user","parent_tool_use_id":%s,"message":{"content":[{"type":"tool_result","tool_use_id":"%s","is_error":%s,"content":"%s"}]}}\n'
+  run view claude < <(
+    printf "$call" null a Agent '{"description":"Look at the tests","prompt":"..."}'
+    echo '{"type":"user","parent_tool_use_id":"a","message":{"content":[{"type":"text","text":"the long task"}]}}'
+    printf "$call" '"a"' b Bash '{"command":"npm test"}'; printf "$back" '"a"' b true 'Exit code 3\nError: no'
+    echo '{"type":"assistant","parent_tool_use_id":"a","message":{"content":[{"type":"text","text":"words of the helper"}]}}'
+    printf "$call" '"a"' c SubagentHandback '{"message":"its report"}'; printf "$back" '"a"' c false delivered
+    printf "$back" null a false 'delivered to you'
+    echo '{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error":"rate_limit"}'
+    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"SUMMARY: it fails"}]}}'
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"SUMMARY: it fails"}')
+  [[ "$output" == *"tool   Agent Look at the tests"*"run    npm test "*"exit 3"*"Error: no"*"done   Agent Look at the tests "*"ok"*"(rate limit), trying again: 1 of 10"*"it fails"* ]] || { echo "$output"; false; }
+  [[ "$output" != *"words of"* && "$output" != *"long task"* && "$output" != *Handback* && "$output" != *"its report"* ]] || { echo "$output"; false; }
 }
 
 @test "a step that opencode has not named yet counts as work" {
