@@ -2067,6 +2067,7 @@ rex_supervise() {
     note_procs "$role" "$out"
     if [ -s "$out/.who-$role" ] && [ "$(head -n 1 "$out/.who-$role")" != "$who" ]; then      # another took over
       who=$(head -n 1 "$out/.who-$role"); limits "$role" "$out"
+      last_sig=""; [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ] || deadline=$(( now + hard ))      # its time begins now
       rex_cli block rename -s "$REX_SES" "$pane" "$(rex_title "$(pane_name "$role" "$who")" "${out%/.agent-out}")" >/dev/null 2>&1 || true
     fi
 
@@ -2727,6 +2728,7 @@ tmux_supervise() {
     note_procs "$role" "$out"
     if [ -s "$out/.who-$role" ] && [ "$(head -n 1 "$out/.who-$role")" != "$who" ]; then      # another took over
       who=$(head -n 1 "$out/.who-$role"); limits "$role" "$out"; tmux_title "$pane" "$(pane_name "$role" "$who")"
+      last_sig=""; [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ] || deadline=$(( now + hard ))      # its time begins now
     fi
     # PROGRESS SIGNATURE: the pane's visible content plus the size of the output.
     # cksum over capture-pane is cheap and changes on any redraw — including a
