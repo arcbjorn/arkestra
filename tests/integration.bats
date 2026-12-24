@@ -117,12 +117,12 @@ await_done() {
   launch_team "impl"
   run ark_in_repo dispatch impl "make it" --check "grep -q 'make it' task.txt" --wait
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"✓ impl done  made it"*"check: ok, grep -q 'make it' task.txt"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"✓ Implementer done  made it"*"check: ok, grep -q 'make it' task.txt"* ]] || { echo "$output"; false; }
   grep -q "run to check your work.*grep -q 'make it' task.txt" "$REPO/task.txt"      # the worker knows it
 
   run ark_in_repo dispatch --wait --check "echo fine; echo 'Error: 2 is not 3'; echo bye; exit 7" impl "make it"
   [ "$status" -eq 1 ] || { echo "$status $output"; false; }
-  [[ "$output" == *"✗ impl CHECK FAILED  made it"*"exit 7: Error: 2 is not 3"*"HALT"*"impl.check"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"✗ Implementer CHECK FAILED  made it"*"exit 7: Error: 2 is not 3"*"HALT"*"impl.check"* ]] || { echo "$output"; false; }
   grep -q bye "$REPO/.agent-out/impl.check"
 }
 
@@ -137,7 +137,7 @@ await_done() {
   ark_in_repo dispatch --check "sleep 7" impl "good"
   within 5 grep -q sleep "$REPO/.agent-out/.checking-impl"
   run ark_in_repo status
-  [[ "$output" == *"impl"*"works"*"check: sleep 7"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Implementer"*"works"*"check: sleep 7"* ]] || { echo "$output"; false; }
   run ark_in_repo wait impl
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
@@ -148,7 +148,7 @@ await_done() {
   launch_team "impl"
   run ark_in_repo dispatch --wait impl "task"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"✗ impl NOT DONE  there is no such file"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"✗ Implementer NOT DONE  there is no such file"* ]] || { echo "$output"; false; }
 }
 
 @test "what a reader found reaches the lead in full, a writer's words do not" {
@@ -156,7 +156,7 @@ await_done() {
   stub_worker 'echo "a.js:3 is wrong"; echo "b.js:9 as well"; case "$*" in *long*) seq 1 3000 ;; esac; echo "SUMMARY: two findings"'
   launch_team "arch impl"
   run ark_in_repo dispatch --wait arch "review"
-  [[ "$output" == *"✓ arch done  two findings"*"a.js:3 is wrong"*"b.js:9 as well"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"✓ Architect done  two findings"*"a.js:3 is wrong"*"b.js:9 as well"* ]] || { echo "$output"; false; }
   run ark_in_repo dispatch --wait arch "a long review"
   [[ "$output" == *"lines: .agent-out/arch.answer.md"* && "$output" != *"b.js:9"* ]] || { echo "$output"; false; }
   grep -q "b.js:9" "$REPO/.agent-out/arch.answer.md"
@@ -174,14 +174,14 @@ await_done() {
   ark_in_repo dispatch arch "slow"; ark_in_repo dispatch logs "quick"
   run ark_in_repo wait --any
   [ "$status" -eq 0 ]
-  [[ "$output" == *"logs done"*"no result yet: arch"* && "$output" != *"arch done"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Investigator done"*"no result yet: Architect (then"* && "$output" != *"Architect done"* ]] || { echo "$output"; false; }
   run ark_in_repo wait --any arch logs                     # logs is known by now
-  [[ "$output" == *"arch done"* && "$output" != *"logs"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Architect done"* && "$output" != *"Investigator"* ]] || { echo "$output"; false; }
 
   ark_in_repo dispatch arch "bad"; ark_in_repo dispatch logs "quick"
   run ark_in_repo wait                                     # all that work
   [ "$status" -eq 3 ] || { echo "$status $output"; false; }
-  [[ "$output" == *"arch FAILED (exit 3)"*"logs done"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Architect FAILED (exit 3)"*"Investigator done"* ]] || { echo "$output"; false; }
 }
 
 @test "status tells what everybody does, and touches nothing" {
@@ -198,7 +198,7 @@ await_done() {
   local before; before=$(files)
   run ark_in_repo status
   [ "$status" -eq 0 ]
-  [[ "$output" == *"arch "*"works, "*"codex"*"run npm test"*"impl "*"FAILED (exit 2)"*"broke"*"logs "*"idle"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Architect "*"works, "*"codex"*"run npm test"*"Implementer "*"FAILED (exit 2)"*"broke"*"Investigator "*"idle"* ]] || { echo "$output"; false; }
   diff <(echo "$before") <(files)
 }
 
@@ -212,7 +212,7 @@ echo "permission required: Execute \`sed -i s/a/b/ f\` was not run" >&2; exit 1'
   ark_in_repo dispatch coding "task"
   run ark_in_repo wait coding
   [ "$status" -eq 1 ]
-  [[ "$output" == *"coding FAILED (exit 1)"*"permission required: Execute "*"sed -i s/a/b/ f"*"was not run"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Engineer FAILED (exit 1)"*"permission required: Execute "*"sed -i s/a/b/ f"*"was not run"* ]] || { echo "$output"; false; }
 }
 
 # ---------------------------------------------------------------------------
@@ -240,7 +240,7 @@ echo "permission required: Execute \`sed -i s/a/b/ f\` was not run" >&2; exit 1'
   ark_in_repo dispatch impl "the second task" >/dev/null 2>&1; await_done impl
   ark_in_repo dispatch arch "the third task" >/dev/null 2>&1
   run ark_in_repo log
-  [[ "$output" == *"1 "*"impl "*"✓ The first task"*"made it · 1 file +1"*"2 "*"✗ the second task"*"broke"*"3 "*"arch "*"▶ the third task"*"3 tasks: 1 done, 1 failed, 1 at work"* ]] \
+  [[ "$output" == *"1 "*"Implementer "*"✓ The first task"*"made it · 1 file +1"*"2 "*"✗ the second task"*"broke"*"3 "*"Architect "*"▶ the third task"*"3 tasks: 1 done, 1 failed, 1 at work"* ]] \
     || { echo "$output"; false; }
   # the first one in full, though its files are gone
   run ark_in_repo log 1
@@ -288,7 +288,7 @@ echo "permission required: Execute \`sed -i s/a/b/ f\` was not run" >&2; exit 1'
   ark_in_repo dispatch arch "task"; ark_in_repo dispatch impl "task"; await_done impl
   within 10 grep -q "npm test" "$REPO/.agent-out/arch.events.jsonl"
   run bash -c "cd / && $line | sed 's/$(printf '\033')\[[0-9;]*m//g'"
-  [[ "$output" == "▶ arch "*"s  run npm test"$'\n'"impl FAILED (exit 2) · logs idle" ]] || { echo "$output"; false; }
+  [[ "$output" == "▶ Architect "*"s  run npm test"$'\n'"Implementer FAILED (exit 2) · Investigator idle" ]] || { echo "$output"; false; }
 }
 
 @test "a status line of the user's own is left alone" {
@@ -459,7 +459,7 @@ echo "permission required: Execute \`sed -i s/a/b/ f\` was not run" >&2; exit 1'
   within 10 test -e "$REPO/typed.txt"
   run ark_in_repo dispatch impl "task"
   [ "$status" -ne 0 ]
-  [[ "$output" == *"something is running in the impl pane"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"something is running in the Implementer pane"* ]] || { echo "$output"; false; }
   [ ! -s "$REPO/typed.txt" ]
 }
 
@@ -509,7 +509,7 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
   [ -z "$output" ]
   run lead_hook "$REPO" PostToolUse 0
   [ "$status" -eq 2 ] || { echo "exit $status: $output"; false; }      # 2 wakes Claude
-  [ "$output" = $'✓ impl done  all done\n  changed: no files' ] || { echo "$output"; false; }
+  [ "$output" = $'✓ Implementer done  all done\n  changed: no files' ] || { echo "$output"; false; }
   run lead_hook "$REPO" Stop 0
   [ "$status" -eq 0 ]
   [ -z "$output" ]
@@ -523,7 +523,7 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
   as_lead dispatch impl "task" >/dev/null 2>&1
   run lead_hook "$REPO" Stop
   [ "$status" -eq 2 ]
-  [[ "$output" == *"impl FAILED (exit 7)"*"no such file"*"HALT"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Implementer FAILED (exit 7)"*"no such file"*"HALT"* ]] || { echo "$output"; false; }
 }
 
 @test "a lead that waits by itself is not told a second time" {
@@ -551,7 +551,7 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
   lead_hook "$REPO" PostToolUse > "$FAKE_HOME/a" 2>&1 & local a=$!
   lead_hook "$REPO" Stop > "$FAKE_HOME/b" 2>&1 & local b=$!
   wait "$a" || true; wait "$b" || true
-  [ "$(cat "$FAKE_HOME/a" "$FAKE_HOME/b" | grep -c 'impl done')" = 1 ]
+  [ "$(cat "$FAKE_HOME/a" "$FAKE_HOME/b" | grep -c 'Implementer done')" = 1 ]
 }
 
 @test "stopping the team ends its hooks without a word" {
@@ -590,7 +590,7 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
   as_lead dispatch impl "task" >/dev/null 2>&1
   run as_lead dispatch coding "task"
   [ "$status" -ne 0 ]
-  [[ "$output" == *"'impl' is still working"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"the Implementer is still working"* ]] || { echo "$output"; false; }
   run as_lead dispatch logs "task"
   [ "$status" -eq 0 ]
   await_done impl
@@ -942,7 +942,7 @@ esac'
   # the lead has its instructions, knows who is on the team, and what to type
   grep -q '^You orchestrate a team' "$REPO/.agent-out/ORCHESTRATOR.md"
   grep -q '^    ark dispatch <role>' "$REPO/.agent-out/ORCHESTRATOR.md"
-  grep -q 'coding (opencode · good/model)' "$REPO/.agent-out/ORCHESTRATOR.md"
+  grep -q 'coding: the Engineer (opencode · good/model)' "$REPO/.agent-out/ORCHESTRATOR.md"
   run grep -c '{{' "$REPO/.agent-out/ORCHESTRATOR.md"
   [ "$output" = 0 ]
 
