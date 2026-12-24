@@ -525,3 +525,18 @@ own docs (`arkestra install` checks what's present):
 | `tmux`     | multiplexer (fallback)  | https://github.com/tmux/tmux                    |
 | `jq`       | steps in the pane (optional) | https://jqlang.org                         |
 | `gum`      | TUI (optional)     | https://github.com/charmbracelet/gum                 |
+
+About three of them:
+
+- **`grok`** is xAI's own Grok Build, not the older community project of the same name on
+  npm. Both of its lines work, 1.0 and the newer 2.0 ("unified"); `grok update --channel
+  unified` changes to the latter. Grok judges by itself what is safe to run (its mode
+  `auto`). If it wants to ask about a command, nobody can answer: the task fails, and the
+  result names the command. With a model of your own instead of xAI's, it asks about most.
+- **`dsh`** is DeepSeek's own agent, DeepSeek Harness. It is a developer preview, and its
+  makers announce breaking changes. It needs `DEEPSEEK_API_KEY`, in the environment or in
+  `~/.dsh/.env`, or a login saved in its Web UI (`dsh web`). Models of other providers
+  are `provider/model`, after you have added the provider in
+  `~/.dsh/profiles/headless/cordis.patch.yml`.
+- **`reasonix`** is no longer supported, since it is no longer maintained. Besides `dsh`,
+  `opencode` and `pi` can use DeepSeek's models with the same API key.
