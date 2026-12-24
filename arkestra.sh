@@ -463,8 +463,8 @@ harness_spec() {
   kimi:default) grep -iE '^[[:space:]]*default_model[[:space:]]*=' "$HOME/.kimi-code/config.toml" 2>/dev/null \
                   | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
   kimi:valid)   harness_spec kimi models | grep -qx "$m" ;;
-  # -p runs one prompt non-interactively; -y (yolo) auto-approves every action.
-  kimi:worker)  echo "kimi -p $t -m $m -y" ;;
+  # -p runs one prompt and approves every action by itself; it refuses to run with -y.
+  kimi:worker)  echo "kimi -p $t -m $m" ;;
   kimi:install) echo "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash  (any role; then /login)" ;;
 
   # ---- unknown harness ---------------------------------------------------
