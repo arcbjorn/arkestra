@@ -182,7 +182,53 @@ def agy:
       (if .result.status == "SUCCESS" then {k: "done"} else {k: "fatal", text: (.result.error // "" | if . == "" then "the run failed" else lines[0] end)} end)
     else empty end;
 
-def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif $cli == "agy" then agy else empty end;
+# For the others, whose tools are much the same under similar names: $in is what the
+# model passed to the tool.
+def args: if type == "string" then (try fromjson catch {}) else . // {} end | if type == "object" then . else {} end;
+def said: if type == "array" then map(select(.type? == "text") | .text) | join("") else . // "" end;
+def verb: ascii_downcase | {bash: "run", shell: "run", read: "read", read_file: "read", ls: "list", list: "list",
+  grep: "find", glob: "find", find: "find", edit: "edit", edit_file: "edit", multi_edit: "edit", multiedit: "edit", write: "write", write_file: "write",
+  webfetch: "web", fetchurl: "web", web_fetch: "web", websearch: "web", web_search: "web",
+  todowrite: "plan", todo_write: "plan", todolist: "plan", question: "ask", askuserquestion: "ask", ask: "ask"}[.] // "tool";
+def begun($id; $name; $in):
+  ($name | verb) as $verb | ($in.filePath // $in.file_path // $in.path // "" | tostring | path) as $file
+  | if $verb == "plan" then
+      $in.todos // [] | plan(map(select(.status == "completed" or .status == "done")) | length; length;
+                             map(select(.status != "completed" and .status != "done")) | .[0] | .content // .title)
+    elif $verb == "ask" then {k: "note", text: ("asked, but nobody can answer here: " + ([$in | .. | .question? // empty | strings] | .[0] // ""))}
+    elif $verb == "run" then {k: "start", id: $id} + ($in.command // "" | shell)
+    elif $verb == "edit" then
+      ([$in.edits // [$in] | .[] | changed(.oldString // .old_string // .oldText // ""; .newString // .new_string // .newText // "")] | {add: (map(.add) | add), del: (map(.del) | add)}) as $n
+      | {k: "start", id: $id, verb: $verb, label: $file, did: ({file: $file} + $n)}
+    else {k: "start", id: $id, verb: $verb} + (if $verb == "write" then {did: {file: $file}} else {} end) + {
+      label: (if $verb == "find" then $in.pattern // $in.query // $file | flat
+              elif $verb == "web" then $in.url // $in.query // "" | flat
+              elif $verb == "tool" then ($name + " " + ($in.description // ([$in | .. | strings] | .[0]) // "") | flat)
+              else $file end)} end;
+# "...Command exited with code 1" -> 1; null if there is no such last line
+def code: capture("\n?[^\n]*(exited with|exit) code:? (?<n>-?[0-9]+)\\.?\\s*$") // null | if . then .n | tonumber else null end;
+def ended($id; $ok; $code; $out):
+  {k: "end", id: $id, ok: $ok, word: (if $ok then "ok" elif ($code // 0) != 0 then "exit \($code)" else "failed" end),
+   why: ($out | sub("\n*[^\n]*(exited with|exit) code:? -?[0-9]+\\.?\\s*$"; ""))};
+
+def opencode:
+  .part as $p | ($p.state // {}) as $s
+  | if .type == "text" then {k: "say", text: $p.text}
+    elif .type == "step_start" then {k: "busy"}
+    elif .type == "tool_use" then
+      ($s.metadata | .exit? // .metadata.exit? // 0) as $code
+      | (begun($p.partID // $p.id; $p.tool; $s.input | args) + {ago: (((($s.time.end? // 0) - ($s.time.start? // 0)) / 1000))}),
+        ended($p.partID // $p.id; $s.status == "completed" and $code == 0; $code; $s.error // $s.output // "")
+    elif .type == "step_finish" then
+      {k: "idle"},
+      {k: "usage", more: true, cost: $p.cost, tokens: ($p.tokens // {} | (.input // 0) + (.output // 0) + (.reasoning // 0) + (.cache.read // 0) + (.cache.write // 0))},
+      (if $p.reason == "stop" then {k: "done"}
+       elif $p.reason | among(["length", "content-filter", "error"]) then {k: "fatal", text: "stopped before it was finished (\($p.reason))"} else empty end)
+    elif .type == "error" then {k: "fatal", text: (.error | .message? // .data.message? // .name? // "the run failed" | lines[0] // "the run failed")}
+    else empty end;
+
+def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif $cli == "agy" then agy
+  elif $cli == "opencode" then opencode else empty end;
 
 # What it did since its last message. Work with no word after it is an unfinished run:
 # "Now I will run the tests", the tests, the end. It must not pass for an answer. A
