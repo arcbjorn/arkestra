@@ -241,8 +241,21 @@ def pi:
     [.messages // [] | .[] | select(.role == "assistant")] | .[-1] // {} | if failed then {k: "fatal", text: reason} else {k: "done"} end
   else empty end;
 
+def reasonix:
+  .tool as $t
+  | if .kind == "message" then select(.text // "" | test("\\S")) | {k: "say", text: .text}
+    elif .kind == "tool_dispatch" and $t.args and ($t.partial // $t.refreshed | not) then begun($t.id; $t.name; $t.args | args)
+    elif .kind == "tool_result" then
+      ($t.execution.exitCode? // 0) as $code
+      | ended($t.id; $t.runState == "completed" and $code == 0; $code; $t.output // $t.err // "" | sub("^error: exit status [0-9]+\n"; "") | sub("^error: "; ""))
+    elif .kind == "turn_done" and .status != "completed" then {k: "fatal", text: (.err // "stopped before it was finished (\(.status))" | lines[0])}
+    elif .type == "result" then
+      {k: "usage", tokens: ((.usage.input_tokens // 0) + (.usage.output_tokens // 0)), cost: (if .currency == "USD" then .total_cost else null end)},
+      (if .is_error then {k: "note", text: "the run failed", bad: true} else {k: "done"} end)
+    else empty end;
+
 def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif $cli == "agy" then agy
-  elif $cli == "opencode" then opencode elif $cli == "pi" then pi else empty end;
+  elif $cli == "opencode" then opencode elif $cli == "pi" then pi elif $cli == "reasonix" then reasonix else empty end;
 
 # What it did since its last message. Work with no word after it is an unfinished run:
 # "Now I will run the tests", the tests, the end. It must not pass for an answer. A
@@ -432,7 +445,7 @@ else
   # Both are asked about runs of any length, one of them again and again, so they skip
   # what the view needs: a model's thoughts are most of the lines and say nothing here.
   def events: inputs
-    | select(startswith("{\"type\":\"thought\"") | not)
+    | select((startswith("{\"type\":\"thought\"") or startswith("{\"kind\":\"reasoning\"") or startswith("{\"kind\":\"text\"")) | not)
     | try (fromjson | translate) catch empty;
   if $mode == "state" then
     reduce (events | select(.k | among(["start", "end", "busy", "idle"]))) as $e ({};
