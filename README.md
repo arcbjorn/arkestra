@@ -287,6 +287,7 @@ Resolution, highest first:
 
 ```bash
 arkestra set git                     # picker: harness, then model -> saved
+arkestra set git claude haiku        # the same without the picker
 arkestra coding --coding opencode/gpt-5.5   # one-session override
 ```
 
