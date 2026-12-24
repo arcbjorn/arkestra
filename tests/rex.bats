@@ -492,6 +492,37 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   [[ "$output" == *"impl"*"CHECK FAILED"* ]] || { echo "$output"; false; }
 }
 
+# A worker whose command has a session of its own, as those of most CLIs do: no Ctrl-C
+# and no closed pane reaches it. It says "late" if it is still there after <seconds>.
+stub_detached() {
+  stub_worker "perl -MPOSIX=setsid -e 'if (fork) { wait } else { setsid(); exec qw(sh -c), q(echo go > go; sleep $1; echo late > late) }'"
+}
+
+@test "nothing of a run goes on after it was cut off" {
+  # at the limit
+  stub_detached 8
+  launch_team "arch impl coding"
+  ARKESTRA_TIMEOUT=2 ARKESTRA_HARD_STRICT=1 ark dispatch arch "one"
+  run ark wait arch
+  [ "$status" -eq 124 ]
+  [ -f "$WS/go" ]; rm -f "$WS/go"
+
+  # when its pane is closed
+  ark dispatch impl "two"
+  within 5 test -f "$WS/go"; sleep 3
+  lab block close -s "$(team)" "$(pane_of impl)"
+  run ark wait impl
+  [[ "$output" == *CLOSED* ]] || { echo "$output"; false; }
+  rm -f "$WS/go"
+
+  # when the team is stopped
+  ark dispatch coding "three"
+  within 5 test -f "$WS/go"
+  ark stop --all --yes --keep-out
+  sleep 9
+  [ ! -f "$WS/late" ]
+}
+
 @test "a run that is cut off still tells what it left behind" {
   stub_worker 'echo half > half.txt; exec sleep 60'
   launch_team "impl"
@@ -550,7 +581,10 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   # command line, the result, and the cleanup.
   stub_cli opencode 'case "$1" in
   models) echo good/model ;;
-  run) printf "%s\n" "$@" > oc.args; echo "SUMMARY: did it" ;;
+  run) case "$*" in *--help*) echo "  --standalone"; exit ;; esac
+    printf "%s\n" "$@" > oc.args
+    echo "{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"SUMMARY: did it\"}}"
+    echo "{\"type\":\"step_finish\",\"part\":{\"reason\":\"stop\",\"tokens\":{}}}" ;;
 esac'
   launch() { printf '\ny\n' | ark --coding good/model --name api --orch claude --mux rex "$@"; }
   ARKESTRA_MUX=auto run launch --start
