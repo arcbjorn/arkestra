@@ -1034,7 +1034,8 @@ out_of_service() {
   [ "$ec" != 0 ] && [ "$ec" -lt 128 ] && [ -z "${cut:-}" ] || return 1
   case "$ec" in 126|127) return 0 ;; esac                        # there is no such program
   # A refusal names the command, and that can have any of the words below in it.
-  case "$sum" in "NOT DONE"*|UNFINISHED:*|EMPTY:*|"exit code "*|"permission required"*) return 1 ;; esac
+  case "$sum" in "${cli:-} is not installed") return 0 ;;
+    "NOT DONE"*|UNFINISHED:*|EMPTY:*|"exit code "*|"permission required"*) return 1 ;; esac
   printf '%s\n' "$sum" | grep -qiE \
 "(usage|rate|session|weekly|daily|hourly|monthly|spend(ing)?|request) ?-?limit|hit your .*limit|limit (reached|exceeded)|too many requests|quota|exhausted|credit|billing|balance|payment|subscription|expired|revoked\
 |overloaded|capacity|unavailable|internal (server )?error|server error|bad gateway|gateway time|(status|error|code|http)[^0-9]{0,12}(40[1239]|429|5[0-9][0-9])([^0-9]|\$)|^(40[123]|429|5[0-9][0-9])([^0-9]|\$)\
@@ -1112,6 +1113,8 @@ if [ -z "$sum" ]; then                             # it died without a word: std
   sum=$(printf '%s\n' "$why" | reason)
   [ -n "$sum" ] || sum="the worker stopped before it was finished"
 fi
+# what starts it (a sandbox, a pipe) says so in its own words, and with an exit code of its own
+[ "$ec" = 0 ] || command -v "$cli" >/dev/null 2>&1 || sum="$cli is not installed"
 printf '%s\n' "$sum" > "$out/.sum-$role"
 
 out_of_service || break
