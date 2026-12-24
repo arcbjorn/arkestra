@@ -463,6 +463,7 @@ harness_spec() {
   opencode:default) opencode_default ;;
   opencode:valid)   ask_cli opencode models | grep -qx "$m" ;;
   opencode:worker)  echo "opencode run$(opencode_own) --dangerously-skip-permissions -m $m $t" ;;
+  opencode:events)  echo "opencode run$(opencode_own) --dangerously-skip-permissions --format json -m $m $t" ;;
   opencode:install) echo "https://opencode.ai  (coding role)" ;;
 
   # ---- pi ----------------------------------------------------------------
