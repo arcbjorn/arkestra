@@ -112,6 +112,14 @@ $(cat "$ROOT/docs/MAP.md")"
   done
 }
 
+@test "nothing personal is in the files: no home folder, no address, no key" {
+  # what a recorded run or a pasted screen easily brings along
+  run bash -c "cd '$ROOT' && git ls-files -z --cached --others --exclude-standard 2>/dev/null | xargs -0 grep -nIE \
+    '/(Users|home)/[a-z]|[A-Za-z0-9._-]+@[A-Za-z0-9-]+[.](com|org|net|dev|io)|(sk|ghp|gho|xai)[-_][A-Za-z0-9_-]{20,}|BEGIN [A-Z ]*PRIVATE KEY' -- 2>/dev/null \
+    | grep -vE '@example[.]com|user-attachments|/Users/you'"
+  [ -z "$output" ] || { echo "$output" | cut -c1-200; return 1; }
+}
+
 @test "links in the docs lead somewhere" {
   local f l to anchors
   for f in README.md docs/INTERNALS.md docs/CLIS.md docs/MAP.md docs/PRIVACY.md; do
