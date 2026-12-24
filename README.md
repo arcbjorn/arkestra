@@ -310,6 +310,36 @@ commits need no thinking. This works for Codex, Grok, pi, omp, agy, dsh and Clau
 model's name already says how hard it thinks, as in `openai/gpt-5.5:high`. A model that does
 not have a level gets the nearest one from omp and dsh.
 
+### When a CLI cannot work
+
+A login expires, a plan reaches its limit, a service is down. Give a role somebody who takes
+over then, or several, in the order you want:
+
+```bash
+arkestra set coding claude opus --effort high
+arkestra set coding --fallback codex gpt-6.3-astra --effort high
+arkestra set coding --fallback omp opencode-go/kimi-k3.1-pro
+arkestra set coding --fallback none     # remove them all
+```
+
+- **During a task**, the next one starts at once, in the same pane, and gets the same task. If
+  the first had already changed files, it is told to look at them and go on from there. The
+  result has a line about it: `switched: to codex · gpt-6.3-astra, as claude failed: …`.
+- **Only for a failing service**: a login, a limit, a model that is gone, a server that does
+  not answer. A worker that could not do the task, a failed check and a hang stay failures
+  that the lead hears about.
+- **The Git Operator** hands over only what it has not begun. Nobody else could tell how far a
+  commit or a push had got.
+- **For 15 minutes** tasks go to the next one right away. Then the first gets another chance,
+  or at once if you ask for it: `arkestra model coding claude opus`.
+- **At launch**, a role whose CLI or model is not there starts with its fallback.
+- **The lead** has one as well, but only at launch: if Claude is not installed or not logged
+  in, Codex leads. If the lead reaches its limit later, start again with `--orch codex`;
+  `arkestra log` still has what was done.
+
+`arkestra ping` asks the fallbacks too, so you learn about an expired key before you need it.
+Handing over needs the [step view](#what-a-worker-pane-shows).
+
 **Change a model mid-session** without losing orchestrator context. Workers are
 stateless between dispatches (each runs headless, then exits), so swapping a
 worker's model only needs to take effect on the *next* dispatch:
@@ -417,6 +447,8 @@ with the worker's code, for a Codex lead and for scripts:
   `CHECK FAILED`, with the reason.
 - **`ran`** lists tests, builds and linters that the worker ran by itself, as far as arkestra
   recognizes them, and says so if files were edited after that.
+- **`switched`** says that another CLI did the task, and why
+  ([details](#when-a-cli-cannot-work)).
 - **`NOT DONE`** is what a worker is asked to write if it could not do the task. That counts
   as a failure, and the reason follows.
 
@@ -447,7 +479,7 @@ tmux server that is already running does not pass on what you set for one launch
 
 | file                                   | contents                                   |
 |----------------------------------------|--------------------------------------------|
-| `~/.config/arkestra/agents.conf`       | your saved CLI, model and effort per role   |
+| `~/.config/arkestra/agents.conf`       | your saved CLI, model, effort and fallbacks per role |
 | `~/.local/state/arkestra/rex/`         | which Rex sessions are arkestra's            |
 | `.agent-out/`, `.worktrees/agents-*`   | in the repo: results, and fresh worktrees   |
 
@@ -464,7 +496,8 @@ and try again.
 
 **Every task of a role fails at once.** A CLI lists its models even if its key has expired.
 `arkestra ping` asks every role for one word, all at the same time, and shows the reason if
-one cannot answer. That costs a tiny request per CLI and model.
+one cannot answer. That costs a tiny request per CLI and model. A role can have
+[somebody who takes over](#when-a-cli-cannot-work).
 
 **A worker is reported as hung, but it was working.** If the message names a command,
 that command took longer than 10 minutes without an end: raise `ARKESTRA_COMMAND`, or
