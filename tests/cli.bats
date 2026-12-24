@@ -248,6 +248,28 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [[ "$output" != *"launch this team?"* ]]
 }
 
+@test "without names everybody starts whose CLI can be used" {
+  stub_cli claude 'exit 0'; stub_cli agy 'exit 0'; stub_cli codex 'exit 0'
+  local go='PATH="$BIN_DIR:/usr/bin:/bin"; cd "$REPO"; select_mux() { MUX=tmux; }; launch() { echo "team: $1."; }; start() { printf "\ny\n" | main --name x --orch claude "$@"; }'
+  export BIN_DIR REPO
+  with 'conf_set arch codex m; conf_set coding opencode good/model; conf_set logs agy m'
+  run with "$go; start"
+  [[ "$output" == *"team: arch coding impl logs git."* ]] || { echo "$output"; false; }
+  # one is not installed, and one has lost its model
+  rm "$BIN_DIR/agy"; with 'conf_set coding opencode gone/model'
+  run with "$go; start"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"Engineer"*"left out: not available for opencode"*"good/model"*"Investigator"*"left out: agy is not installed"*"team: arch impl git."* ]] || { echo "$output"; false; }
+  # but whoever is asked for by name has to be there
+  run with "$go; start arch logs"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"agy is not installed"*"nothing launched"* && "$output" != *"team:"* && "$output" != *"left out"* ]] || { echo "$output"; false; }
+  # and somebody has to be left
+  rm "$BIN_DIR/codex" "$BIN_DIR/pi"
+  run with "$go; start"
+  [ "$status" -ne 0 ]; [[ "$output" == *"nothing launched"* && "$output" != *"launch this team"* ]] || { echo "$output"; false; }
+}
+
 @test "before a launch each CLI is asked once, whatever the number of roles" {
   export TMPDIR="$HOME/tmp"; mkdir -p "$TMPDIR"
   run with 'OVH_coding=pi; OVH_impl=pi; OVH_git=pi; ask_ahead "coding impl git"; probe "coding impl git" <<< y'
