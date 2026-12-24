@@ -241,8 +241,7 @@ closed to it, as far as its CLI has a sandbox that can do that:
 |------------------|--------------------------------------------------------------------------|
 | Codex            | closed, if its version has permission profiles (0.170 does; it is tried before each task) |
 | Grok             | closed on macOS. arkestra adds a profile named `arkestra` to `~/.grok/sandbox.toml` |
-| opencode, pi, agy, Kimi | closed on macOS. arkestra starts them inside the sandbox of the system |
-| reasonix         | **open**: its own sandbox does not allow a second one. To close them, list them with their full paths, as in `forbid_read = ["/Users/you/.ssh"]`, under `[sandbox]` in `~/.reasonix/config.toml` |
+| opencode, pi, agy, dsh, Kimi | closed on macOS. arkestra starts them inside the sandbox of the system |
 
 Private are SSH and GPG keys, the logins of AWS, Azure, Google Cloud and Kubernetes,
 `.netrc`, stored Git passwords, shell histories, and the logins, sessions and histories
@@ -269,7 +268,7 @@ roles. If you have set up a sandbox in the settings of Codex or Grok, yours is u
 | git    | pi          | git operations                |
 
 A harness is the agent CLI a role runs on. Any role can use any of them: codex,
-opencode, pi, agy, reasonix, grok or kimi.
+opencode, pi, agy, dsh, grok or kimi.
 
 ## Models and harnesses
 
@@ -297,7 +296,7 @@ arkestra set coding --effort default    # back to how the CLI itself is set up
 ```
 
 Without either, each CLI does as it is set up. Only the git role starts at `low`, because
-commits need no thinking. This works for Codex, Grok, pi, agy and reasonix, unless the
+commits need no thinking. This works for Codex, Grok, pi, agy and dsh, unless the
 model's name already says how hard it thinks, as in `openai/gpt-5.5:high`.
 
 **Change a model mid-session** without losing orchestrator context. Workers are
@@ -519,7 +518,7 @@ own docs (`arkestra install` checks what's present):
 | `opencode` | coding (default)   | https://opencode.ai                                  |
 | `pi`       | impl/git (default) | https://pi.dev                                       |
 | `agy`      | logs (default)     | https://antigravity.google                           |
-| `reasonix` | any role           | https://github.com/esengine/deepseek-reasonix        |
+| `dsh`      | any role           | https://github.com/deepseek-ai/deepseek-harness      |
 | `grok`     | any role           | https://docs.grok.com/build/overview                 |
 | `kimi`     | any role           | https://www.kimi.com/code/docs/en/                   |
 | `rex`      | multiplexer (preferred) | https://www.superlogical.com/rex                |
