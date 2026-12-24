@@ -2457,6 +2457,26 @@ When done, print a final line starting with SUMMARY: that states in <=15 words w
 # real headless task in a role's pane. Looks up the pane+model from PANES.md,
 # sends the headless command (which writes .agent-out/<role>.done on exit).
 # =====================================================================
+# one_dispatch <out> — wait for our turn. A dispatch looks whether pane and files are free, and
+# marks them as taken up to a second later; to another one in between they would look free as
+# well. The lock is a link that "points" to the process which holds it: made in one step, and
+# it tells whether its owner is still there.
+LOCK=""
+one_dispatch() {
+  local lock="$1/.dispatching" i=0 pid
+  until ln -sn "$$" "$lock" 2>/dev/null; do
+    pid=$(readlink "$lock" 2>/dev/null || true)
+    if [ -n "$pid" ] && ! supervisor_alive "$pid"; then
+      [ "$(readlink "$lock" 2>/dev/null || true)" != "$pid" ] || rm -f "$lock"
+      continue
+    fi
+    i=$((i+1)); [ "$i" -le 300 ] || die "another dispatch has not finished for a minute — nothing dispatched; try again"
+    sleep 0.2
+  done
+  LOCK="$lock"; trap next_dispatch EXIT
+}
+next_dispatch() { [ -z "$LOCK" ] || rm -f "$LOCK"; LOCK=""; }
+
 cmd_dispatch() {
   local role="" task="" waits="" effort=""
   # the options count wherever they stand: leads put them before the task and after it
@@ -2475,6 +2495,7 @@ cmd_dispatch() {
   role=$(role_id "$role")
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   local out="$repo/.agent-out"
+  [ ! -f "$out/PANES.md" ] || one_dispatch "$out"
   local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$out/PANES.md" 2>/dev/null || true)
   [ -n "$line" ] || die "role '$role' not found in PANES.md (is the team running?)"
   local pane harness model
@@ -2507,6 +2528,7 @@ EOF
     block:*) rex_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out" ;;
     *)       tmux_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out" ;;
   esac
+  next_dispatch
   [ "$role" = git ] || map_hint "$task" "$out"
   if [ -n "$waits" ]; then cmd_wait "$role" || DISPATCHED=$?; fi
 }
