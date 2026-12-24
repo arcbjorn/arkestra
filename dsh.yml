@@ -16,3 +16,13 @@
   disabled: false
 - id: deepseek-account
   disabled: false
+
+# OpenCode Go, for models like opencode-go/deepseek-v4.1-flash. dsh knows its address and its
+# models, but uses it only if a provider says so; this one needs nothing but the key.
+- insert:
+    - id: arkestra-opencode-go
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      disabled: !!js "!process.env.ARKESTRA_DSH_GO"
+      config:
+        provider: opencode-go
+        apiKeyEnv: OPENCODE_API_KEY
