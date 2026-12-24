@@ -1,0 +1,26 @@
+╭─ ▶ coding · omp · m1
+│  Do the steps in order.
+╰─
+  0:00 I will look at the code first.
+  0:00 read   a.js
+  0:00 run    node a.test.js                                      exit 1
+              Error: expected 3
+  0:00 read   none.js                                             failed
+              Path 'none.js' not found
+  0:00 plan   1/2  Fix the sum
+
+  0:00 The sum is wrong.
+  0:00 edit   a.js                                                failed
+              Operation 1 did not match a.js. Failed fragment: "not there" has…
+  0:00 edit   a.js                                                +1 -1
+  0:00 plan   2/2  Run the test
+  0:00 run    node a.test.js
+  0:00 find   add
+  0:00 done   node a.test.js                                      ok
+  0:00 plan   2/2  all done
+
+  0:00 Fixed the sum in a.js.
+  ────────────────────────────────────────────────────────────────────────────
+  DONE  0s   1 file +1 -1 · 2 commands, 1 failed · 6k tokens
+  ran node a.test.js ok
+  fixed add in a.js
