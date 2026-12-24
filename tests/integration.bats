@@ -202,6 +202,19 @@ await_done() {
   diff <(echo "$before") <(files)
 }
 
+@test "a command that Grok would have asked about is named in the result" {
+  stub_cli claude 'exec sleep 600'
+  stub_cli grok 'case "$*" in *--help*) exit ;; esac
+echo "{\"type\":\"text\",\"data\":\"I will change it.\"}"
+echo "{\"type\":\"end\",\"stopReason\":\"cancelled\"}"
+echo "permission required: Execute \`sed -i s/a/b/ f\` was not run" >&2; exit 1'
+  WORKER_CLI=grok launch_team "coding"
+  ark_in_repo dispatch coding "task"
+  run ark_in_repo wait coding
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"coding FAILED (exit 1)"*"permission required: Execute "*"sed -i s/a/b/ f"*"was not run"* ]] || { echo "$output"; false; }
+}
+
 # ---------------------------------------------------------------------------
 # launch
 # ---------------------------------------------------------------------------
