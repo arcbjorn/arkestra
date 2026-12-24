@@ -73,6 +73,7 @@ Working files, for debugging only:
 | `.block-<role>`    | Rex         | the pane of the current run; a watchdog whose pane is no longer named here stops |
 | `<role>.blocked`   | Rex         | what the worker is asking, while it is asking         |
 | `.sup-<role>`      | both        | process ID of the watchdog                            |
+| `.procs-<role>`    | both        | the processes of the current run, each with its start time |
 | `.run-<role>.sh`   | both        | what the pane runs                                    |
 | `lead.json`, `.wake.sh` | both   | the Claude lead's settings, and the program its hooks run |
 | `.wakes`           | both        | there if the lead's hooks run                         |
@@ -104,9 +105,20 @@ writes and both multiplexers run:
 - **A Rex tab gets the current step** (`tell`), as the message of the pane's status.
 - **Words before work are no answer.** "I will run the tests now", the tests, and then the
   end is reported as `UNFINISHED`, unless there was a `SUMMARY:` line.
+- **An edit that failed changed nothing**, so it does not make an earlier check outdated.
+  Neither does one of a `.md`, `.txt` or `.rst` file.
 - **It must not matter.** `has_view` tries it before every task and falls back to the
   CLI's own output, for example without `jq`. If it dies during a run, the worker goes on.
 - **There can be no prompts**, since the worker's input is empty.
+
+What is special about some CLIs:
+
+- **opencode** reports a tool only when it has finished. Until then all that is known is that a
+  step is open (`busy`, `idle`), which counts as a running command.
+- **pi** exits with 0 after an error, and repeats the whole message for every word of it. Those
+  lines are filtered out before they are saved.
+- **Kimi** reports errors only on stderr, and not that a command failed other than in its output.
+- **reasonix** gives its cost in yuan, unless it says otherwise, so only dollars are shown.
 
 ## What a result holds
 
@@ -157,6 +169,26 @@ worker is waiting for a person, and is reported that way. The patterns must matc
 CLI asks, not words that work is full of: `login` alone once took a worker editing
 `login.ts` for one that wants a password.
 
+## Ending a run
+
+Most CLIs start commands in a process group or session of their own. Ctrl-C and a closed pane
+do not reach those: a worker reported as timed out could go on editing files. So:
+
+- The pane's program writes itself to `.procs-<role>` before it starts the worker, and the
+  watchdog adds all that runs below it, every time it looks (`note_procs`). A process whose
+  parent has ended is no longer below anything, but it is on the list.
+- `end_procs` ends what is on the list, and what those have started since: TERM first, KILL
+  after 2 seconds. It runs at every limit, after Ctrl-C, when a pane was closed, on `stop`, and
+  before a blocked worker is replaced.
+- **Process IDs get used again**, so each is listed with its start time, and one that does not
+  match is left alone.
+- **What a worker leaves running on purpose** is only ended if the run is cut off, or by `stop`
+  if the run is still going. After a normal end, a server it started stays.
+- **opencode 2** works in a background service that all its runs share, and that goes on when
+  `opencode run` is gone. `--standalone` gives a worker a server of its own (`opencode_own`).
+
+A process that starts and loses its parent between two looks of the watchdog can be missed.
+
 ## On Rex
 
 - **The worker is the pane's program**, so its exit code comes from Rex and there is
@@ -168,9 +200,8 @@ CLI asks, not words that work is full of: `login` alone once took a worker editi
 - **Prompts.** CLIs that report their status to Rex are recognized at once, others from
   the screen after 90s. The worker is not ended: `wait` returns 75, no
   limit applies (except a strict cap), and the run goes on once somebody answers.
-- **A hung worker's pane is closed** and replaced. Closing it ends the programs in it,
-  also those that ignore signals. A process that moved itself into its own session
-  (`setsid`) survives.
+- **A hung worker's pane is closed** and replaced, and what the worker started is
+  [ended](#ending-a-run).
 - **If the watchdog dies** (a reboot, say), `wait` starts a new one.
 - **If the server stops answering**, the run is given 90s to recover, then reported as
   `LOST`.
@@ -192,9 +223,10 @@ this machine, with API revision 18 or newer.
   work would take the text as input; so would an editor that you opened there.
 - **The watchdog** (`tmux_supervise`) looks every 3 seconds at the size of the events, or
   else at the pane (`capture-pane`) and the size of the recording.
-- **A hung worker gets Ctrl-C**, and if the pane is not back at its shell 2 seconds
-  later, the pane is restarted. The result is written after that, so the lead cannot
-  send the next task into a pane that is still being cleaned up.
+- **A hung worker gets Ctrl-C.** After 2 seconds what is left of it is
+  [ended](#ending-a-run), and if the pane is still not back at its shell, it is restarted.
+  The result is written after that, so the lead cannot send the next task into a pane that
+  is still being cleaned up.
 - **Pane numbers and file names get used again**, by the role's next task and by the next
   team. So a watchdog checks that its run is still the current one and that the pane is
   still the same process before it reports or touches anything.
@@ -222,6 +254,10 @@ Neither gets a first message, so the pane waits for your goal.
 **Before a launch the CLIs are asked for their models**, which takes each one or two
 seconds. `ask_ahead` does that for all of them at once, while the person still answers the
 other questions, and `ask_cli` keeps the answers until the pre-flight table is done.
+
+**A listed model is not proof of a working login.** `arkestra ping` (`cmd_ping`) runs a real
+one-word task per CLI, model and effort, in an empty folder, for at most `ARKESTRA_PING`
+seconds (60). The launch does not do that by itself, because it costs money and seconds.
 
 **`ARKESTRA_ORCH` marks what a lead runs** (`in_lead`). It is set for the lead's process
 only, not for the shell that is left when it quits. Some things are refused then, because
