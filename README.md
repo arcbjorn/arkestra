@@ -16,11 +16,11 @@ Teams launch in **Rex** when it is running, and in **tmux** otherwise. Both work
 the same way; Rex adds a few things tmux cannot do ([compare](#rex-or-tmux)).
 
 ```
-┌─ Arkestra Orchestrator ─┬─ Architect     (codex)    ┐
-│  delegates · reviews ·  │  Engineer      (opencode) │  each worker = a pane,
-│  integrates             │  Implementer   (pi)       │  runs headless, signals
-│                         │  Investigator  (agy)      │  done via a sentinel file
-└─────────────────────────┴─ Git Operator  (pi)       ┘
+┌─ Arkestra Orchestrator ─┬─ Architect ───────┐
+│  delegates · reviews ·  │  Engineer         │  each worker = a pane with the
+│  integrates             │  Implementer      │  agent CLI and model of your choice,
+│                         │  Investigator     │  runs headless, signals done via a
+└─────────────────────────┴─ Git Operator ────┘  sentinel file
 ```
 
 ## Install
@@ -53,14 +53,14 @@ Runs on macOS (its stock bash 3.2 is fine) and Linux.
 Install the ones you need by their own instructions, and log in to each once.
 `arkestra install` lists which are there.
 
-| CLI        | role               | website                                              |
+| CLI        | used for           | website                                              |
 |------------|--------------------|------------------------------------------------------|
-| `claude`   | orchestrator / any role | https://docs.claude.com/claude-code                  |
-| `codex`    | arch / orchestrator | https://github.com/openai/codex                      |
-| `opencode` | coding (default)   | https://opencode.ai                                  |
-| `pi`       | impl/git (default) | https://pi.dev                                       |
+| `claude`   | the lead, any role | https://docs.claude.com/claude-code                  |
+| `codex`    | the lead, any role | https://github.com/openai/codex                      |
+| `opencode` | any role           | https://opencode.ai                                  |
+| `pi`       | any role           | https://pi.dev                                       |
 | `omp`      | any role           | https://omp.sh                                       |
-| `agy`      | logs (default)     | https://antigravity.google                           |
+| `agy`      | any role           | https://antigravity.google                           |
 | `dsh`      | any role           | https://github.com/deepseek-ai/deepseek-harness      |
 | `grok`     | any role           | https://docs.grok.com/build/overview                 |
 | `kimi`     | any role           | https://www.kimi.com/code/docs/en/                   |
@@ -74,14 +74,15 @@ plans they can use, and where each one's own model is read from.
 
 ## Quick start
 
-**Only one CLI?** Give it every role first. (With several, `arkestra set <role>` chooses one for
-each; see [Roles and models](#roles-and-models).)
+**Every role has a [default](#defaults)**, so there is nothing to set up first. A role whose CLI you
+do not have goes to its fallback, or is left out. With Claude Code alone, all but the Investigator
+work. To give every role the same CLI:
 
 ```bash
 arkestra set all claude sonnet
 ```
 
-Then, in the git repository you want to work on:
+In the git repository you want to work on:
 
 ```bash
 arkestra ping                            # do all logins and models work?
@@ -97,11 +98,9 @@ and starts when you say yes. `--name` and `--orch` answer the first two.
 ```
 pre-flight
     ROLE          HARNESS    MODEL                       SOURCE
-  ● Architect     codex      gpt-6.3-astra               cli
-  ● Engineer      claude     opus                        config
-    ↳ then codex · gpt-6.3-astra
-  ○ Implementer   pi         -                           cli
-    ↳ left out: pi is not installed: npm i -g @earendil-works/pi-coding-agent
+  ● Architect     claude     opus                        default
+  ● Implementer   claude     sonnet                      config
+  ● Git Operator  claude     haiku                       default
 ```
 
 If you name no roles, one is left out if its CLI is missing or does not offer the model. An idle
@@ -116,13 +115,13 @@ typed.
 
 ## Roles and models
 
-| role     | on its pane  | default CLI | use case                      |
-|----------|--------------|-------------|-------------------------------|
-| `arch`   | Architect    | codex       | architecture / second opinion |
-| `coding` | Engineer     | opencode    | complex coding                |
-| `impl`   | Implementer  | pi          | direct implementation         |
-| `logs`   | Investigator | agy         | log / code investigation      |
-| `git`    | Git Operator | pi          | git operations                |
+| role     | on its pane  | use case                      |
+|----------|--------------|-------------------------------|
+| `arch`   | Architect    | architecture / second opinion |
+| `coding` | Engineer     | complex coding                |
+| `impl`   | Implementer  | direct implementation         |
+| `logs`   | Investigator | log / code investigation      |
+| `git`    | Git Operator | git operations                |
 
 Panes, tabs and results show the full name, so that is what you can call them when you talk
 to the lead: "ask the Architect". Commands take both, as in `arkestra dispatch architect`
@@ -131,20 +130,51 @@ or `arkestra set git-operator`. Settings and file names use the short one.
 A harness is the agent CLI a role runs on. Any role can use any of them: codex,
 opencode, pi, omp, agy, dsh, grok, kimi or claude.
 
+### Defaults
+
+<!-- defaults: written by `make readme` from defaults.conf -->
+**As of 2026-12-25:**
+
+| role | does it | if that cannot work |
+|------|---------|---------------------|
+| Architect | `claude` opus, xhigh | `codex` gpt-6.3-astra, xhigh |
+| Engineer | `claude` opus, high | `codex` gpt-6.3-astra, high; `omp` opencode-go/kimi-k3.1-pro, high |
+| Implementer | `claude` sonnet, high | `codex` gpt-6.2-sol, high |
+| Investigator | `agy` Gemini Helium (High) | `dsh` opencode-go/deepseek-v4.1-flash, high |
+| Git Operator | `claude` haiku, high | `dsh` opencode-go/deepseek-v4.1-flash, high |
+
+<!-- /defaults -->
+
+This is what the author uses, chosen by reading and by use, not by a benchmark. Models change
+fast: if the date is some months ago, look for newer ones.
+
+- **Nothing to copy:** a role that you have not set yourself is as in this table.
+- **Once you choose a role's CLI or model, all of that role is yours**: its effort and fallbacks no
+  longer come from here. `arkestra set <role> default` goes back, `arkestra set all default` for all.
+- A fallback sends the task to another company, if you have that CLI and are logged in there. That
+  way one limit or outage does not stop a role. `arkestra set <role> --fallback none` turns it off.
+- Opus with a high effort uses up a plan quickly. `arkestra set all claude sonnet` is cheaper.
+- `omp` and `dsh` use an OpenCode Go plan here ([where the key goes](docs/CLIS.md)).
+- `opus`, `sonnet` and `haiku` always stand for the newest one of their kind. The other names have
+  a version in them: `arkestra set <role>` lists what a CLI offers today.
+- The lead is not in the table: it runs with the model and effort that Claude Code or Codex itself
+  is set to. The author has Opus with `xhigh` there.
+
 ### Which model
 
 Per role you can set both the **harness** (which CLI) and the **model**. What counts, highest
 first:
 
 1. `--<role> <model>` flag — this session only
-2. `~/.config/arkestra/agents.conf` — your saved default
-3. the CLI's own configured model — the fallback (empty conf = this)
+2. `~/.config/arkestra/agents.conf` — what you have saved
+3. arkestra's [defaults](#defaults)
 
 ```bash
 arkestra set git                     # picker: harness, then model -> saved
 arkestra set git claude haiku        # the same without the picker
 arkestra set all claude sonnet       # the same for every role
-arkestra coding --coding opencode/gpt-5.5   # another model of the role's CLI, this time only
+arkestra set git default             # back to the defaults
+arkestra git --git sonnet            # another model of the role's CLI, this time only
 ```
 
 The picker lists the CLI's real models; you can also type any callable id.
@@ -157,9 +187,9 @@ arkestra set coding --effort medium     # low, medium, high or xhigh; saved
 arkestra set coding --effort default    # back to how the CLI itself is set up
 ```
 
-Without either, each CLI does as it is set up. Only the git role starts at `low`, because
-commits need no thinking. This works for Codex, Grok, pi, omp, agy, dsh and Claude, unless the
-model's name already says how hard it thinks, as in `openai/gpt-5.5:high`. A model that does
+Without either, each CLI does as it is set up. Only the git role then starts at `low`, which is
+enough for most commits. This works for Codex, Grok, pi, omp, agy, dsh and Claude, unless the
+model's name already says how hard it thinks, as in `<model>:high`. A model that does
 not have a level gets the nearest one from omp and dsh.
 
 ### When a CLI cannot work
@@ -169,14 +199,14 @@ over then, or several, in the order you want:
 
 ```bash
 arkestra set coding claude opus --effort high
-arkestra set coding --fallback codex gpt-6.3-astra --effort high
-arkestra set coding --fallback omp opencode-go/kimi-k3.1-pro
+arkestra set coding --fallback codex <model> --effort high
+arkestra set coding --fallback omp <model>
 arkestra set coding --fallback none     # remove them all
 ```
 
 - **During a task**, the next one starts at once, in the same pane, and gets the same task. If
   the first had already changed files, it is told to look at them and go on from there. The
-  result has a line about it: `switched: to codex · gpt-6.3-astra, as claude failed: …`.
+  result has a line about it: `switched: to codex · <model>, as claude failed: …`.
 - **Only for a failing service**: a login, a limit, a model or a CLI that is not there, a server
   that does not answer. A worker that could not do the task, a failed check and a hang stay failures
   that the lead hears about.
@@ -200,8 +230,8 @@ Workers keep nothing between tasks, so another model simply gets the next one:
 arkestra model                          # picker: role, harness, then model
 arkestra model coding                   # picker: harness, then model
 arkestra model coding pi                # picker: pi model
-arkestra model coding opencode/claude-opus-4-8   # keep harness, new model
-arkestra model git pi pi/mimo-v2.5-free          # switch harness + model
+arkestra model coding sonnet            # keep harness, new model
+arkestra model git pi <model>           # switch harness + model
 ```
 
 The orchestrator is not touched, and its conversation goes on. `set` saves a default for future
@@ -308,11 +338,11 @@ team of the folder you are in: for one that has a fresh worktree, go to
 `.worktrees/agents-<id>` first.
 
 ```
-  Architect     done            codex · gpt-6.3-astra
+  Architect     done            claude · opus
                 Two findings: the cache is never cleared, and slug() keeps spaces.
-  Engineer      works, 1m 12s   grok · grok-4.5
+  Engineer      works, 1m 12s   claude · opus
                 run npm test
-  Git Operator  idle            pi · openai/gpt-5.5-mini
+  Git Operator  idle            claude · haiku
 ```
 
 A Claude lead shows a short form of that at the bottom of its own pane, renewed every five
@@ -345,6 +375,7 @@ arkestra log [number]                # every task so far; with a number, one in 
 arkestra ping [role...]              # ask roles for one word: do login and model work?
 arkestra set <role>                  # set harness + model for a role (saved)
 arkestra set all <cli> <model>       # the same for every role
+arkestra set <role> default          # back to the defaults (or: set all default)
 arkestra set <role> --effort low     # how hard it thinks: low, medium, high, xhigh, default
 arkestra set <role> --fallback <cli> <model>   # who takes over if its CLI cannot work
 arkestra model [role] [[harness] model]   # hot-swap a LIVE worker's model
