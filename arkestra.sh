@@ -719,7 +719,7 @@ banner_for() {
 # task is truncated to one tidy line.
 run_banner_for() {
   local role="$1" harness="$2" model="$3" task="$4"
-  local t; t=$(printf '%s' "$task" | tr '\n' ' ' | cut -c1-72)
+  local t; t=$(printf '%s' "$task" | tr '\n' ' ' | clip 72)
   printf '\033[38;5;8m╭─ \033[1;38;5;2m▶ %s\033[0;38;5;8m · \033[38;5;6m%s\033[38;5;8m · %s\n│  \033[38;5;7m%s\033[38;5;8m\n╰─\033[0m\n' \
     "$role" "$harness" "$model" "$t"
 }
@@ -823,7 +823,7 @@ new_view() {
 # view_collect <role> <out> — the steps as plain text, without arkestra's header
 view_collect() {
   local esc; esc=$(printf '\033')
-  sed -e "s/$esc\[[0-9;?]*[a-zA-Z]//g" -e "s/$esc\][^$esc]*${esc}[\\]//g" "$2/$1.out.raw" 2>/dev/null \
+  LC_ALL=C sed -e "s/$esc\[[0-9;?]*[a-zA-Z]//g" -e "s/$esc\][^$esc]*${esc}[\\]//g" "$2/$1.out.raw" 2>/dev/null \
     | sed '1,/^╰─$/d' > "$2/$1.out"
 }
 
@@ -907,6 +907,11 @@ facts() {
 
 took() { if [ "$1" -lt 60 ]; then echo "${1}s"; else echo "$(( $1 / 60 ))m $(( $1 % 60 ))s"; fi; }
 
+# valid — drops bytes that are no UTF-8. clip <n> — the first n characters: cut counts bytes
+# where no locale is set, and would leave half a character.
+valid() { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; }
+clip() { cut -c "1-$1" | valid; }
+
 # beside <file> — a clock next to a step that takes long, so that a pane at work does not
 # look stuck. It is drawn in one place, where the result will be, whenever nothing has
 # been added to <file> for a while. The view wipes it before it goes on.
@@ -957,7 +962,7 @@ wrap_up() {
   printf '%s\n' "$check" > "$out/.checking-$role"
   : > "$out/$role.check"
   t0=$(date +%s); pid=""
-  if [ "$color" = 1 ]; then printf '  \033[38;5;8mcheck\033[0m     %s' "$(printf '%s' "$check" | tr '\n' ' ' | cut -c "1-$((cols - 30))")"
+  if [ "$color" = 1 ]; then printf '  \033[38;5;8mcheck\033[0m     %s' "$(printf '%s' "$check" | tr '\n' ' ' | clip "$((cols - 30))")"
                             beside "$out/.checking-$role" & pid=$!; fi
   ( cd "$ws" && exec bash -c "$check" ) > "$out/$role.check" 2>&1 </dev/null || rc=$?
   [ -z "$pid" ] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; printf '\r\033[K'; }
@@ -970,10 +975,10 @@ wrap_up() {
     # what it printed, without the code and the call stack that some tools show around an error
     line=$(sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" "$out/$role.check" | tr -d '\000-\010\013-\037\177' \
       | grep -vE '^[[:space:]]*($|(at|throw|import|export|const|let|var|function|return|if|//|#)[ (]|[]^~{}();|]+[[:space:]]*$)')
-    printf '%s\n' "$line" | tail -n 6 | cut -c "1-$((cols - 12))" | sed 's/^/            /' | keep
+    printf '%s\n' "$line" | tail -n 6 | clip "$((cols - 12))" | sed 's/^/            /' | keep
     why=$(printf '%s\n' "$line" | grep -iE 'error|fail|assert|not ok|cannot|not found|no such|panic|undefined' | head -n 1)
     [ -n "$why" ] || why=$(printf '%s\n' "$line" | tail -n 1)
-    echo "check: FAILED, $check: exit $rc${why:+: $(printf '%s' "$why" | sed 's/^[[:space:]]*//' | cut -c 1-160)}" >> "$f"
+    echo "check: FAILED, $check: exit $rc${why:+: $(printf '%s' "$why" | sed 's/^[[:space:]]*//' | clip 160)}" >> "$f"
   fi
   rm -f "$out/.checking-$role"
 }
@@ -990,7 +995,7 @@ case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
 [ "$cols" -le 100 ] || cols=100
 if [ -n "${NO_COLOR:-}" ]; then color=0; else color=1; fi
 EOF
-  declare -f writes tree_add tree_changes commits_since facts took beside wrap_up put_result procs proc_line note_procs end_procs
+  declare -f valid clip writes tree_add tree_changes commits_since facts took beside wrap_up put_result procs proc_line note_procs end_procs
   # shellcheck disable=SC2016  # for the program, not for us
   echo 'proc_line "$$" > "$out/.procs-$role"'
 }
@@ -1554,7 +1559,7 @@ rex_dispatch() {
 $cmd
 ec=\$?"; fi
   run_banner_for "$role" "$harness" "$model" "$task" > "$out/.runhdr-$role"
-  title="$role: $(printf '%s' "$task" | tr '\n\r\t' '   ' | cut -c1-72)"
+  title="$role: $(printf '%s' "$task" | tr '\n\r\t' '   ' | clip 72)"
   # The pane's program. Its own status reports (OSC 7501) put the worker's state
   # on the Rex tab: working while it runs, error if it failed. Success goes back
   # to idle, not "done" — the orchestrator reads the result, so a finished worker
@@ -2141,10 +2146,11 @@ tmux_dispatch() {
         "$(pty_wrap "trap : INT; $cmd 2>&1" "$(shquote "$out/$role.out.raw")")"
       cat <<'EOF'
 # Strip, in order: color and cursor escapes; carriage returns; backspace/EOT bytes; the
-# "^D" that BSD script starts with, and the lines util-linux's puts around it all.
+# "^D" that BSD script starts with, and the lines util-linux's puts around it all. As bytes:
+# sed would stop at one that is no UTF-8.
 view_collect() {
-  sed -E -e "s/$(printf '\033')\[[0-9;]*[a-zA-Z]//g; s/$(printf '\r')//g; s/[$(printf '\010\004')]//g; 1s/^\^D//" \
-    -e '1{/^Script started on /d;}' -e '${/^Script done on /d;}' "$out/$role.out.raw" > "$out/$role.out" 2>/dev/null
+  LC_ALL=C sed -E -e "s/$(printf '\033')\[[0-9;]*[a-zA-Z]//g; s/$(printf '\r')//g; s/[$(printf '\010\004')]//g; 1s/^\^D//" \
+    -e '1{/^Script started on /d;}' -e '${/^Script done on /d;}' "$out/$role.out.raw" 2>/dev/null | valid > "$out/$role.out"
   if [ "$ec" = 0 ] && ! grep -q '[^[:space:]]' "$out/$role.out"; then ec=1; echo "$empty" | tee "$out/$role.out"; fi
   # the LAST summary line: a CLI that echoes its prompt shows our request first
   sum=$(sed -n 's/^[[:space:]]*SUMMARY: *//p' "$out/$role.out" | tail -n 1)
@@ -2580,7 +2586,7 @@ cmd_ping() {
     # shellcheck disable=SC2086
     while [ ! -s "$tmp/$key/result" ] && kill -0 $pids 2>/dev/null; do sleep 0.2; done
     [ -s "$tmp/$key/result" ] || printf 'fail\n0\nit could not be asked\n' > "$tmp/$key/result"
-    sec=$(sed -n 2p "$tmp/$key/result"); why=$(sed -n 3p "$tmp/$key/result" | cut -c 1-200)
+    sec=$(sed -n 2p "$tmp/$key/result"); why=$(sed -n 3p "$tmp/$key/result" | clip 200)
     if [ "$(head -n 1 "$tmp/$key/result")" = ok ]; then
       printf "  ${GREEN}✓${NC} ${B}%-6s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}  answered in %ss\n" "$r" "$harness" "$model" "$sec"
     else
