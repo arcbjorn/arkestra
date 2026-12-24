@@ -1586,7 +1586,9 @@ EOF
   # The new run writes these itself, at once, so the old ones go before it starts.
   if [ -n "$view" ]; then new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
 
-  [ -n "$P_EXIT" ] || end_procs "$role" "$out"      # the lead gives up on a worker that asks
+  # The lead gives up on a worker that asks. Its watchdog stands down first, or it would take
+  # this for the end of the run, and clear away what now belongs to the new one.
+  [ -n "$P_EXIT" ] || { rm -f "${out:?}/.block-$role"; end_procs "$role" "$out"; }
 
   # --interactive reads ~/.zshrc and friends, where API keys often live; a tmux
   # worker gets them from the interactive shell it is typed into.
@@ -1748,7 +1750,7 @@ rex_wait() {
   [ -f "$out/.block-$role" ] || die "nothing has been dispatched to '$role' yet"
   rex_load_team "$out"
   while [ ! -f "$d" ]; do
-    pane=$(cat "$out/.block-$role" 2>/dev/null) || die "the team was stopped while waiting for '$role'"
+    pane=$(cat "$out/.block-$role" 2>/dev/null) || die "the team was stopped, or '$role' got another task, while waiting for it"
     # Nothing else would ever write .done, or notice an answered prompt, if the
     # supervisor died (a reboot, a killed process group). Make sure there is one
     # before believing what the last one left behind, then look every 5s or so.
@@ -2344,7 +2346,7 @@ tmux_wait() {
   local role="$1" out="$2" mark="$2/.current-$1" d="$2/$1.done" i=0 run
   [ -f "$d" ] || [ -f "$mark" ] || die "nothing has been dispatched to '$role' yet"
   while [ ! -f "$d" ]; do
-    run=$(cat "$mark" 2>/dev/null) || die "the team was stopped while waiting for '$role'"
+    run=$(cat "$mark" 2>/dev/null) || die "the team was stopped, or '$role' got another task, while waiting for it"
     # Without a watchdog nothing would ever end a run whose worker is gone (a reboot, a
     # killed process group), so make sure there is one, now and every 5s or so.
     if [ $(( i % 10 )) -eq 0 ] && ! supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null)" && [ ! -f "$d" ]; then
