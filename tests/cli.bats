@@ -200,10 +200,28 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
 }
 
 @test "the scratch folders are ignored once, below what was there" {
-  printf 'node_modules' > "$REPO/.gitignore"        # no newline at the end
-  with "ensure_gitignore '$REPO'; ensure_gitignore '$REPO'"
-  grep -qx 'node_modules' "$REPO/.gitignore"
-  [ "$(grep -cx '.agent-out/' "$REPO/.gitignore")" -eq 1 ]
+  local f="$REPO/.git/info/exclude"
+  printf 'node_modules' > "$f"                      # no newline at the end
+  with "ignore_scratch '$REPO'; ignore_scratch '$REPO'"
+  grep -qx 'node_modules' "$f"
+  [ "$(grep -cx '.agent-out/' "$f")" -eq 1 ]
+  # the project's own files stay as they are, and a new worktree starts out clean
+  [ ! -e "$REPO/.gitignore" ]
+  git -C "$REPO" worktree add -q -b agents/w "$REPO/.worktrees/agents-w" master
+  mkdir "$REPO/.worktrees/agents-w/.agent-out"; touch "$REPO/.worktrees/agents-w/.agent-out/x"
+  [ -z "$(git -C "$REPO/.worktrees/agents-w" status --porcelain)" ]
+  [ -z "$(git -C "$REPO" status --porcelain)" ]
+}
+
+@test "a checkout with a team at work in it is not offered to a second one" {
+  local busy='team_in() { echo api; }'
+  # the only choice left is a tree of its own ...
+  run with "$busy; printf '1\n' | pick_workspace '$REPO' 2>/dev/null"
+  [[ "$output" == "$REPO/.worktrees/agents-"* ]] || false
+  # ... and Enter, which is "this checkout" otherwise, starts nothing
+  run with "$busy; printf '\n' | pick_workspace '$REPO'"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"works in this checkout"*"nothing launched"* ]] || { echo "$output"; false; }
 }
 
 # ---------------------------------------------------------------------------
@@ -356,7 +374,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
 @test "stop and sessions with nothing running are not errors" {
   run ark stop
   [ "$status" -eq 0 ]
-  [[ "$output" == *"no running sessions"* ]]
+  [[ "$output" == *"no running teams"* ]] || false
   run ark sessions
   [ "$status" -eq 0 ]
 }
@@ -365,6 +383,45 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   run ark stop --all --current
   [ "$status" -ne 0 ]
   [[ "$output" == *"cannot be combined"* ]]
+}
+
+@test "a lead cannot end its own team by trying to fix it" {
+  local args
+  for args in "stop" "stop --all --yes" "coding" ""; do
+    # shellcheck disable=SC2086
+    ARKESTRA_ORCH=claude run ark $args
+    [ "$status" -ne 0 ] || { echo "allowed: $args"; false; }
+    [[ "$output" == *"you lead a team"* ]] || { echo "$args: $output"; false; }
+  done
+  # its user may still ask it to
+  ARKESTRA_ORCH=claude run ark stop --current
+  [ "$status" -eq 0 ]
+}
+
+@test "the lead's hooks survive any folder name" {
+  local dir="$FAKE_HOME/it's a \"test\" \\ \$HOME/.agent-out"
+  mkdir -p "$dir"
+  with "$(printf 'lead_settings "impl logs" %q' "$dir")"
+  [ "$(jq -r '.hooks.Stop[0].hooks | length' "$dir/lead.json")" = 2 ]
+  lead_hook "${dir%/.agent-out}" SessionStart
+  [ -f "$dir/.wakes" ]
+  lead_hook "${dir%/.agent-out}" Stop 1
+}
+
+@test "a broken team is something a lead reports, and a person restarts" {
+  team 'impl    pane=block:x  harness=pi  model=m'
+  run ark dispatch impl "task"
+  [[ "$output" == *"restart the team (arkestra stop, then arkestra)"* ]] || { echo "$output"; false; }
+  ARKESTRA_ORCH=claude run ark dispatch impl "task"
+  [[ "$output" == *"tell the user"* && "$output" != *"arkestra stop"* ]] || { echo "$output"; false; }
+}
+
+@test "stop offers only teams, sessions also what else runs in tmux" {
+  local both='tmux() { case "$*" in *@arkestra_root*) printf "team:/r\nmine:\n" ;; *) printf "team\nmine\n" ;; esac; }; REX_ENDPOINT=""'
+  run with "$both; team_list"
+  [ "$output" = team ]
+  run with "$both; team_list all"
+  [ "$output" = $'team\nmine' ]
 }
 
 @test "a Rex team and a tmux session of the same name are told apart" {
@@ -380,7 +437,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
 @test "what stopping would destroy is spelled out, and kept without a yes" {
   git -C "$REPO" worktree add -q -b agents/w "$REPO/.worktrees/agents-w" master
   echo wip > "$REPO/.worktrees/agents-w/wip.txt"
-  run with "cleanup_arkestra_repo '$REPO' 0 0 </dev/null"
+  run with "cleanup_team '$REPO' '$REPO/.worktrees/agents-w' 1 0 0 </dev/null"
   [[ "$output" == *"agents-w"*"1 uncommitted file(s)"*"unrecoverable"* ]]
   [[ "$output" == *"kept"* ]]
   [ -f "$REPO/.worktrees/agents-w/wip.txt" ]
