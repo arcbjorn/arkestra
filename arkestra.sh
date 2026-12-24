@@ -1960,7 +1960,8 @@ launch() {
   : > "$out/PANES.md"   # role -> pane map the orchestrator reads to dispatch
   local r; for r in $PRIORITY; do      # runs of an earlier team
     keep_run "$r" "$out"
-    rm -f "${out:?}/.current-$r" "${out:?}/.open-$r" "${out:?}/.log-$r"
+    # its watchdog first, or it would report the end that comes now as a result
+    rm -f "${out:?}/.current-$r" "${out:?}/.block-$r" "${out:?}/.open-$r" "${out:?}/.log-$r"
     [ -f "$out/$r.done" ] || end_procs "$r" "$out"
   done
   last_run "$out" > "$out/.log-before"
