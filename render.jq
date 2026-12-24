@@ -213,10 +213,10 @@ def tracked($e):
   elif $e.k == "end" and .editing[$e.id] != null then .editing[$e.id] as $counts | .editing |= del(.[$e.id]) | if $counts and $e.ok then .edits += 1 else . end
   elif $e.k == "end" and .shell[$e.id] then
     (.shell[$e.id] | try check catch null) as $c | .shell |= del(.[$e.id])
-    | if $c then .checks[$c.name] = {how: (if $c.sure | not then "ran, result not known" elif $e.ok then "ok" else "FAILED" end), edits} else . end
+    | if $c then .checks[$c.name] = {how: (if $c.sure | not then ", result not known" elif $e.ok then " ok" else " FAILED" end), edits} else . end
   else . end;
 def checks: .edits as $n
-  | [.checks | to_entries[] | "\(.key) \(.value.how)" + (if .value.edits < $n then " (before the last edit)" else "" end)]
+  | [.checks | to_entries[] | "\(.key)\(.value.how)" + (if .value.edits < $n then " (before the last edit)" else "" end)]
   | .[-3:] | join(", ");
 def untested: {checks: {}, edits: 0, editing: {}, shell: {}};
 
