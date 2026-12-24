@@ -34,7 +34,7 @@ syntax:
 	@for f in $(SCRIPTS); do bash -n "$$f" && echo "syntax ok: $$f"; done
 
 # Shell-lint. shellcheck is the one gate that catches the whole class of bugs a
-# 1200-line bash script is prone to: unquoted expansions, masked exit codes,
+# 4000-line bash script is prone to: unquoted expansions, masked exit codes,
 # bash-3.2 incompatibilities. Skipped (not failed) when absent locally, because
 # CI enforces it — a missing linter must not block a commit on someone's laptop.
 lint:
