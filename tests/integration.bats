@@ -994,6 +994,19 @@ done_line() { sed -n "$1p" "$REPO/.agent-out/impl.done"; }
   sleep 0.5; shows impl "did it"
 }
 
+@test "the look of the team's windows is not that of other sessions" {
+  stub_cli claude 'exec sleep 600'; stub_worker 'exit 0'
+  tmux new-session -d -s mine 'sleep 600'
+  local was; was=$(tmux show -gwv window-status-format)
+  launch_team "arch coding impl logs"
+  [ "$(tmux show -gwv window-status-format)" = "$was" ]
+  local w n=0
+  for w in $(tmux list-windows -t "$SESSION_UNDER_TEST" -F '#{window_id}'); do
+    n=$((n+1)); [ "$(tmux show -wv -t "$w" window-status-format)" = "#[fg=colour8] #W #[default]" ]
+  done
+  [ "$n" -gt 1 ]
+}
+
 at_limit() {
   stub_cli claude 'case "$*" in *--help*) exit 0 ;; *"-p "*) : ;; *) exec sleep 600 ;; esac
 echo "claude $*" >> "$HOME/asked"
