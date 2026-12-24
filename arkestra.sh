@@ -73,6 +73,8 @@ PRIORITY="arch coding impl logs git"
 in_lead() { [ -n "${ARKESTRA_ORCH:-}" ]; }
 EFFORT=""      # how hard the worker should think, for this dispatch (see effort_for)
 CHECK=""       # a command that must succeed after the run, for this dispatch
+WAITS=""       # `dispatch --wait`: the result is waited for right away
+DISPATCHED=0   # ... and this is its exit code
 # restart_hint — what to do about a team that is broken. "Restart it", said to a lead,
 # makes it stop its own team, and itself with it.
 restart_hint() {
@@ -331,6 +333,7 @@ OTHER COMMANDS:
                                          prompts for omitted role / harness / model;
                                          uses it; orchestrator keeps its context).
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
+      --wait                    block until the result is there, and print it
       --check "<command>"       run this afterwards; if it fails, so has the task
       --effort low|medium|high  how hard the model should think
   @ wait <role>               (block until the role has a result; print
@@ -1962,10 +1965,11 @@ When done, print a final line starting with SUMMARY: that states in <=15 words w
 # sends the headless command (which writes .agent-out/<role>.done on exit).
 # =====================================================================
 cmd_dispatch() {
-  local role="" task="" effort=""
+  local role="" task="" waits="" effort=""
   # the options count wherever they stand: leads put them before the task and after it
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --wait)   waits=1 ;;
       --check)  shift; CHECK="${1:-}"; [ -n "$CHECK" ] || die "--check needs a command" ;;
       --effort) shift; effort="${1:-}"
                 case "$effort" in low|medium|high) : ;; *) die "--effort is low, medium or high" ;; esac ;;
@@ -1974,7 +1978,7 @@ cmd_dispatch() {
     esac
     [ "$#" -eq 0 ] || shift
   done
-  [ -n "$role" ] && [ -n "$task" ] || die "dispatch [--check \"<command>\"] [--effort low|medium|high] <role> \"<task>\""
+  [ -n "$role" ] && [ -n "$task" ] || die "dispatch [--wait] [--check \"<command>\"] [--effort low|medium|high] <role> \"<task>\""
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   local out="$repo/.agent-out"
   local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$out/PANES.md" 2>/dev/null || true)
@@ -1995,7 +1999,17 @@ cmd_dispatch() {
   if [ -n "$effort" ] && [ -z "$(harness_spec "$harness" effort x)" ]; then
     printf "  ${YELLOW}!${NC} %s cannot be told how hard to think — --effort does nothing here\n" "$harness" >&2
   fi
-  case "$pane" in block:*) rex_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out"; return ;; esac
+  WAITS="$waits"
+  case "$pane" in
+    block:*) rex_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out" ;;
+    *)       tmux_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out" ;;
+  esac
+  if [ -n "$waits" ]; then cmd_wait "$role" || DISPATCHED=$?; fi
+}
+
+# tmux_dispatch <role> <pane> <harness> <model> <task> <out>
+tmux_dispatch() {
+  local role="$1" pane="$2" harness="$3" model="$4" task="$5" out="$6"
   # VERIFY THE PANE IS STILL THERE before touching any state. PANES.md is written
   # once at launch, so it can outlive the pane it names (a human closed it,
   # `tmux kill-pane`, the window was closed). Without this check the dispatch
@@ -2083,7 +2097,8 @@ writer_at_work() {
 # say_dispatched <role> <where> <out> — and what the lead has to do next
 say_dispatched() {
   local next="then: $INVOKE wait $1"
-  if wakes_lead "$3"; then
+  if [ -n "$WAITS" ]; then next="waiting for its result"
+  elif wakes_lead "$3"; then
     : > "$3/.wake-$1"
     next="its result will come to you by itself: end your turn, do not wait"
   fi
@@ -2955,7 +2970,7 @@ main() {
   case "${1:-}" in
     -h|--help|help) usage; exit 0 ;;
     set) shift; cmd_set "$@"; exit 0 ;;
-    dispatch) shift; cmd_dispatch "$@"; exit 0 ;;
+    dispatch) shift; cmd_dispatch "$@"; exit "$DISPATCHED" ;;
     wait) shift; cmd_wait "$@" && exit 0; exit $? ;;
     wake) shift; cmd_wake "$@" && exit 0; exit $? ;;
     model) shift; cmd_model "$@"; exit 0 ;;
