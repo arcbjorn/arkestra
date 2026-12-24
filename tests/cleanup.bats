@@ -252,7 +252,7 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   source_arkestra
   # the question is only asked on a terminal
   run bash -c "$(pty_wrap "bash -c 'source \"$ARKESTRA\"; HAS_GUM=1; cleanup_team \"$REPO\" \"$REPO/.worktrees/agents-r\" 1 0 0'" /dev/null)"
-  [[ "$output" == *"would delete"* ]] || false
+  [[ "$output" == *"would delete"* ]] || { echo "status $status: $output"; false; }
   [ -f "$REPO/.worktrees/agents-r/wip.txt" ]
 }
 
