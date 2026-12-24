@@ -561,8 +561,9 @@ About five of them:
   with it: Anthropic allows that only in its own apps.
 - **`dsh`** is DeepSeek's own agent, DeepSeek Harness. It is a developer preview, and its
   makers announce breaking changes. It needs `DEEPSEEK_API_KEY`, in the environment or in
-  `~/.dsh/.env`, or a login saved in its Web UI (`dsh web`). Models of other providers
-  are `provider/model`, after you have added the provider in
+  `~/.dsh/.env`, or a login saved in its Web UI (`dsh web`). With a plan of OpenCode Go it is
+  `OPENCODE_API_KEY` instead, and a model like `opencode-go/deepseek-v4.1-flash`. Models of
+  other providers are `provider/model` too, after you have added the provider in
   `~/.dsh/profiles/headless/cordis.patch.yml`.
 - **`reasonix`** is no longer supported, since it is no longer maintained. Besides `dsh`,
   `opencode` and `pi` can use DeepSeek's models with the same API key.
