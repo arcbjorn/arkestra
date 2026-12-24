@@ -331,7 +331,8 @@ OTHER COMMANDS:
                                          uses it; orchestrator keeps its context).
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
   @ wait <role>               (block until the role has a result; print
-                                         what came of it. A Claude orchestrator gets it by
+                                         what came of it, a reader's answer
+                                         in full. A Claude orchestrator gets it by
                                          itself, and need not wait.
                                          exit 75, Rex only: the worker is asking
                                          something; answer in its pane, wait again.)
@@ -774,6 +775,7 @@ kill "$clock" 2>/dev/null; wait "$clock" 2>/dev/null
 result=$(render result < "$out/$role.events.jsonl" 2>/dev/null) || result=fail
 sum=$(printf '%s\n' "$result" | sed -n 2p)
 ran=$(printf '%s\n' "$result" | sed -n 3p)
+printf '%s\n' "$result" | sed 1,3d > "$out/$role.answer.md"
 case "$ec:$result" in
   0:ok*) : ;;
   0:*)   ec=1 ;;                                   # it says so itself, or never answered
@@ -794,7 +796,7 @@ EOF
 # once it is certain that there will be a next one.)
 new_view() {
   local f
-  for f in "$1".out.raw "$1".err "$1".events.jsonl ".sum-$1" ".view-$1" ".facts-$1"
+  for f in "$1".out.raw "$1".err "$1".events.jsonl "$1".answer.md ".sum-$1" ".view-$1" ".facts-$1"
   do rm -f "${2:?}/$f"; done
   [ -z "${3:-}" ] || printf '%s\n' "$3" > "$2/.view-$1"
 }
@@ -1903,6 +1905,12 @@ COMMIT RULE (follow exactly; do NOT think, just apply):
 - SINGLE LINE ONLY. No body, no description, no extra paragraphs. Max 50 chars total. Lowercase. No trailing period.
 - Use: git commit -m \"<message>\"  (one -m only; never a second -m or a heredoc body)."
   fi
+  # A reader's answer is its work, and the lead gets it word for word.
+  if ! writes "$role"; then
+    ftask="$ftask
+
+Your last message is handed on as it is, so put everything you found into it: the most important first, with file:line, no more than about 60 lines."
+  fi
   # ask the worker to end with a one-line summary so .done carries a real signal.
   ftask="$ftask
 
@@ -2264,6 +2272,7 @@ show_result() {
   if [ "$R_CODE" = 0 ]; then
     printf "${GREEN}✓ %s done${NC}  %s\n" "$role" "$R_SUM"
     sed -e 1,2d -e 's/^/  /' "$out/$role.done"
+    writes "$role" || show_answer "$role" "$out"
     return 0
   fi
   {
@@ -2281,6 +2290,21 @@ show_result() {
   } >&2
   # exit code mirrors the worker so a caller (or the orchestrator) can branch on it.
   return "$R_CODE"
+}
+
+# show_answer <role> <out> — what a reader found, in full: that is its work, and 15 words
+# do not hold it. Asking for a file costs the lead another request, so a long answer is
+# all that is left in one.
+show_answer() {
+  local f="$2/$1.answer.md" n
+  if [ ! -f "$f" ]; then [ ! -f "$2/$1.out" ] || cp "$2/$1.out" "$f"; fi      # a CLI without events
+  n=$(grep -c '[^[:space:]]' "$f" 2>/dev/null) || return 0
+  [ "$n" -gt 1 ] || return 0
+  if [ "$(size_of "$f")" -le 6000 ]; then
+    printf "\nThe answer of '%s', in full (also in .agent-out/%s.answer.md):\n\n" "$1" "$1"; cat "$f"
+  else
+    printf "  its answer, %s lines: .agent-out/%s.answer.md\n" "$n" "$1"
+  fi
 }
 
 
