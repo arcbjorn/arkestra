@@ -68,6 +68,12 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [ -f "$copy/arkestra.sh" ]
 }
 
+@test "a CLI in the place of a model is explained" {
+  run bash -c "cd '$REPO' && bash '$ARKESTRA' --arch claude </dev/null"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"--arch takes a model of codex, and claude is another CLI"*"set arch claude <model>"* ]] || { echo "$output"; false; }
+}
+
 @test "an unknown argument is named, and nothing is asked" {
   run ark coding --frobnicate </dev/null
   [ "$status" -ne 0 ]
