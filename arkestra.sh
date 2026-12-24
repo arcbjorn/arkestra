@@ -2376,7 +2376,7 @@ launch() {
 
   ui_title "team launched"
   printf "  ${GREEN}✓${NC} attach   ${B}tmux attach -t %s${NC}\n" "$SESSION" >&2
-  printf "  ${GRAY}·${NC} switch   ${DIM}Option+Tab${NC}   ${GRAY}·${NC} zoom ${DIM}Ctrl-b z${NC}   ${GRAY}·${NC} stop ${DIM}%s stop${NC}\n" "$INVOKE" >&2
+  printf "  ${GRAY}·${NC} next window ${DIM}Ctrl-b n${NC}   ${GRAY}·${NC} zoom ${DIM}Ctrl-b z${NC}   ${GRAY}·${NC} stop ${DIM}%s stop${NC}\n" "$INVOKE" >&2
 }
 
 # lead_settings <roles> <out> — settings for the Claude lead, on top of the user's own:
