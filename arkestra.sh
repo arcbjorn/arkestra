@@ -1145,7 +1145,7 @@ EOF
 # once it is certain that there will be a next one.)
 new_view() {
   local f
-  for f in "$1".out.raw "$1".err "$1".events.jsonl "$1".answer.md "$1".check ".sum-$1" ".view-$1" ".facts-$1" ".checking-$1" ".tokens-$1" ".switched-$1" ".who-$1"
+  for f in "$1".out.raw "$1".err "$1".events.jsonl "$1".answer.md "$1".check ".sum-$1" ".view-$1" ".facts-$1" ".checking-$1" ".tokens-$1" ".switched-$1" ".who-$1" ".changed-$1"
   do rm -f "${2:?}/$f"; done
   [ -z "${3:-}" ] || printf '%s\n' "$3" > "$2/.view-$1"
   [ -z "$SWITCHED" ] || { echo "switched: $SWITCHED" > "$2/.switched-$1"; first_of_chain > "$2/.who-$1"; }
@@ -1217,15 +1217,16 @@ tree_before() {
 }
 
 # tree_changes <role> <out> — "2 files +41 -3: a.js +40 -3, b.js +1", or "no files".
-# Nothing, if nobody can say.
+# Nothing, if nobody can say. All of them are in .changed-<role>, as "<added> <removed> <file>".
 tree_changes() {
   local t="$2/.tree-$1" now
+  rm -f "$2/.changed-$1"
   [ "$1" != git ] && [ -s "$t/before" ] && now=$(tree_add "$1" "$2" 20) && [ -n "$now" ] || return 0
   GIT_OBJECT_DIRECTORY="$t/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES=$(cat "$t/repo") \
     git -C "${2%/.agent-out}" -c core.quotePath=false diff --no-ext-diff --no-renames --numstat "$(cat "$t/before")" "$now" 2>/dev/null \
-    | awk -F '\t' '
+    | list="$2/.changed-$1" awk -F '\t' '
         function c(a, d) { return (a > 0 ? " +" a : "") (d > 0 ? " -" d : "") }
-        { n++; a += $1; d += $2; if (n <= 8) l = l (n > 1 ? ", " : "") $3 c($1, $2) }
+        { n++; a += $1; d += $2; if (n <= 2000) print $1 + 0, $2 + 0, $3 > ENVIRON["list"]; if (n <= 8) l = l (n > 1 ? ", " : "") $3 c($1, $2) }
         END { if (!n) print "no files"
               else print n " file" (n > 1 ? "s" : "") c(a, d) ": " l (n > 8 ? ", and " n - 8 " more" : "") }'
 }
@@ -3091,7 +3092,7 @@ keep_run() {
   local n f
   n=$(cat "$2/.log-$1" 2>/dev/null) && [ -d "$2/log/$n" ] && [ -f "$2/$1.done" ] || return 0
   for f in "done" out answer.md check; do [ ! -f "$2/$1.$f" ] || cp "$2/$1.$f" "$2/log/$n/$f" || true; done
-  for f in ended tokens; do cp "$2/.$f-$1" "$2/log/$n/$f" 2>/dev/null || true; done
+  for f in ended tokens changed; do cp "$2/.$f-$1" "$2/log/$n/$f" 2>/dev/null || true; done
   if [ -s "$2/.who-$1" ]; then      # who really did it
     f=$(sed -n 1p "$2/log/$n/who"; cat "$2/.who-$1"; sed 1,4d "$2/log/$n/who"); printf '%s\n' "$f" > "$2/log/$n/who"
   fi
