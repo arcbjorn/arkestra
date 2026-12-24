@@ -494,6 +494,7 @@ OTHER COMMANDS:
   @ install                   check/install deps (macOS + Arch/Linux)
   @ uninstall                 remove the links, the settings and what arkestra keeps
                                          about Rex teams and Grok; no CLI
+  @ version                   the commit this arkestra is at
 EOF
 }
 
@@ -4036,10 +4037,22 @@ set_pick() {
   else SET_M=$(pick_model_for_harness "$SET_H"); fi
 }
 
+# cmd_version — arkestra has no releases: the commit it is at
+cmd_version() {
+  local d v=""; d=$(self_dir)
+  # not the commit of some other repository that a copy happens to lie in
+  if git -C "$d" ls-files --error-unmatch arkestra.sh >/dev/null 2>&1; then
+    v=$(git -C "$d" log -1 --date=short --format='%h (%cd)' 2>/dev/null || true)
+    [ -z "$v" ] || git -C "$d" diff --quiet HEAD -- . 2>/dev/null || v="$v, with changes"
+  fi
+  echo "arkestra ${v:-of unknown version: git knows no commit of it in $d}"
+}
+
 main() {
   set_prefix   # scope session names to the current repo (before any subcommand)
   case "${1:-}" in
     -h|--help|help) usage; exit 0 ;;
+    version|--version) cmd_version; exit 0 ;;
     set) shift; cmd_set "$@"; exit 0 ;;
     dispatch) shift; cmd_dispatch "$@"; exit "$DISPATCHED" ;;
     status) cmd_status; exit 0 ;;
