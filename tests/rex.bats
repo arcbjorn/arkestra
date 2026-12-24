@@ -634,7 +634,7 @@ ended() { refute kill -0 "$(cat "$WS/go")" 2>/dev/null && rm -f "$WS/go"; }
     echo "{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"SUMMARY: did it\"}}"
     echo "{\"type\":\"step_finish\",\"part\":{\"reason\":\"stop\",\"tokens\":{}}}" ;;
 esac'
-  launch() { printf '\ny\n' | ark --coding good/model --name api --orch claude --mux rex "$@"; }
+  launch() { printf '\ny\n' | ark --engineer good/model --name api --orch claude --mux rex "$@"; }
   ARKESTRA_MUX=auto run launch --start
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   local s label; s=$(team); label="$(basename "$REPO" | tr '.:' '__')-api"
