@@ -455,8 +455,8 @@ harness_spec() {
   codex:default) grep -iE '^[[:space:]]*model[[:space:]]*=' "$HOME/.codex/config.toml" 2>/dev/null \
                    | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
   codex:valid)   codex --help >/dev/null 2>&1 ;;              # trust config/-m
-  codex:worker)  echo "codex exec $(codex_access)$(effort_flag codex) -m $m $t" ;;  # already non-interactive
-  codex:events)  echo "codex exec --json $(codex_access)$(effort_flag codex) -m $m $t" ;;
+  codex:worker)  echo "codex exec $(codex_access)$(codex_never)$(effort_flag codex) -m $m $t" ;;
+  codex:events)  echo "codex exec --json $(codex_access)$(codex_never)$(effort_flag codex) -m $m $t" ;;
   codex:effort)  if codex exec --help 2>/dev/null </dev/null | grep -q -e '--effort '; then echo "--effort $m"      # since 0.180
                  else echo "-c 'model_reasoning_effort=\"$m\"'"; fi ;;
   codex:install) echo "npm i -g @openai/codex  (arch role / alt orchestrator)" ;;
@@ -673,6 +673,12 @@ codex_access() {
   then printf '%s %s\n' "$flags" "$(shquote "permissions.arkestra.filesystem={$deny}")"
   else echo "$plain"; fi
   rm -f "$probe" "$probe.out"
+}
+
+# codex_never — nobody can answer, so it should not ask, but do without. Until 0.170 that was
+# what "codex exec" did by itself. What the user has set up about approvals stays.
+codex_never() {
+  grep -qE '^[[:space:]]*approval' "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null || printf " -c 'approval_policy=\"never\"'"
 }
 
 # grok_profile_drop — take our profile out of Grok's settings again (uninstall)
