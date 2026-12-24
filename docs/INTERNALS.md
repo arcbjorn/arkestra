@@ -339,7 +339,7 @@ Tested with Claude Code 2.1.357. The documentation describes `asyncRewake`, but 
   block in `~/.grok/sandbox.toml`. It extends `devbox`, which adds no other limits: with
   `workspace`, npm and Go cannot write their caches. On Linux this would need bubblewrap
   and was not tested, so it is macOS only. `uninstall` takes the block out again.
-- **opencode, pi, agy, dsh and Kimi** have nothing for it. `fence` puts `sandbox-exec` in front of
+- **opencode, pi, agy, dsh, Kimi and Claude** have nothing for it. `fence` puts `sandbox-exec` in front of
   them, with a profile that allows everything but opening those paths. It holds for whatever
   they start. Each keeps its own folder, and a Bedrock or Vertex model the login it uses.
   - The system only knows real paths. A rule about a link is ignored, hence `real_path`.
@@ -349,6 +349,9 @@ Tested with Claude Code 2.1.357. The documentation describes `asyncRewake`, but 
     a worker could get around the block on purpose, but not by accident.
 - **dsh** does have a sandbox, but one that closes everything outside the workspace to
   writing, npm's and Go's caches too. It is told `danger-full-access`, so that only ours holds.
+- **Claude** saves no session (`--no-session-persistence`), so even its own old conversations
+  can stay closed to it. It has a sandbox for commands too, off by default. If it is on, ours
+  stays away: inside another sandbox it refuses to run any command.
 - **The git role is exempt**: it needs the keys to push.
 
 ## Stopping without losing work
