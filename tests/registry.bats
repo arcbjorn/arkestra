@@ -132,6 +132,20 @@ FACETS="models default valid worker install"
 # registry <-> rest-of-arkestra wiring
 # ---------------------------------------------------------------------------
 
+@test "the defaults that everybody gets are complete, and usable" {
+  unset ARKESTRA_DEFAULTS; source_arkestra
+  grep -qE '^# As of 20[0-9]{2}-[01][0-9]-[0-3][0-9]$' "$DEFAULTS"
+  # nothing but what the script reads
+  refute grep -vnE '^(#.*|(arch|coding|impl|logs|git) [a-z]+ [^ ].*|effort [a-z]+ (low|medium|high|xhigh)|fallback [a-z]+ [a-z]+ (-|low|medium|high|xhigh) [^ ].*)?$' "$DEFAULTS"
+  local h e m
+  for role in $PRIORITY; do
+    is_harness "$(conf_harness "$role")" && [ -n "$(conf_get "$role")" ] || { echo "$role: no CLI or no model"; return 1; }
+    [ -n "$(effort_for "$role")" ] || case "$(conf_get "$role")" in *\)) ;; *) echo "$role: no effort"; return 1 ;; esac
+    [ "$(settings | grep -c "^$role ")" = 1 ] && [ -n "$(fallbacks_for "$role")" ] || { echo "$role: twice, or no fallback"; return 1; }
+    while read -r h e m; do is_harness "$h" || { echo "$role falls back to '$h'"; return 1; }; done <<< "$(fallbacks_for "$role")"
+  done
+}
+
 @test "every role's default harness is a registered harness" {
   source_arkestra
   # A role defaulting to an unregistered harness would dispatch through the
@@ -324,11 +338,24 @@ FACETS="models default valid worker install"
   [ "$(conf_get logs)" = "agy default" ]
 }
 
-@test "an unset role reads back empty" {
+@test "a role that is not set has the default, and one that is set nothing of it" {
   source_arkestra
-  conf_set coding opencode m1
-  [ -z "$(conf_get impl)" ]
-  [ -z "$(conf_harness impl)" ]
+  DEFAULTS="$BATS_TEST_TMPDIR/defaults.conf"
+  printf '# x\n\ncoding claude opus\neffort coding xhigh\nfallback coding codex high m 1\nfallback coding omp - m2\nimpl pi\n' > "$DEFAULTS"
+  [ "$(harness_for coding) $(conf_get coding) $(effort_for coding)" = "claude opus xhigh" ]
+  [ "$(fallbacks_for coding)" = $'codex high m 1\nomp - m2' ]
+  [ "$(harness_for impl)" = pi ]; [ -z "$(conf_get impl)" ]      # as pi is set up
+  # a part of it: the rest stays
+  conf_effort coding low
+  [ "$(harness_for coding) $(effort_for coding)" = "claude low" ]
+  [ "$(fallbacks_for coding | wc -l | tr -d ' ')" = 2 ]
+  # all of it: a fallback would send the task to a company that the user did not choose
+  conf_effort coding default; conf_set coding opencode m1
+  [ "$(harness_for coding) $(conf_get coding)" = "opencode m1" ]
+  [ -z "$(effort_for coding)$(fallbacks_for coding)" ]
+  # without the file, as next to a copy of the script alone
+  DEFAULTS=/nonexistent; rm "$CONF"
+  [ "$(harness_for git)" = claude ]; [ -z "$(conf_get git)$(fallbacks_for git)" ]
 }
 
 @test "setting one role leaves the others intact" {
