@@ -431,6 +431,7 @@ OVERRIDE a role's model for this session (else the saved/CLI default):
 SET a persistent per-role default (picker lists the CLI's real models):
   @ set coding        # then pick from the list; saved to agents.conf
   @ set coding claude sonnet   # the same without the list
+  @ set all claude sonnet      # every role: enough to start with one CLI
   @ set coding --effort low    # low, medium, high, xhigh; default = as the CLI is set up
   @ set coding --fallback codex gpt-6.3-astra --effort high
                                # gets the task if a login, a limit or the service of the
@@ -3959,8 +3960,19 @@ pick_model_for_harness() {
 # `arkestra set <role>` — pick HARNESS, then a model from it; save to conf.
 # =====================================================================
 cmd_set() {
-  local role name; role=$(role_id "${1:-}"); name=$(role_name "$role")
-  is_role "$role" || die "set <role>: one of $PRIORITY"
+  local role name
+  if [ "${1:-}" = all ]; then      # the same for every role, in one line each
+    shift
+    case "$#:${1:-}" in 0:*|1:[!-]*) die "set all needs a CLI and a model, like: $INVOKE set all claude sonnet" ;; esac
+    ui_title "configure all roles"; echo >&2
+    SET_ALL=first
+    for role in $PRIORITY; do cmd_set "$role" "$@"; SET_ALL=next; done
+    case "$1" in -*) name="the next task on" ;; *) name="the next launch on" ;; esac
+    printf "  ${DIM}saved to %s; from %s${NC}\n" "$CONF" "$name" >&2
+    SET_ALL=""; return 0
+  fi
+  role=$(role_id "${1:-}"); name=$(role_name "$role")
+  is_role "$role" || die "set <role>: one of $PRIORITY, or all"
   shift
   # set <role> [--fallback] [<cli>] [<model>] [--effort <level>]
   local fallback="" effort="" first="" rest="" n=0
@@ -3990,10 +4002,12 @@ cmd_set() {
   # what it is now: the first, and who comes after it
   local h m e
   h=$(harness_for "$role"); m=$(conf_get "$role"); e=$(effort_for "$role")
-  printf "\n  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s%s\n" "$name" "$h" "${m:-its own model}" "${e:+ ${GRAY}· effort $e$NC}" >&2
+  [ -n "${SET_ALL:-}" ] || echo >&2
+  printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s%s\n" "$name" "$h" "${m:-its own model}" "${e:+ ${GRAY}· effort $e$NC}" >&2
   fallbacks_for "$role" | while read -r h e m; do
     printf "    ${GRAY}or${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s%s\n" "$h" "$m" "$([ "$e" = - ] || printf " ${GRAY}· effort %s$NC" "$e")" >&2
   done
+  [ -z "${SET_ALL:-}" ] || return 0
   local from="the next task on"; if [ -z "$fallback" ] && { [ -z "$effort" ] || [ "$n" -gt 0 ]; }; then from="the next launch on"; fi
   printf "  ${DIM}saved to %s; from %s${NC}\n" "$CONF" "$from" >&2
 }
@@ -4007,12 +4021,12 @@ set_pick() {
     [ "$6" = 1 ] || die "'$4' is not one of the CLIs: $ALL_HARNESSES"
     SET_H="${now_h:-$(default_harness "$role")}"; SET_M="$4"
   else
-    ui_title "configure role" "$(role_name "$role")"
+    [ -n "${SET_ALL:-}" ] || ui_title "configure role" "$(role_name "$role")"
     if [ "$6" -gt 0 ]; then SET_H="$4"; SET_M="$5"
     else SET_H=$(pick_harness_for_role "$role" "$now_h"); fi
   fi
   if [ -n "$SET_M" ]; then
-    valid_for "$SET_H" "$SET_M" || printf "  ${YELLOW}!${NC} ${DIM}%s does not list '%s', or is not installed — saved anyway${NC}\n" "$SET_H" "$SET_M" >&2
+    [ "${SET_ALL:-}" = next ] || valid_for "$SET_H" "$SET_M" || printf "  ${YELLOW}!${NC} ${DIM}%s does not list '%s', or is not installed — saved anyway${NC}\n" "$SET_H" "$SET_M" >&2
   elif [ -n "$now_h" ] && [ "$SET_H" = "$now_h" ]; then SET_M=$(pick_model_for_harness "$SET_H" "$now_m")
   else SET_M=$(pick_model_for_harness "$SET_H"); fi
 }
