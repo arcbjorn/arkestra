@@ -652,6 +652,17 @@ echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":
   [[ "$output" == *"EMPTY"* ]]
 }
 
+@test "the map (experimental) follows a team in Rex too" {
+  stub_cli codex 'case "$*" in *slow*) echo "$RUNS"; exec sleep 60 ;; esac; echo x > a.js; echo "$SAYS"; echo "$ENDS"'
+  WORKER_CLI=codex launch_team "impl"
+  ark map --plan < <(printf '%s\n' 'goal: g' 'one: first part | a.js' 'two: second part | | one')
+  ark dispatch impl $'GOAL make it\nPART one' --check "test -s a.js" --wait
+  ark dispatch impl $'GOAL slow\nPART two'
+  within 10 grep -q "npm test" "$WS/.agent-out/impl.events.jsonl"
+  run ark map
+  [[ "$output" == *"1 of 2 parts done"*"second part"*"works "*"Implementer: run npm test"* ]] || { echo "$output"; false; }
+}
+
 # ---------------------------------------------------------------------------
 # the whole thing, as a person runs it
 # ---------------------------------------------------------------------------
