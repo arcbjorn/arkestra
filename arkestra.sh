@@ -516,7 +516,8 @@ harness_spec() {
   grok:default) ask_cli grok models \
                   | sed -E -n 's/^Default model:[[:space:]]*(.+)$/\1/p' | head -1 ;;
   grok:valid)   harness_spec grok models | grep -qx "$m" ;;
-  # -p is single-turn headless; --permission-mode auto approves tool runs.
+  # -p is single-turn headless. With "auto" Grok itself judges what is safe to run; what it
+  # would ask about is not run, and ends the work. The reason is on stderr.
   grok:worker)  echo "grok -p $t -m $m --permission-mode auto$(effort_flag grok)$(grok_access)" ;;
   grok:events)  echo "grok -p $t -m $m --permission-mode auto$(effort_flag grok)$(grok_access) --output-format streaming-json" ;;
   grok:effort)  echo "--reasoning-effort $m" ;;
