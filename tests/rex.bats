@@ -359,7 +359,7 @@ printf "%0300d\n" 7; echo "SUMMARY: the real one"'
   launch_team "impl"
   run ark wait impl
   [ "$status" -ne 0 ]
-  [[ "$output" == *"nothing has been dispatched to 'impl' yet"* ]]
+  [[ "$output" == *"nothing has been dispatched to the Implementer yet"* ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -402,7 +402,7 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   type_in "$(pane_of impl)" "yes"
   wait "$hook" || rc=$?
   [ "$rc" = 2 ]
-  grep -q 'impl done  answered yes' "$FAKE_HOME/hook.log"
+  grep -q 'Implementer done  answered yes' "$FAKE_HOME/hook.log"
 }
 
 # 6s and not less: the prompt has to appear within it, also on a busy machine.
@@ -486,7 +486,7 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   stub_cli codex 'printf "%s\n" "$*" > args.txt; echo "$RUNS"; sleep 3; echo "$RAN"; echo "$SAYS"; echo "$ENDS"'
   WORKER_CLI=codex launch_team "impl"
   ark dispatch impl "fix it"
-  within 5 told "$(pane_of impl)" "working.*impl: npm test"      # the tab has the current step
+  within 5 told "$(pane_of impl)" "working.*Implementer: npm test"      # the tab has the current step
   run ark wait impl
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"tests pass"* ]]
@@ -503,13 +503,13 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
   run ark dispatch --wait --check "grep new made.txt" impl "task"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   # without a SUMMARY its last line counts, not what arkestra wrote below that
-  [[ "$output" == *"✓ impl done  the last words"*"changed: 1 file +1: made.txt +1"*"check: ok, grep new made.txt"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"✓ Implementer done  the last words"*"changed: 1 file +1: made.txt +1"*"check: ok, grep new made.txt"* ]] || { echo "$output"; false; }
   within 5 shows "$(pane_of impl)" "check  *grep new made.txt: ok"
   run ark dispatch impl "task" --wait --check "echo 'not ok 3'; exit 5"
   [ "$status" -eq 1 ] || { echo "$status $output"; false; }
-  [[ "$output" == *"✗ impl CHECK FAILED"*"exit 5: not ok 3"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"✗ Implementer CHECK FAILED"*"exit 5: not ok 3"* ]] || { echo "$output"; false; }
   run ark status
-  [[ "$output" == *"impl"*"CHECK FAILED"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"Implementer "*"CHECK FAILED"* ]] || { echo "$output"; false; }
 }
 
 # A worker whose command has a session of its own, as those of most CLIs do: no Ctrl-C
@@ -642,7 +642,7 @@ esac'
   # no app is connected here, so --start says where to look
   [[ "$output" == *"open "*"$label"*"session list in Rex"* ]]
   grep -q '^You orchestrate a team' "$WS/.agent-out/ORCHESTRATOR.md"
-  grep -q 'coding (opencode · good/model)' "$WS/.agent-out/ORCHESTRATOR.md"
+  grep -q 'coding: the Engineer (opencode · good/model)' "$WS/.agent-out/ORCHESTRATOR.md"
 
   ark dispatch coding "do the thing"
   run ark wait coding
