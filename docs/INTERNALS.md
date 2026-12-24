@@ -23,7 +23,8 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [Portability rules](#portability-rules)
 
 Everything is in `arkestra.sh`, except the step view's layout, which is in `render.jq`, that of
-the experimental map, which is in `map.jq`, and two files with settings for one run: `dsh.yml`
+the experimental map, which is in `map.jq`, the [defaults](#adding-an-agent-cli) in `defaults.conf`,
+and two files with settings for one run: `dsh.yml`
 passes the model and the effort on to `dsh`, which has no options for them, and adds OpenCode Go;
 `omp.yml` keeps oh my pi from trying for minutes and from moving long commands to the background.
 Names in `code font` below are functions.
@@ -476,6 +477,12 @@ what the CLIs send differs from what they document.
 `tests/registry.bats` fails if one is missing. The pickers, pre-flight and `install.sh`
 read the registry, so there is nothing else to change except its name for the panes
 (`cli_name`) and the README's table, and the tests remind you of both.
+
+**The defaults are in one place**, `defaults.conf`. To change them, edit that file and the date in it,
+and run `make readme`, which writes the table in the README. The script and its help read the file
+itself: `settings` puts it behind the user's `agents.conf`. Everywhere else an example says `<model>`
+or uses a name without a version, such as `opus`; `tests/project.bats` checks that. The tests run
+with defaults of their own (`tests/fixtures/defaults.conf`).
 
 Roles have two names. The short one (`arch`) is in `PRIORITY`, in the settings and in all file
 names; `role_name` gives the full one, for everything that a person reads, and `role_id` turns
