@@ -2032,10 +2032,11 @@ rex_result() {
 # for an idle pane. Closing a pane also ends programs that ignore signals, so
 # there is nothing to escalate to.
 rex_reclaim() {
-  local idle
+  local idle cli
   rex_collect "$1" "$2" "$3"
   note_procs "$1" "$3"
-  idle=$(rex_open_idle "$1" "$3" below "$2") && panes_update "$1" "$idle" - - "$3/PANES.md"
+  cli=$(sed -n "s/^$1 .*harness=\([^ ]*\).*/\1/p" "$3/PANES.md")
+  idle=$(rex_open_idle "$1" "$cli" "$3" below "$2") && panes_update "$1" "$idle" - - "$3/PANES.md"
   rex_cli block close -s "$REX_SES" "$2" >/dev/null 2>&1 || true
   end_procs "$1" "$3"
 }
