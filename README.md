@@ -520,7 +520,7 @@ own docs (`arkestra install` checks what's present):
 | `pi`       | impl/git (default) | https://pi.dev                                       |
 | `agy`      | logs (default)     | https://antigravity.google                           |
 | `reasonix` | any role           | https://github.com/esengine/deepseek-reasonix        |
-| `grok`     | any role           | https://github.com/superagent-ai/grok-cli            |
+| `grok`     | any role           | https://docs.grok.com/build/overview                 |
 | `kimi`     | any role           | https://www.kimi.com/code/docs/en/                   |
 | `rex`      | multiplexer (preferred) | https://www.superlogical.com/rex                |
 | `tmux`     | multiplexer (fallback)  | https://github.com/tmux/tmux                    |
