@@ -473,6 +473,7 @@ harness_spec() {
   agy:default) agy_default ;;
   agy:valid)   command -v agy >/dev/null 2>&1 ;;              # agy takes any label
   agy:worker)  echo "agy --dangerously-skip-permissions$(agy_model "$m") -p $t" ;;
+  agy:events)  echo "agy --dangerously-skip-permissions$(agy_model "$m") --output-format stream-json -p $t" ;;
   agy:effort)  echo "--effort $m" ;;
   agy:install) echo "curl -fsSL https://antigravity.google/cli/install.sh | bash  (logs role)" ;;
 
@@ -732,7 +733,7 @@ pty_wrap() {
 # render <view|result|state> <cli> <workspace>   — events on stdin
 render() {
   jq -nRj --arg mode "$1" --arg cli "$2" --arg ws "$3" --argjson cols 80 --argjson color 0 \
-    --arg role "" --arg model "" --arg task "" -f "$(self_dir)/render.jq"
+    --arg role "" --arg model "" --arg task "" --arg app "" -f "$(self_dir)/render.jq"
 }
 
 # has_view <cli> — can its work be shown as steps here? Tried, not assumed: jq may be
@@ -760,7 +761,8 @@ case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
 if [ -n "${NO_COLOR:-}" ]; then color=0; else color=1; fi
 render() {
   "$jq" -nRj --unbuffered --arg mode "$1" --arg cli "$cli" --arg ws "$ws" --argjson cols "$cols" \
-    --argjson color "$color" --arg role "$role" --arg model "$model" --arg task "$task" -f "$program"
+    --argjson color "$color" --arg role "$role" --arg model "$model" --arg task "$task" \
+    --arg app "${app:-}" -f "$program"
 }
 plain() { sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" | tr -d '\000-\010\013-\037\177'; }
 
