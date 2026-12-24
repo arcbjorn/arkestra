@@ -1116,8 +1116,9 @@ proc_line() { TZ=UTC0 LC_ALL=C ps -o pid= -o lstart= -p "$1" 2>/dev/null | awk '
 note_procs() {
   local f="$2/.procs-$1" now
   now=$(procs "$f") || return 0
+  [ -n "$now" ] && printf '%s\n' "$now" > "$f.tmp" || return 0
   # not if the run ended in the meantime, and took its list away
-  if [ -n "$now" ] && printf '%s\n' "$now" > "$f.tmp" && [ -f "$f" ]; then mv -f "$f.tmp" "$f"; fi
+  if [ -f "$f" ]; then mv -f "$f.tmp" "$f"; else rm -f "$f.tmp"; fi
 }
 # end_procs <role> <out> [<pid>] — end what is left: ask first, and two seconds later insist
 end_procs() {
