@@ -493,34 +493,62 @@ read -r a; printf "\033]7501;state=working:app=fakecli\033\\"; echo "SUMMARY: an
 }
 
 # A worker whose command has a session of its own, as those of most CLIs do: no Ctrl-C
-# and no closed pane reaches it. It says "late" if it is still there after <seconds>.
+# and no closed pane reaches it. It writes down its process ID.
 stub_detached() {
-  stub_worker "perl -MPOSIX=setsid -e 'if (fork) { wait } else { setsid(); exec qw(sh -c), q(echo go > go; sleep $1; echo late > late) }'"
+  stub_worker "perl -MPOSIX=setsid -e 'if (fork) { wait } else { setsid(); exec qw(sh -c), q(echo \$\$ > go; exec sleep 60) }'"
 }
+# began <role> — its command runs, and the watchdog has seen it
+began() { within 10 test -s "$WS/go" && within 15 grep -q "^$(cat "$WS/go") " "$WS/.agent-out/.procs-$1"; }
+ended() { refute kill -0 "$(cat "$WS/go")" 2>/dev/null && rm -f "$WS/go"; }
 
 @test "nothing of a run goes on after it was cut off" {
   # at the limit
-  stub_detached 8
+  stub_detached
   launch_team "arch impl coding"
   ARKESTRA_TIMEOUT=2 ARKESTRA_HARD_STRICT=1 ark dispatch arch "one"
   run ark wait arch
   [ "$status" -eq 124 ]
-  [ -f "$WS/go" ]; rm -f "$WS/go"
+  ended
 
   # when its pane is closed
   ark dispatch impl "two"
-  within 5 test -f "$WS/go"; sleep 3
+  began impl
   lab block close -s "$(team)" "$(pane_of impl)"
   run ark wait impl
   [[ "$output" == *CLOSED* ]] || { echo "$output"; false; }
-  rm -f "$WS/go"
+  ended
 
   # when the team is stopped
   ark dispatch coding "three"
-  within 5 test -f "$WS/go"
+  within 10 test -s "$WS/go"
   ark stop --all --yes --keep-out
-  sleep 9
-  [ ! -f "$WS/late" ]
+  ended
+}
+
+@test "the log keeps every task, also those that were overwritten" {
+  stub_worker 'case "$*" in *second*) echo "SUMMARY: broke"; exit 2 ;; esac; echo "first output"; echo "SUMMARY: made it"'
+  launch_team "impl"
+  ark dispatch --wait impl "the first task"
+  ark dispatch --wait impl "the second task" || true
+  run ark log
+  [[ "$output" == *"✓ the first task"*"made it"*"✗ the second task"*"broke"*"2 tasks: 1 done, 1 failed"* ]] || { echo "$output"; false; }
+  run ark log 1
+  [[ "$output" == *"first output"*"exit code 0"* ]] || { echo "$output"; false; }
+}
+
+@test "giving up on a worker that asks leaves nothing of it, and all of the next run" {
+  # it is slow to go, and something it started does not listen
+  stub_worker "perl -MPOSIX=setsid -e 'setsid(); exec qw(sh -c), q(trap : TERM; echo \$\$ > go; while :; do sleep 1; done)' & trap 'sleep 1.5; exit 0' TERM; echo 'Do you want to proceed? [y/N]'; read -r a"
+  launch_team "impl"
+  ARKESTRA_STALL=4 ark dispatch impl "one"
+  run ark wait impl
+  [ "$status" -eq 75 ]
+  began impl
+  stub_worker 'sleep 3; echo changed > f.txt; echo "SUMMARY: other task"'
+  ark dispatch impl "two"
+  ended
+  run ark wait impl
+  [[ "$output" == *"other task"*"changed: "*"f.txt +1"* ]] || { echo "$output"; false; }
 }
 
 @test "a run that is cut off still tells what it left behind" {
