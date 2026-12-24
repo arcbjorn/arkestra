@@ -165,6 +165,13 @@ teardown() { arkestra_teardown; }
   [ "${lines[1]}" = "gemini-3-flash" ]
 }
 
+@test "agy models are called by their names, not by id and name" {
+  stub_cli agy 'printf "gemini-3-high\tGemini 3 (High)\ngemini-3-low\tGemini 3 (Low)\n"'
+  source_arkestra
+  run list_models_for agy
+  [ "$output" = $'Gemini 3 (High)\nGemini 3 (Low)' ] || { echo "$output"; false; }
+}
+
 @test "agy validation only requires the CLI to exist" {
   stub_cli agy 'true'
   source_arkestra
