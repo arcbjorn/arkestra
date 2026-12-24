@@ -966,6 +966,11 @@ has_view() {
   [ "$(echo '{}' | render result "$1" / 2>/dev/null | head -1)" = fail ]
 }
 
+# What a CLI wrote to stderr before it died, without its call stack and the code around it,
+# and the one line of that which says why.
+no_stack() { grep -v -e '^ *$' -e '^Reading additional input' -e '^See log: ' -e '^  *at ' -e '^ *[0-9][0-9]* | ' -e '^ *\^ *$' | tail -n 5; }
+reason() { awk 'tolower($0) ~ /^ *(error|fatal): / { e = $0 } { l = $0 } END { print (e != "" ? e : l) }'; }
+
 # view_script <role> <cli> <model> <task> <out> — the part of a pane's program that
 # runs the worker and shows its steps, after what run_tools prints. Leaves the exit code
 # in $ec and the summary in $sum. No worker can wait for an answer: its input is empty.
@@ -1005,9 +1010,9 @@ case "$ec:$result" in
   *:ok*) sum="exit code $ec after: $sum"; printf '  exit code %s\n' "$ec" | tee -a "$out/$role.out.raw" ;;
 esac
 if [ -z "$sum" ]; then                             # it died without a word: stderr has the reason
-  why=$(plain < "$out/$role.err" | grep -v -e '^ *$' -e '^Reading additional input' -e '^See log: ' | tail -n 5)
+  why=$(plain < "$out/$role.err" | no_stack)
   [ -z "$why" ] || printf '%s\n' "$why" | sed 's/^/  /' | tee -a "$out/$role.out.raw"
-  sum=$(printf '%s\n' "$why" | tail -n 1)
+  sum=$(printf '%s\n' "$why" | reason)
   [ -n "$sum" ] || sum="the worker stopped before it was finished"
 fi
 printf '%s\n' "$sum" > "$out/.sum-$role"
@@ -1199,7 +1204,7 @@ case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
 [ "$cols" -le 100 ] || cols=100
 if [ -n "${NO_COLOR:-}" ]; then color=0; else color=1; fi
 EOF
-  declare -f valid clip writes tree_add tree_changes commits_since facts took beside wrap_up put_result procs proc_line note_procs end_procs
+  declare -f valid clip writes tree_add tree_changes commits_since facts took beside no_stack reason wrap_up put_result procs proc_line note_procs end_procs
   # shellcheck disable=SC2016  # for the program, not for us
   echo 'proc_line "$$" > "$out/.procs-$role"'
 }
@@ -2804,7 +2809,7 @@ ping_one() {
     case "$res" in ok*) : ;; *) [ "$ec" != 0 ] || ec=1; why=$(printf '%s\n' "$res" | sed -n 2p) ;; esac
   elif [ "$ec" = 0 ] && ! grep -q '[^[:space:]]' "$d/out"; then ec=1; why="it ended without an answer"; fi
   if [ "$ec" != 0 ] && [ -z "$why" ]; then
-    why=$(cat "$d/out" "$d/err" | sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" | grep -v -e '^[[:space:]]*$' -e '^{' -e '^See log: ' | tail -n 1) || true
+    why=$(cat "$d/out" "$d/err" | sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" | grep -v '^{' | no_stack | reason) || true
   fi
   rm -f "$d/.procs-ping"
   printf '%s\n%s\n%s\n' "$([ "$ec" = 0 ] && echo ok || echo fail)" "$(( $(date +%s) - t0 ))" "${why:-exit code $ec}" > "$d/result"
