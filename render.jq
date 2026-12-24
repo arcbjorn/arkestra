@@ -288,7 +288,7 @@ def finish($e):
   | if $e.ok and ($r.verb | among(["read", "list", "find"])) then .
     elif .open.id? == $e.id then put((" " * ([room - ($r.label | length), 0] | max) // "") + " " + paint($shade; $result) + "\n") | .open = null
     else close | put(lead(if quick($r.verb) then $r.verb elif $e.ok then "done" else "FAIL" end; if quick($r.verb) and $e.ok then shade($r.verb) else $shade end) + ($r.label | rpad(room)) + " " + paint($shade; $result) + "\n") end
-  | if $e.ok then . else put($e.why // "" | why | map(" " * gutter + (flat | cut($cols - gutter - 1) | dim) + "\n") | join("")) end end;
+  | if $e.ok then . else put($e.why // "" | split($ws + "/") | join("") | why | map(" " * gutter + (flat | cut($cols - gutter - 1) | dim) + "\n") | join("")) end end;
 
 def header:
   ($task | wrap([$cols - 4, 20] | max)) as $l
