@@ -976,6 +976,24 @@ done_line() { sed -n "$1p" "$REPO/.agent-out/impl.done"; }
   [[ "$output" == *"did it"* ]] || { echo "$output"; false; }
 }
 
+@test "another model does not type into a pane that is in use, nor over a result" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: did it"'
+  launch_team "impl"
+  within 10 shows impl idle
+  tmux send-keys -t "$(pane_of impl)" "cat > typed.txt" Enter
+  within 10 test -f "$REPO/typed.txt"
+  ark_in_repo model impl codex m2
+  sleep 0.5; [ ! -s "$REPO/typed.txt" ]
+  tmux send-keys -t "$(pane_of impl)" C-c
+  ark_in_repo model impl fakecli m1                        # free again: it shows who it is now
+  within 10 shows impl "m1"
+  ark_in_repo dispatch --wait impl "task"
+  within 10 shows impl "did it"
+  ark_in_repo model impl codex m2
+  sleep 0.5; shows impl "did it"
+}
+
 at_limit() {
   stub_cli claude 'case "$*" in *--help*) exit 0 ;; *"-p "*) : ;; *) exec sleep 600 ;; esac
 echo "claude $*" >> "$HOME/asked"
