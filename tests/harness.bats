@@ -313,6 +313,60 @@ EOF
   [ "$output" = "and then the wifi was gone" ] || { echo "$output"; false; }
 }
 
+@test "another CLI gets the task only if a login, a limit or the service failed" {
+  source_arkestra
+  local out sum ec cut="" line; out=$(mktemp -d)
+  ec=1
+  while IFS= read -r sum; do
+    out_of_service || { echo "not seen: $sum"; false; }
+  done <<'EOF'
+You've hit your session limit · resets 3pm
+You've hit your usage limit. Upgrade to Pro or try again at 5:12 PM.
+Credit balance is too low
+Not logged in · Please run /login
+Invalid API key · Fix external API key
+OAuth token has expired. Please run /login
+API Error: 529 Overloaded
+API Error: Connection error.
+Unable to connect to API (ECONNREFUSED)
+There's an issue with the selected model (x). It may not exist or you may not have access to it.
+exceeded retry limit, last status: 429 Too Many Requests
+unexpected status 401 Unauthorized: 
+stream disconnected before completion: error sending request
+Selected model is at capacity. Please try a different model.
+RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h.
+model x is not recognized
+No API key for provider: openai
+401 Invalid credential (type=authentication_error)
+429 5-hour usage limit reached. Resets in 3 hours. (type=GoUsageLimitError)
+503: {"message":"upstream overloaded"}
+no adapter registered for provider "opencode-go"
+This API key has expired. Create a new one.
+error: No API key found for opencode-go.
+EOF
+  while IFS= read -r sum; do
+    refute out_of_service || { echo "wrongly: $sum"; false; }
+  done <<'EOF'
+NOT DONE: the api key is missing in the tests
+UNFINISHED: nothing was said after the last step (run npm login). Before it: I will log in
+EMPTY: the worker ended without an answer
+exit code 1 after: fixed the rate limit
+stopped at the limit of turns, before it was finished
+stopped before it was finished (max_tokens)
+stopped before it was finished (refusal)
+stopped before it was finished (error_max_turns)
+prompt is too long: 210000 tokens > 200000 maximum
+it broke in src/500.js line 401
+EOF
+  sum="the worker stopped before it was finished"
+  refute out_of_service
+  ec=127; out_of_service || false                          # no such program
+  sum="usage limit reached"; ec=0; refute out_of_service
+  ec=130; refute out_of_service                            # Ctrl-C
+  ec=1; cut=1; refute out_of_service
+  rm -rf "$out"
+}
+
 @test "a role that is still on reasonix is told what to use instead" {
   stub_cli reasonix ':'
   source_arkestra
