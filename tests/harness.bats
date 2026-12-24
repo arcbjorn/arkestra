@@ -89,6 +89,7 @@ teardown() { arkestra_teardown; }
 }
 
 @test "opencode worker_cmd skips permissions" {
+  stub_cli opencode ':'
   source_arkestra
   run worker_cmd opencode "openai/gpt-5.5" "task"
   [ "$output" = "opencode run --dangerously-skip-permissions -m 'openai/gpt-5.5' 'task'" ]
