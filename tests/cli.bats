@@ -537,9 +537,9 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   local conf="$HOME/.config/arkestra/agents.conf"; mkdir -p "${conf%/*}"
   stub_cli codex 'echo "codex $*" >> "$HOME/asked"; echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}"; echo "$ENDS"'
   stub_cli opencode 'case "$*" in *--help*) echo "  --standalone" ;; run*) echo "opencode $*" >> "$HOME/asked"; echo "{\"type\":\"error\",\"error\":{\"message\":\"This API key has expired.\"}}"; exit 1 ;; esac'
-  stub_cli reasonix 'echo "no such provider" >&2; exit 2'
+  stub_cli dsh 'echo "no such provider" >&2; exit 2'
   stub_cli agy 'sleep 30'
-  { echo "arch codex m1"; echo "coding opencode a/b"; echo "impl codex m1"; echo "logs agy m1"; echo "git reasonix m1"; } > "$conf"
+  { echo "arch codex m1"; echo "coding opencode a/b"; echo "impl codex m1"; echo "logs agy m1"; echo "git dsh m1"; } > "$conf"
   ARKESTRA_PING=3 run bash "$ARKESTRA" ping
   [ "$status" -eq 1 ]
   [[ "$output" == *"✓ arch "*"codex"*"answered in"*"✗ coding"*"This API key has expired."*"✓ impl "*"✗ logs "*"no answer within 3s"*"✗ git "*"no such provider"* ]] \
