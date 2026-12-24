@@ -18,7 +18,8 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [Tests](#tests)
 - [Portability rules](#portability-rules)
 
-Everything is in `arkestra.sh`, except the step view's layout, which is in `render.jq`.
+Everything is in `arkestra.sh`, except the step view's layout, which is in `render.jq`, and
+`dsh.yml`, which passes the model and the effort on to `dsh`, as it has no options for them.
 Names in `code font` below are functions.
 
 ## One task, step by step
@@ -123,7 +124,8 @@ What is special about some CLIs:
 - **pi** exits with 0 after an error, and repeats the whole message for every word of it. Those
   lines are filtered out before they are saved.
 - **Kimi** reports errors only on stderr, and not that a command failed other than in its output.
-- **reasonix** gives its cost in yuan, unless it says otherwise, so only dollars are shown.
+- **dsh** reports a message or a thought only when it is complete, but every tool when it
+  starts. It gives no cost.
 - **Grok** ends a run as `cancelled` if it wanted to ask about a command. What it was is only
   on stderr, so that line becomes the reason.
 
@@ -330,7 +332,7 @@ Tested with Claude Code 2.1.357. The documentation describes `asyncRewake`, but 
   block in `~/.grok/sandbox.toml`. It extends `devbox`, which adds no other limits: with
   `workspace`, npm and Go cannot write their caches. On Linux this would need bubblewrap
   and was not tested, so it is macOS only. `uninstall` takes the block out again.
-- **opencode, pi, agy and Kimi** have nothing for it. `fence` puts `sandbox-exec` in front of
+- **opencode, pi, agy, dsh and Kimi** have nothing for it. `fence` puts `sandbox-exec` in front of
   them, with a profile that allows everything but opening those paths. It holds for whatever
   they start. Each keeps its own folder, and a Bedrock or Vertex model the login it uses.
   - The system only knows real paths. A rule about a link is ignored, hence `real_path`.
@@ -338,9 +340,8 @@ Tested with Claude Code 2.1.357. The documentation describes `asyncRewake`, but 
   - A sandbox does not start inside another one. In a Swift or Xcode project, or if the task
     speaks of one, `sandbox-exec` itself may run outside, or nothing could be built. There
     a worker could get around the block on purpose, but not by accident.
-- **reasonix** is left alone: it puts each command into a sandbox of its own, and refuses to
-  run any if that fails. Its `forbid_read` would do it, but can only be set in the user's or
-  the project's files. It takes no `~`.
+- **dsh** does have a sandbox, but one that closes everything outside the workspace to
+  writing, npm's and Go's caches too. It is told `danger-full-access`, so that only ours holds.
 - **The git role is exempt**: it needs the keys to push.
 
 ## Stopping without losing work
