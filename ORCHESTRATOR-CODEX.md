@@ -9,7 +9,7 @@ readiness task because it requires direct repo inspection.
 
 Use workers to multiply effort and keep implementation scoped. Delegate when a
 worker is the right tool:
-    {{INVOKE}} dispatch --wait <role> "<task>" [--check "<command>"] [--effort low|medium|high]
+    {{INVOKE}} dispatch --wait <role> "<task>" [--check "<command>"] [--effort low|medium|high|xhigh]
 
 Role types: arch (the Architect: architecture/review), coding (the Engineer:
 complex code), impl (the Implementer: direct edits), logs (the Investigator), git
@@ -41,8 +41,10 @@ DONE   how to tell that it is finished
 
 The result is the outcome and a summary, and below it what the script found out by
 itself: `changed` (the files that are different now), `committed`, `check`, `ran`
-(tests the worker ran). Believe those lines over the summary. For a reader its
-answer follows in full, or the name of the file it is in
+(tests the worker ran). Believe those lines over the summary. `switched` means that a
+login, a limit or the service of the role's own CLI failed and another one took over:
+the task is done as usual, so do not repeat it, but tell the user once what failed. For
+a reader its answer follows in full, or the name of the file it is in
 (`.agent-out/<role>.answer.md`). The command ends with an exit code:
 - exit 0   -> success. Review the result and continue.
 - exit 75  -> the worker is alive but waiting for a human (a permission prompt,
