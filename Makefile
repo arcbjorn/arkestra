@@ -12,9 +12,9 @@
 # Kept to GNU Make 3.81 syntax — that is what macOS ships.
 
 SHELL := /bin/bash
-SCRIPTS := arkestra.sh install.sh tests/run.sh
+SCRIPTS := arkestra.sh install.sh tests/run.sh docs/defaults.sh
 
-.PHONY: help ci lint syntax test test-one install-hooks
+.PHONY: help ci lint syntax test test-one readme install-hooks
 
 help:
 	@echo "arkestra targets:"
@@ -23,6 +23,7 @@ help:
 	@echo "  make lint           shellcheck every script"
 	@echo "  make test           run the bats suite, in parallel"
 	@echo "  make test-one F=x   run the test files or tests whose name matches x"
+	@echo "  make readme         write the defaults into the README, after a change of defaults.conf"
 	@echo "  make install-hooks  enable the repo-local git hooks"
 
 # Everything CI runs, in CI's order. Run this before pushing.
@@ -55,6 +56,10 @@ test:
 test-one:
 	@test -n "$(F)" || { echo "usage: make test-one F=<filter>" >&2; exit 1; }
 	@bash tests/run.sh '$(F)'
+
+# defaults.conf is the one place for the defaults; the README has a table made from it.
+readme:
+	@bash docs/defaults.sh
 
 # Point git at the repo-local hooks (conventional-commit + pre-commit lint).
 install-hooks:
