@@ -472,7 +472,8 @@ harness_spec() {
   agy:models)  ask_cli agy models ;;
   agy:default) agy_default ;;
   agy:valid)   command -v agy >/dev/null 2>&1 ;;              # agy takes any label
-  agy:worker)  echo "agy --dangerously-skip-permissions --model $m -p $t" ;;
+  agy:worker)  echo "agy --dangerously-skip-permissions$(agy_model "$m") -p $t" ;;
+  agy:effort)  echo "--effort $m" ;;
   agy:install) echo "curl -fsSL https://antigravity.google/cli/install.sh | bash  (logs role)" ;;
 
   # ---- reasonix ----------------------------------------------------------
@@ -659,6 +660,8 @@ opencode_default() {
 
 # agy stores no user default, but logs the selected model label on each run.
 # Read the newest cli log; fall back to "agy default".
+# "agy default" stands for whatever agy is set to. It is no name that agy knows.
+agy_model() { [ "$1" = "'agy default'" ] || printf ' --model %s' "$1"; effort_flag agy "$1"; }
 agy_default() {
   local log; log=$(ls -t "$HOME/.gemini/antigravity-cli/log/"cli-*.log 2>/dev/null | head -1)
   if [ -n "$log" ]; then
