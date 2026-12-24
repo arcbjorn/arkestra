@@ -335,15 +335,17 @@ def step($e):
   elif $e.k == "done" then .done = true
   else . end;
 
-def fresh: {out: "", t: 0, t0: now, open: null, running: {}, chunks: "", text: "", last: "", held: null, said: false, commands: 0, failed: 0,
+def fresh: {out: "", t: 0, drawn: 0, t0: now, open: null, running: {}, chunks: "", text: "", last: "", held: null, said: false, commands: 0, failed: 0,
   files: {}, add: 0, del: 0, tokens: 0, cost: null, noted: null, after: null, fatal: null, done: false} + untested;
+# After a quiet while there may be a clock on the line (see beside() in arkestra.sh).
+def shown: if .out == "" then . else (if $color == 1 and .t - .drawn > 8 then .out = "\u001b[K" + .out else . end) | .drawn = .t end;
 # One odd event must not end the view, so whatever goes wrong in it is skipped.
 def feed($raw):
   .out = "" | .t = now - .t0 | . as $before
   | try (reduce ($raw | fromjson | translate) as $e (.; step($e))) catch $before;
 
 if $mode == "view" then
-  header, (foreach (inputs, null) as $raw (fresh; if $raw == null then .out = "" | .t = now - .t0 | card else feed($raw) end; .out | select(. != "")))
+  header, (foreach (inputs, null) as $raw (fresh; if $raw == null then .out = "" | .t = now - .t0 | card else feed($raw) end | shown; .out | select(. != "")))
 else
   # Both are asked about runs of any length, one of them again and again, so they skip
   # what the view needs: a model's thoughts are most of the lines and say nothing here.
