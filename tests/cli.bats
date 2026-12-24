@@ -336,13 +336,39 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [ "$(with 'effort_for coding; effort_for impl; effort_for arch; effort_for git')" = $'low\nhigh\nlow' ]     # git by itself
   [ "$(with 'conf_harness coding; conf_get coding')" = $'pi\nopenai/large' ]
   ark set coding --effort medium 2>/dev/null; ark set impl --effort default 2>/dev/null
-  [ "$(grep -c effort "$conf")" = 1 ]
+  [ "$(grep -c ^effort "$conf")" = 1 ]
   [ "$(with 'effort_for coding; effort_for impl')" = medium ]
   ark set Engineer --effort high 2>/dev/null                # the full name does as well
   grep -q '^effort coding high$' "$HOME/.config/arkestra/agents.conf"
   run ark set coding --effort max
   [ "$status" -ne 0 ]
-  [[ "$output" == *"low, medium, high or default"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"low, medium, high or xhigh, or default"* ]] || { echo "$output"; false; }
+  ark set coding --effort xhigh 2>/dev/null
+  [ "$(with 'effort_for coding')" = xhigh ]
+  ark set coding pi openai/small --effort low 2>/dev/null          # and all of it at once
+  grep -qx 'coding pi openai/small' "$conf"; grep -qx 'effort coding low' "$conf"
+}
+
+@test "set --fallback adds another CLI behind the first, as often as wanted" {
+  local conf="$HOME/.config/arkestra/agents.conf"
+  ark set coding opencode good/model </dev/null 2>/dev/null
+  ark set coding --fallback pi openai/large --effort high </dev/null 2>/dev/null
+  run ark set engineer --fallback agy Gemini 3 "(High)" </dev/null
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"opencode"*"good/model"*"or"*"pi"*"openai/large"*"effort high"*"or"*"agy"*"Gemini 3 (High)"* ]] || { echo "$output"; false; }
+  ark set impl --fallback pi openai/small </dev/null 2>/dev/null
+  [ "$(with 'fallbacks_for coding')" = $'pi high openai/large\nagy - Gemini 3 (High)' ] || { cat "$conf"; false; }
+  # the same again only changes its effort, and the first stays what it was
+  ark set coding --fallback pi openai/large --effort xhigh </dev/null 2>/dev/null
+  ark set coding opencode other/model </dev/null 2>/dev/null
+  [ "$(with 'fallbacks_for coding; conf_get coding')" = $'pi xhigh openai/large\nagy - Gemini 3 (High)\nother/model' ] || { cat "$conf"; false; }
+  printf '2\n1\n' | ark set git --fallback 2>/dev/null               # from the lists
+  [ "$(with 'fallbacks_for git')" = "pi - openai/small" ] || { cat "$conf"; false; }
+  ark set coding --fallback none 2>/dev/null
+  [ -z "$(with 'fallbacks_for coding')" ]
+  [ "$(with 'fallbacks_for impl')" = "pi - openai/small" ]
+  run ark set coding --fallbak pi x </dev/null
+  [ "$status" -ne 0 ]
 }
 
 @test "model changes one role: the model alone, or the harness with it" {
