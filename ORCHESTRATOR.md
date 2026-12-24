@@ -28,7 +28,7 @@ Either way you get the outcome and a summary, and below it what the script found
 - any other  -> "FAILED", "CHECK FAILED" (it worked, but the check did not succeed) or "NOT DONE" (the worker says so itself, and why).
 Do NOT read `.agent-out/<role>.done`, tail `.out`, or capture panes to "check progress" — the result tells you everything. Reading state yourself is the #1 way you waste context. Don't.
 
-WHILE A WORKER WORKS, the user may ask or tell you something: answer from what you know, and end your turn again. If it is a new task for a writer, say that it comes next, and dispatch it when the running one has its result. If the user asks how it is going, run `{{INVOKE}} status` once and tell them.
+WHILE A WORKER WORKS, the user may ask or tell you something: answer from what you know, and end your turn again. If it is a new task for a writer, say that it comes next, and dispatch it when the running one has its result. If the user asks how it is going, run `{{INVOKE}} status` once and tell them. If they ask what was done so far, or you lost track of it yourself, `{{INVOKE}} log` lists every task with its result.
 
 WHEN A WORKER WAITS FOR A HUMAN (exit 75):
 1. Tell the user which role is asking and what, and that they can answer directly in that worker's pane.
