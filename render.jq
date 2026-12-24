@@ -9,6 +9,7 @@
 # $cli   whose events these are; each CLI has a translator below
 # $ws    the workspace, cut off the front of paths
 # $cols  width of the pane      $color  1 or 0      $role $model $task  for the header
+# $app   in a Rex pane, the name of the program for its status; otherwise empty
 #
 # Two rules for the view. It only ever APPENDS: redrawing makes a terminal flicker
 # and jump while somebody is reading. A step is shown when it STARTS, and its
@@ -83,7 +84,7 @@ def changed($old; $new):
 #   {k: "usage", tokens, cost}        so far, in total       {k: "done"}          the run finished
 
 def plan($done; $all; $next): {k: "step", verb: "plan", word: "", ok: true,
-  label: (if $done >= $all then "\($all)/\($all)  all done" else "\($done + 1)/\($all)  \($next // "" | flat)" end)};
+  at: "\([$done + 1, $all] | min)/\($all)", label: (if $done >= $all then "\($all)/\($all)  all done" else "\($done + 1)/\($all)  \($next // "" | flat)" end)};
 # "nl -ba a | sed -n '1,9p'; cat b" -> "a:1-9, b", or null if it does more than read
 def reads:
   [splits(" *(;|&&) *")] | map(select(. != ""))
@@ -321,6 +322,14 @@ def card:
       + $checks
       + (if $v.ok and ($v.said | not) then "" else ($v.sum | sub("^NOT DONE\\W*"; "") | if . == "" then "The worker stopped before it was finished." else prose end | wrap($cols - 3) | map("  " + . + "\n") | join("")) end));
 
+# In a Rex pane, what it is doing goes to the tab as well (OSC 7501), for those who look
+# elsewhere: "coding 2/5: npm test"
+def tell($e):
+  if $app == "" or ($e.k != "start" and $e.k != "step") then . else
+    (if $e.at then .at = " " + $e.at else . end)
+    | "\($role)\(.at): \(if $e.verb == "plan" then $e.label | sub("^\\S+ +"; "") elif $e.verb == "run" then $e.label else $e.verb + " " + $e.label end | cut(72))" as $now
+    | if $now == .told then . else .told = $now | put("\u001b]7501;state=working:app=\($app):msg=\($now | @base64)\u001b\\") end end;
+
 def step($e):
   tracked($e) |
   if $e.k == "chunk" then .chunks += $e.text
@@ -334,10 +343,11 @@ def step($e):
   elif $e.k == "fatal" then settle | .fatal = $e.text
   elif $e.k == "usage" then settle | .tokens = $e.tokens | .cost = ($e.cost // null)
   elif $e.k == "done" then .done = true
-  else . end;
+  else . end
+  | tell($e);
 
 def fresh: {out: "", t: 0, drawn: 0, t0: now, open: null, running: {}, chunks: "", text: "", last: "", held: null, said: false, commands: 0, failed: 0,
-  files: {}, add: 0, del: 0, tokens: 0, cost: null, noted: null, after: null, fatal: null, done: false} + untested;
+  files: {}, add: 0, del: 0, tokens: 0, cost: null, noted: null, after: null, at: "", told: "", fatal: null, done: false} + untested;
 # After a quiet while there may be a clock on the line (see beside() in arkestra.sh).
 def shown: if .out == "" then . else (if $color == 1 and .t - .drawn > 8 then .out = "\u001b[K" + .out else . end) | .drawn = .t end;
 # One odd event must not end the view, so whatever goes wrong in it is skipped.
