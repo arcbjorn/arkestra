@@ -465,8 +465,8 @@ harness_spec() {
   opencode:models)  ask_cli opencode models ;;
   opencode:default) opencode_default ;;
   opencode:valid)   ask_cli opencode models | grep -qx "$m" ;;
-  opencode:worker)  echo "$(fence .local/share/opencode "$m" "$t")opencode run$(opencode_own) --dangerously-skip-permissions -m $m $t" ;;
-  opencode:events)  echo "$(fence .local/share/opencode "$m" "$t")opencode run$(opencode_own) --dangerously-skip-permissions --format json -m $m $t" ;;
+  opencode:worker)  echo "$(fence .local/share/opencode "$m" "$t")opencode run$(opencode_flags) -m $m $t" ;;
+  opencode:events)  echo "$(fence .local/share/opencode "$m" "$t")opencode run$(opencode_flags) --format json -m $m $t" ;;
   opencode:install) echo "https://opencode.ai  (coding role)" ;;
 
   # ---- pi ----------------------------------------------------------------
@@ -731,9 +731,15 @@ opencode_default() {
   fi
 }
 
-# opencode_own — since version 2 the work is done by a background service that all opencode
+# opencode_flags — since version 2 the work is done by a background service that all opencode
 # windows share. It goes on after the worker is gone, so ours gets a server of its own.
-opencode_own() { if opencode run --help 2>/dev/null </dev/null | grep -q -e --standalone; then printf ' --standalone'; fi; }
+# Version 2 also has a new name for "do not ask".
+opencode_flags() {
+  local help; help=$(opencode run --help 2>/dev/null </dev/null || true)
+  case "$help" in *--standalone*) printf ' --standalone' ;; esac
+  case "$help" in *"--auto "*) printf ' --auto' ;; *) printf ' --dangerously-skip-permissions' ;; esac
+}
+
 
 # agy stores no user default, but logs the selected model label on each run.
 # Read the newest cli log; fall back to "agy default".
