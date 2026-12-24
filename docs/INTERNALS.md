@@ -77,6 +77,7 @@ Working files, for debugging only:
 | `.log-<role>`      | both        | the number of the role's last run in `log/`           |
 | `.log-before`      | both        | the last number of the team before this one           |
 | `.ended-<role>`    | both        | when the last run ended                               |
+| `.tokens-<role>`   | both        | how many tokens it used, if its CLI tells             |
 | `.procs-<role>`    | both        | the processes of the current run, each with its start time |
 | `.run-<role>.sh`   | both        | what the pane runs                                    |
 | `lead.json`, `.wake.sh` | both   | the Claude lead's settings, and the program its hooks run |
