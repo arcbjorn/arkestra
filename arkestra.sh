@@ -1551,7 +1551,7 @@ launch_rex() {
   } > "$out/.orch.sh"
 
   set -- $roles
-  label="orch·$1"; if [ "$#" -eq 2 ]; then label="${label}·$2"; fi
+  if [ "$#" -eq 2 ]; then label=$(tab_name Orchestrator "$@"); else label=$(tab_name Orchestrator "$1"); fi
   made=$(rex_cli new "$SESSION" --window "$label" -c "$ws" --interactive --json -- bash "$out/.orch.sh") \
     || die "Rex could not create the session"
   REX_SES=$(printf '%s\n' "$made" | json_field session_id)
@@ -1579,7 +1579,7 @@ launch_rex() {
   else
     shift
     while [ "$#" -gt 0 ]; do
-      rex_place "$1" "tab:$1${2:+·$2}" ""
+      rex_place "$1" "tab:$(tab_name "$1" ${2:+"$2"})" ""
       shift
       if [ "$#" -gt 0 ]; then rex_place "$1" right "$pane"; shift; fi
     done
@@ -2090,11 +2090,11 @@ launch() {
   if [ "$n" -le 2 ]; then
     [ "$n" -ge 1 ] && record "$1" "$(split_idle "$1" "$SESSION:w0" -h -p 50)"
     [ "$n" -eq 2 ] && record "$2" "$(split_idle "$2" "$SESSION:w0.1" -v -p 50)"
-    tmux rename-window -t "$SESSION:w0" "orch·$1${2:+·$2}"
+    tmux rename-window -t "$SESSION:w0" "$(tab_name Orchestrator "$@")"
     tmux select-pane -t "$SESSION:0.0"           # focus orchestrator (by index; w0 renamed above)
   else
     record "$1" "$(split_idle "$1" "$SESSION:0" -h -p 50)"
-    tmux rename-window -t "$SESSION:0" "orch·$1"; shift
+    tmux rename-window -t "$SESSION:0" "$(tab_name Orchestrator "$1")"; shift
     local win=1
     while [ "$#" -gt 0 ]; do
       local r1="$1" r2=""
@@ -2102,7 +2102,7 @@ launch() {
       record "$1" "$(tmux display -p -t "$wid" '#{pane_id}')"
       shift
       [ "$#" -gt 0 ] && { r2="$1"; record "$1" "$(split_idle "$1" "$wid" -h -p 50)"; shift; }
-      tmux rename-window -t "$wid" "$r1${r2:+·$r2}"
+      tmux rename-window -t "$wid" "$(tab_name "$r1" ${r2:+"$r2"})"
       win=$((win+1))
     done
   fi
