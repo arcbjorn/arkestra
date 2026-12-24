@@ -92,7 +92,7 @@ is_role() {
 cli_name() {
   case "$1" in
     claude) echo "Claude" ;; codex) echo "Codex" ;; opencode) echo "OpenCode" ;; pi) echo "Pi" ;;
-    agy) echo "Antigravity" ;; dsh) echo "DeepSeek" ;; grok) echo "Grok" ;; kimi) echo "Kimi" ;;
+    omp) echo "Oh My Pi" ;; agy) echo "Antigravity" ;; dsh) echo "DeepSeek" ;; grok) echo "Grok" ;; kimi) echo "Kimi" ;;
     *) printf '%s\n' "$1" ;;
   esac
 }
@@ -517,7 +517,7 @@ ask_ahead() {  # <roles>
 # case. Facets that need multi-line logic call a helper defined below.
 
 # The harnesses arkestra can run a WORKER on. codex and claude can lead the team as well.
-ALL_HARNESSES="codex opencode pi agy dsh grok kimi claude"
+ALL_HARNESSES="codex opencode pi omp agy dsh grok kimi claude"
 
 harness_spec() {
   local h="$1" facet="$2" m="${3:-}" t="${4:-}"
@@ -557,6 +557,21 @@ harness_spec() {
     | grep --line-buffered -vE '^.\"type\":\"(message_update|tool_execution_update)\"' )" ;;
   pi:effort)  echo "--thinking $m" ;;
   pi:install) echo "npm i -g @earendil-works/pi-coding-agent  (impl/git roles)" ;;
+
+  # ---- omp: oh my pi -----------------------------------------------------
+  # It grew out of pi, but has logins, settings and models of its own. omp.yml is what
+  # arkestra changes about it for a run.
+  omp:models)  ask_cli omp models --json | grep -oE '"selector":"[^"]+"' | cut -d '"' -f 4 ;;
+  omp:default) awk '/^[^ #]/{f = /^modelRoles:/} f && $1=="default:"{gsub(/["\047]/, "", $2); print $2; exit}' \
+                 "$HOME/.omp/agent/config.yml" 2>/dev/null || true ;;
+  omp:valid)   harness_spec omp models | awk -v m="$m" '
+                 BEGIN { t=m; sub(/:(off|minimal|low|medium|high|xhigh|max)$/, "", t) } $0==m || $0==t { f=1 } END { exit !f }' ;;
+  omp:worker)  omp_run "$m" "$t" ;;
+  # like pi, it repeats all that came before for every piece
+  omp:events)  echo "( set -o pipefail; $(omp_run "$m" "$t" " --mode json") \
+    | grep --line-buffered -vE '^.\"type\":\"(message_update|tool_execution_update)\"' )" ;;
+  omp:effort)  echo "--thinking $m" ;;
+  omp:install) echo "curl -fsSL https://omp.sh/install | sh  (any role; oh my pi)" ;;
 
   # ---- agy ---------------------------------------------------------------
   agy:models)  ask_cli agy models | sed "s/^[^$(printf '\t')]*$(printf '\t') *//" ;;      # newer ones: id, tab, name
@@ -690,7 +705,7 @@ PRIVATE=".ssh .gnupg .aws .azure .kube .config/gcloud .netrc .git-credentials .p
   .grok/sessions .grok/auth.json .gemini/oauth_creds.json .gemini/tmp
   .gemini/antigravity-cli/conversations .gemini/antigravity-cli/conversation_summaries.db
   .gemini/antigravity-cli/brain .gemini/antigravity-cli/history.jsonl .local/share/opencode
-  .pi/agent/sessions .pi/agent/auth.json .reasonix/.env .reasonix/projects
+  .pi/agent/sessions .pi/agent/auth.json .omp/.env .omp/agent/.env .omp/agent/sessions .omp/agent/agent.db .reasonix/.env .reasonix/projects
   .dsh/.credentials.yaml .dsh/.env .dsh/sessions .dsh/storages
   .kimi-code/sessions .kimi-code/credentials .kimi-code/oauth .kimi-code/user-history"
 
@@ -828,6 +843,11 @@ opencode_flags() {
   local help; help=$(opencode run --help 2>/dev/null </dev/null || true)
   case "$help" in *--standalone*) printf ' --standalone' ;; esac
   case "$help" in *"--auto "*) printf ' --auto' ;; *) printf ' --dangerously-skip-permissions' ;; esac
+}
+
+omp_run() {  # <model> <task> [<more options>]
+  printf '%somp -p%s --no-session --no-title --auto-approve --config %s --model %s%s -- %s\n' \
+    "$(fence .omp "$1" "$2")" "${3:-}" "$(shquote "$(self_dir)/omp.yml")" "$1" "$(effort_flag omp "$1")" "$2"
 }
 
 dsh_run() {  # <model> <task> [<more options>]
