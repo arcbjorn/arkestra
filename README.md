@@ -529,8 +529,9 @@ own docs (`arkestra install` checks what's present):
 About three of them:
 
 - **`grok`** is xAI's own Grok Build, not the older community project of the same name on
-  npm. Both of its lines work, 1.0 and the newer 2.0 ("unified"); `grok update --channel
-  unified` changes to the latter. Grok judges by itself what is safe to run (its mode
+  npm. Both of its lines work, 1.0 and the newer 2.0 ("unified"). From an up-to-date 1.0,
+  `grok update --channel unified` changes to 2.0, which wants a new `grok login`;
+  `grok update --legacy-stable` goes back. Grok judges by itself what is safe to run (its mode
   `auto`). If it wants to ask about a command, nobody can answer: the task fails, and the
   result names the command. With a model of your own instead of xAI's, it asks about most.
 - **`dsh`** is DeepSeek's own agent, DeepSeek Harness. It is a developer preview, and its
