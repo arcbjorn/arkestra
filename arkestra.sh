@@ -595,7 +595,7 @@ harness_spec() {
   codex:events)  echo "codex exec --json $(codex_access)$(codex_never)$(effort_flag codex) -m $m $t" ;;
   codex:effort)  if codex exec --help 2>/dev/null </dev/null | grep -q -e '--effort '; then echo "--effort $m"      # since 0.180
                  else echo "-c 'model_reasoning_effort=\"$m\"'"; fi ;;
-  codex:install) echo "npm i -g @openai/codex  (arch role / alt orchestrator)" ;;
+  codex:install) echo "npm i -g @openai/codex  (the lead, or any role)" ;;
 
   # ---- opencode ----------------------------------------------------------
   opencode:models)  ask_cli opencode models ;;
@@ -603,7 +603,7 @@ harness_spec() {
   opencode:valid)   ask_cli opencode models | grep -qx "$m" ;;
   opencode:worker)  echo "$(fence .local/share/opencode "$m" "$t")opencode run$(opencode_flags) -m $m $t" ;;
   opencode:events)  echo "$(fence .local/share/opencode "$m" "$t")opencode run$(opencode_flags) --format json -m $m $t" ;;
-  opencode:install) echo "https://opencode.ai  (coding role)" ;;
+  opencode:install) echo "https://opencode.ai  (any role)" ;;
 
   # ---- pi ----------------------------------------------------------------
   pi:models)  ask_cli pi --list-models | sed -n '2,$p' | awk '{print $1"/"$2}' ;;
@@ -618,7 +618,7 @@ harness_spec() {
   pi:events)  echo "( set -o pipefail; $(fence .pi "$m" "$t")pi --approve --mode json --model $m$(effort_flag pi "$m") -p $t \
     | grep --line-buffered -vE '^.\"type\":\"(message_update|tool_execution_update)\"' )" ;;
   pi:effort)  echo "--thinking $m" ;;
-  pi:install) echo "npm i -g @earendil-works/pi-coding-agent  (impl/git roles)" ;;
+  pi:install) echo "npm i -g @earendil-works/pi-coding-agent  (any role)" ;;
 
   # ---- omp: oh my pi -----------------------------------------------------
   # It grew out of pi, but has logins, settings and models of its own. omp.yml is what
@@ -642,7 +642,7 @@ harness_spec() {
   agy:worker)  echo "$(fence .gemini "$m" "$t")agy --dangerously-skip-permissions$(agy_model "$m") -p $t" ;;
   agy:events)  echo "$(fence .gemini "$m" "$t")agy --dangerously-skip-permissions$(agy_model "$m") --output-format stream-json -p $t" ;;
   agy:effort)  echo "--effort $m" ;;
-  agy:install) echo "curl -fsSL https://antigravity.google/cli/install.sh | bash  (logs role)" ;;
+  agy:install) echo "curl -fsSL https://antigravity.google/cli/install.sh | bash  (any role)" ;;
 
   # ---- dsh: DeepSeek Harness ---------------------------------------------
   # Its command line has no list of models. The first two it ships with, the third is the same
