@@ -94,9 +94,9 @@ How one task flows — the orchestrator never touches the work, only the result:
         │   dispatch <role> "task"            ┌────────────────────┐
         ├────────────────────────────────────▶│  runs the CLI      │
         │                                     │  streams → .out    │
-        │   wait <role>                       │                    │
-        │   (blocks — no polling,    ┌───◀────┤  writes .done      │
-        │    no token burn)          │        │  (exit + summary)  │
+        │   is free to talk to you            │                    │
+        │   until the result wakes   ┌───◀────┤  writes .done      │
+        │   it (Codex: waits)        │        │  (exit + summary)  │
         ▼                            │        └─────────┬──────────┘
    ┌──────────┐                      │                  │ no progress?†
    │  .done   │◀─────────────────────┘                  ▼
@@ -112,7 +112,7 @@ How one task flows — the orchestrator never touches the work, only the result:
         └───────────────────────────────────────────────┘  + reclaim pane
 
    75 (Rex) ──▶ a worker is asking you something: it stays alive,
-                you answer in its pane, the lead waits again
+                you answer in its pane, and it goes on
 ```
 
 <sub>* how long is too long depends on what the CLI shows and on whether a command is running: see [Settings](#settings).</sub><br>
@@ -121,17 +121,22 @@ How one task flows — the orchestrator never touches the work, only the result:
 - **The lead is Claude (default) or Codex**, picked at launch or with
   `--orch <claude|codex>`. It gets instructions and the team's roster, delegates,
   reviews and integrates. It is told never to do a worker's job itself.
+- **You can talk to a Claude lead while its workers work.** After a dispatch it ends its
+  turn, and the result wakes it, however long that takes. A Codex lead waits instead.
 - **Workers run without supervision**, one task per run, in a real terminal pane, so
   you can watch them ([what you see](#what-a-worker-pane-shows)). They keep no memory
   between tasks.
 - **Everyone shares one workspace**: the current checkout, another branch, or a
-  fresh worktree. Roles that write (coding, impl, git) take turns; roles that read
-  (arch, logs) run in parallel.
+  fresh worktree. Roles that write (coding, impl, git) take turns, and a lead that tries
+  to start a second one is refused; roles that read (arch, logs) run in parallel. A
+  second team needs a checkout of its own, so it gets a fresh worktree.
 - **Nothing hangs forever.** A worker that shows no progress is ended and reported.
   One that keeps showing progress is left alone, however long it takes, and a command
   that prints nothing, like a long test run, gets 10 minutes.
-- **An empty result is a failure.** A worker that ends without an answer, or whose CLI
-  reports an error, is not "done", even if its exit code says so.
+- **An empty result is a failure.** A worker that ends without an answer, in the middle of
+  its work, or with an error from its CLI is not "done", even if its exit code says so.
+- **Codex and Grok workers cannot read your keys, logins and chat histories**
+  ([details](#what-a-worker-can-read)).
 - **A question is not a hang.** If a worker stops at a permission or login prompt,
   the lead tells you which one, instead of retrying into the same prompt.
 - **Reviews are cheap.** The lead reads a one-line summary and `git diff --stat`, and
@@ -188,8 +193,28 @@ team to wherever it runs, and teams of both kinds can run at once. `sessions` an
 | worker asks for permission  | **stays alive; answer it and it goes on**        | ended after 90s, reported                   |
 | hung worker                 | pane closed, which ends it even if it ignores signals | Ctrl-C, then the pane is restarted     |
 | state at a glance           | working / failed / asking, on the tab            | —                                           |
-| busy role                   | a second dispatch is refused                     | the second task is typed into the busy pane |
-| `stop --all`                | arkestra's teams only                            | every tmux session                          |
+| results for a Claude lead   | wake it, and so does a worker that asks something | wake it                                    |
+
+## What a worker can read
+
+A worker decides by itself what it reads, and what it reads goes to the company behind its
+model. One was seen searching the chat histories of other agents. So private files are
+closed to it, as far as its CLI has a sandbox that can do that:
+
+| worker CLI       | private files                                                            |
+|------------------|--------------------------------------------------------------------------|
+| Codex            | closed, if its version has permission profiles (0.170 does; it is tried before each task) |
+| Grok             | closed on macOS. arkestra adds a profile named `arkestra` to `~/.grok/sandbox.toml` |
+| all others       | **open**: these CLIs have no such setting, or none that was tested        |
+
+Private are SSH and GPG keys, the logins of AWS, Azure, Google Cloud and Kubernetes,
+`.netrc`, stored Git passwords, shell histories, and the logins, sessions and histories
+of the agent CLIs themselves. Everything else in your home folder can still be read,
+instructions and skills included.
+
+Such a worker cannot use `ssh`, `aws` or `kubectl` with your login either. The git role
+is exempt, since it has to push. `export ARKESTRA_PRIVATE=show` opens the files for all
+roles. If you have set up a sandbox in the settings of Codex or Grok, yours is used.
 
 ## Roles
 
@@ -264,25 +289,24 @@ arkestra attach [name]               # alias for sessions
 arkestra set <role>                  # set harness + model for a role (saved)
 arkestra model [role] [[harness] model]   # hot-swap a LIVE worker's model
 arkestra dispatch <role> "<task>"    # (the orchestrator uses this)
-arkestra wait <role>                 # (orchestrator) block on a worker's result
+arkestra wait <role>                 # wait for a worker's result
 arkestra stop [--all] [--current] [--keep-out] [--yes]
                                       # stop a team (picks if several)
 arkestra install                     # check/install deps (macOS + Arch/Linux)
 arkestra uninstall                   # remove arkestra's own files
 ```
 
-In Rex, `arkestra stop` only ever offers and stops teams that arkestra launched.
-In tmux it lists all sessions, and `--all` is literal: it stops every tmux
-session (plus every arkestra team in Rex). `arkestra stop --current` stops
-the only arkestra session detected for the current repo and exits without
-stopping anything if more than one matches. When it stops an arkestra session, it
-prunes that session's `.worktrees/agents-*` branches and clears `.agent-out`
-unless `--keep-out` is set.
+`arkestra stop` only ever offers and stops teams that arkestra launched, in Rex and in
+tmux; `--all` means all of those. `arkestra stop --current` stops the only team of the
+current repo, and nothing if more than one matches. With a team go its worktree and
+branch, if it had its own, and its `.agent-out`, unless `--keep-out` is set. Those of
+other teams stay. A lead can only use `stop --current`, so that it does not end its own
+team while trying to repair it.
 
 **Stopping never silently discards agent work.** Pruning uses `worktree remove
 --force` and `branch -D`, so before deleting anything arkestra checks each
-worktree for uncommitted files and each `agents/*` branch for commits that exist
-nowhere else. If it finds either, it shows what is at risk and asks. With no
+worktree for uncommitted files, new ones included, and each `agents/*` branch for
+commits that exist nowhere else. If it finds either, it shows what is at risk and asks. With no
 terminal to ask (a script, a hook, CI) it keeps the work and says so — the
 session still stops. Pass `--yes` to delete without being asked. Uncommitted
 files in a worktree are genuinely unrecoverable once removed (they never reach
@@ -290,15 +314,16 @@ git's object store), which is why this defaults to keeping them.
 
 ## Results
 
-Each worker leaves its result in `.agent-out/` in the workspace, which git ignores:
+Each worker leaves its result in `.agent-out/` in the workspace. Git ignores it: arkestra
+lists it in the repo's `.git/info/exclude`, so your `.gitignore` stays as it is.
 
 | file          | contents                                                  |
 |---------------|-----------------------------------------------------------|
 | `<role>.done` | line 1 is the exit code, line 2 a one-line summary         |
 | `<role>.out`  | everything the worker printed, as plain text              |
 
-`arkestra wait <role>` prints the summary and exits with the worker's code, so
-scripts can use it as well as the lead:
+A Claude lead gets the result by itself. `arkestra wait <role>` prints the same summary
+and exits with the worker's code, for a Codex lead and for scripts:
 
 | exit code | meaning                                                                  |
 |-----------|--------------------------------------------------------------------------|
@@ -319,6 +344,7 @@ tmux server that is already running does not pass on what you set for one launch
 | `ARKESTRA_COMMAND`     | `600`    | the same, while the worker runs a command (known for Codex and Grok) |
 | `ARKESTRA_TIMEOUT`     | `300`    | seconds after which less silence is enough: half of `ARKESTRA_STALL`, if you set that or the worker is Grok. Never ends a worker that shows progress |
 | `ARKESTRA_VIEW`        | `steps`  | `raw` shows every CLI's own output ([details](#what-a-worker-pane-shows)) |
+| `ARKESTRA_PRIVATE`     | `hide`   | `show` lets Codex and Grok workers read keys, logins and histories ([details](#what-a-worker-can-read)) |
 | `ARKESTRA_HARD_STRICT` | `0`      | `1` ends a worker at the cap even if it is busy or asking    |
 | `ARKESTRA_NO_GUM`      | `0`      | `1` uses plain prompts, which can be answered from a script  |
 | `ARKESTRA_INVOKE`      | its name | the command name to print in help and in the lead's instructions; for wrapper scripts |
@@ -349,6 +375,17 @@ tell the worker not to start servers in the foreground. Otherwise raise
 success, usually because its connection dropped or its quota ran out. Try again, or run
 that CLI once by hand.
 
+**"UNFINISHED: nothing was said after the last step".** The worker announced something, did
+it, and stopped there. Its changes are in the workspace; look at them, then give it the
+rest as a new task.
+
+**The Claude lead waits instead of ending its turn.** Its hooks do not run, usually
+because `disableAllHooks` is set in Claude Code's settings. It works, but you cannot talk
+to it in the meantime.
+
+**A Codex or Grok worker cannot connect with SSH or a cloud login.** See
+[what a worker can read](#what-a-worker-can-read).
+
 **A worker keeps stopping at the same prompt.** Run that CLI once by hand in the
 workspace and answer it there (trust this folder, log in); most remember it.
 
@@ -368,7 +405,7 @@ arkestra is one bash script without a build step. `make` runs the checks:
 
 ```bash
 make ci                      # everything CI runs: syntax, shellcheck, tests
-make test                    # the tests, in parallel (well under a minute)
+make test                    # the tests, in parallel (about a minute)
 make test-one F=registry     # only the files or tests whose name matches
 make install-hooks           # check commits before they are made
 ```
