@@ -49,7 +49,7 @@ RED='\033[38;5;1m'; GREEN='\033[38;5;2m'; YELLOW='\033[38;5;3m'
 BLUE='\033[38;5;4m'; MAGENTA='\033[38;5;5m'; CYAN='\033[38;5;6m'
 WHITE='\033[38;5;7m'; GRAY='\033[38;5;8m'; B='\033[1m'; DIM='\033[2m'; NC='\033[0m'
 # A lead reads all this through a pipe, where the codes only cost it tokens.
-if [ -n "${NO_COLOR:-}" ] || { [ ! -t 1 ] && [ ! -t 2 ]; }; then
+if [ -n "${NO_COLOR:-}" ] || { [ ! -t 1 ] && [ ! -t 2 ] && [ "${1:-}" != line ]; }; then
   RED="" GREEN="" YELLOW="" BLUE="" MAGENTA="" CYAN="" WHITE="" GRAY="" B="" DIM="" NC=""
 fi
 }
@@ -2044,12 +2044,12 @@ launch() {
 #           SessionStart leaves a mark, because hooks can be switched off: without it
 #           `dispatch` tells the lead to call `wait`.
 lead_settings() {
-  local out="$2" r hooks="" cmd
+  local out="$2" r hooks="" cmd line=""
   {
     printf '#!/usr/bin/env bash\nout=%s\n' "$(shquote "$out")"
     # the usual case, many times an hour: nothing to do, and nothing loaded for it
-    printf '[ -f "$out/.wake-$1" ] || exit 0\n'
-    printf 'cd "${out%%/*}" && ARKESTRA_INVOKE=%s exec bash %s wake "$1"\n' \
+    printf 'case "$1" in line) : ;; *) [ -f "$out/.wake-$1" ] || exit 0; set -- wake "$1" ;; esac\n'
+    printf 'cd "${out%%/*}" && ARKESTRA_INVOKE=%s exec bash %s "$@"\n' \
       "$(shquote "$INVOKE")" "$(shquote "$(self_dir)/arkestra.sh")"
   } > "$out/.wake.sh"
   json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"; }
@@ -2057,9 +2057,15 @@ lead_settings() {
     cmd=$(json_str "bash $(shquote "$out/.wake.sh") $r")
     hooks="$hooks${hooks:+, }{\"type\": \"command\", \"command\": $cmd, \"asyncRewake\": true, \"timeout\": 86400}"
   done
+  # A status line that the user has set up stays: ours would replace it.
+  if ! grep -qs '"statusLine"' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" \
+         "${out%/*}/.claude/settings.json" "${out%/*}/.claude/settings.local.json"; then
+    line="
+  \"statusLine\": {\"type\": \"command\", \"command\": $(json_str "bash $(shquote "$out/.wake.sh") line"), \"refreshInterval\": 5},"
+  fi
   cat > "$out/lead.json" <<EOF
 {
-  "env": {"BASH_DEFAULT_TIMEOUT_MS": "3600000", "BASH_MAX_TIMEOUT_MS": "3600000"},
+  "env": {"BASH_DEFAULT_TIMEOUT_MS": "3600000", "BASH_MAX_TIMEOUT_MS": "3600000"},$line
   "hooks": {
     "SessionStart": [{"hooks": [{"type": "command", "command": $(json_str "touch $(shquote "$out/.wakes")")}]}],
     "PostToolUse": [{"matcher": "Bash", "hooks": [$hooks]}],
@@ -2768,36 +2774,62 @@ cmd_log() {
 # `arkestra status` — a line per role: what it does now, or how it ended. Only looks:
 # nothing is changed or started.
 # =====================================================================
+# role_state <line of PANES.md> <out> [<bytes>] — sets S_ROLE, S_CLI, S_COLOR, S_STATE, S_MORE.
+# With <bytes> only the end of a long report is read, which is enough for the step.
+role_state() {
+  local line="$1" out="$2" since cli model
+  S_ROLE="${line%% *}"; S_MORE=""
+  S_CLI=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/'); model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
+  S_CLI="$S_CLI · $model"
+  if [ ! -f "$out/.current-$S_ROLE" ] && [ ! -f "$out/.block-$S_ROLE" ]; then S_COLOR="$GRAY"; S_STATE="idle"
+  elif [ -f "$out/$S_ROLE.done" ]; then
+    read_result "$S_ROLE" "$out"; S_MORE="$R_SUM"
+    if [ "$R_CODE" = 0 ]; then S_COLOR="$GREEN"; S_STATE="done"; else S_COLOR="$RED"; S_STATE="$R_WORD"; fi
+  elif [ -f "$out/$S_ROLE.blocked" ]; then
+    S_COLOR="$YELLOW"; S_STATE="asks you"; S_MORE="$(cat "$out/$S_ROLE.blocked" 2>/dev/null) (answer in its pane)"
+  else
+    since=$(cat "$out/.since-$S_ROLE" 2>/dev/null || date +%s)
+    S_COLOR="$CYAN"; S_STATE="works, $(took $(( $(date +%s) - since )))"
+    if ! supervisor_alive "$(cat "$out/.sup-$S_ROLE" 2>/dev/null || true)"; then
+      S_COLOR="$YELLOW"; S_STATE="unknown"; S_MORE="nothing watches this run any more; $INVOKE wait $S_ROLE looks after it"
+    elif [ -f "$out/.checking-$S_ROLE" ]; then S_MORE="check: $(cat "$out/.checking-$S_ROLE" 2>/dev/null || true)"
+    elif cli=$(cat "$out/.view-$S_ROLE" 2>/dev/null); then
+      S_MORE=$(tail -c "${3:-99999999}" "$out/$S_ROLE.events.jsonl" 2>/dev/null | render now "$cli" "${out%/.agent-out}" 2>/dev/null || true)
+    fi
+  fi
+}
+
 cmd_status() {
-  local repo out line role harness model color state more since cli
+  local repo out line
   repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   out="$repo/.agent-out"
   [ -s "$out/PANES.md" ] || { printf "  no team is running here. All teams: %s sessions\n" "$INVOKE"; return 0; }
   [ -n "$(team_in "$repo")" ] || printf "  ${YELLOW}the team is not running any more. This is what it left:${NC}\n"
   while IFS= read -r line; do
-    role="${line%% *}"; [ -n "$role" ] || continue
-    harness=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
-    model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
-    more=""
-    if [ ! -f "$out/.current-$role" ] && [ ! -f "$out/.block-$role" ]; then color="$GRAY"; state="idle"
-    elif [ -f "$out/$role.done" ]; then
-      read_result "$role" "$out"; more="$R_SUM"
-      if [ "$R_CODE" = 0 ]; then color="$GREEN"; state="done"; else color="$RED"; state="$R_WORD"; fi
-    elif [ -f "$out/$role.blocked" ]; then
-      color="$YELLOW"; state="asks you"; more="$(cat "$out/$role.blocked" 2>/dev/null) (answer in its pane)"
-    else
-      since=$(cat "$out/.since-$role" 2>/dev/null || date +%s)
-      color="$CYAN"; state="works, $(took $(( $(date +%s) - since )))"
-      if ! supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null || true)"; then
-        color="$YELLOW"; state="unknown"; more="nothing watches this run any more; $INVOKE wait $role looks after it"
-      elif [ -f "$out/.checking-$role" ]; then more="check: $(cat "$out/.checking-$role" 2>/dev/null || true)"
-      elif cli=$(cat "$out/.view-$role" 2>/dev/null); then
-        more=$(render now "$cli" "$repo" < "$out/$role.events.jsonl" 2>/dev/null || true)
-      fi
-    fi
-    printf "  ${B}%-6s${NC}  ${color}%-14s${NC}  ${GRAY}%s · %s${NC}\n" "$role" "$state" "$harness" "$model"
-    [ -z "$more" ] || printf "          %s\n" "$more"
+    [ -n "${line%% *}" ] || continue
+    role_state "$line" "$out"
+    printf "  ${B}%-6s${NC}  ${S_COLOR}%-14s${NC}  ${GRAY}%s${NC}\n" "$S_ROLE" "$S_STATE" "$S_CLI"
+    [ -z "$S_MORE" ] || printf "          %s\n" "$S_MORE"
   done < "$out/PANES.md"
+}
+
+# `arkestra line` — the same for the bottom of the Claude lead's pane, where Claude Code
+# shows it every few seconds (see lead_settings): a line for each worker at work, and one for
+# the others. Nothing as long as no one had a task.
+cmd_line() {
+  local out line rest="" began="" sep=""
+  out="$(git rev-parse --show-toplevel 2>/dev/null)/.agent-out"; [ -s "$out/PANES.md" ] || return 0
+  while IFS= read -r line; do
+    [ -n "${line%% *}" ] || continue
+    role_state "$line" "$out" 65536
+    [ "$S_STATE" = idle ] || began=1
+    case "$S_STATE" in
+      works*) printf "${CYAN}▶${NC} ${B}%s${NC} ${GRAY}%s${NC}  %s\n" "$S_ROLE" "${S_STATE#works, }" "$S_MORE" ;;
+      "asks you"|unknown) printf "${YELLOW}! ${B}%s${NC} ${YELLOW}%s${NC}  %s\n" "$S_ROLE" "$S_STATE" "$S_MORE" ;;
+      *) rest="$rest$sep$S_COLOR$S_ROLE $S_STATE$NC"; sep=" ${GRAY}·${NC} " ;;
+    esac
+  done < "$out/PANES.md"
+  if [ -n "$began" ] && [ -n "$rest" ]; then printf "$(printf '%s' "$rest" | sed 's/%/%%/g')\n"; fi
 }
 
 # =====================================================================
@@ -3396,6 +3428,7 @@ main() {
     set) shift; cmd_set "$@"; exit 0 ;;
     dispatch) shift; cmd_dispatch "$@"; exit "$DISPATCHED" ;;
     status) cmd_status; exit 0 ;;
+    line) cmd_line; exit 0 ;;
     log) shift; cmd_log "$@"; exit 0 ;;
     ping) shift; cmd_ping "$@" && exit 0; exit $? ;;
     wait) shift; cmd_wait "$@" && exit 0; exit $? ;;
