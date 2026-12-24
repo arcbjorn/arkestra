@@ -535,6 +535,7 @@ harness_spec() {
   kimi:valid)   harness_spec kimi models | grep -qx "$m" ;;
   # -p runs one prompt and approves every action by itself; it refuses to run with -y.
   kimi:worker)  echo "kimi -p $t -m $m" ;;
+  kimi:events)  echo "kimi --output-format stream-json -p $t -m $m" ;;
   kimi:install) echo "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash  (any role; then /login)" ;;
 
   # ---- unknown harness ---------------------------------------------------
@@ -799,7 +800,7 @@ case "$ec:$result" in
   *:ok*) sum="exit code $ec after: $sum"; printf '  exit code %s\n' "$ec" | tee -a "$out/$role.out.raw" ;;
 esac
 if [ -z "$sum" ]; then                             # it died without a word: stderr has the reason
-  why=$(plain < "$out/$role.err" | grep -v -e '^ *$' -e '^Reading additional input' | tail -n 5)
+  why=$(plain < "$out/$role.err" | grep -v -e '^ *$' -e '^Reading additional input' -e '^See log: ' | tail -n 5)
   [ -z "$why" ] || printf '%s\n' "$why" | sed 's/^/  /' | tee -a "$out/$role.out.raw"
   sum=$(printf '%s\n' "$why" | tail -n 1)
   [ -n "$sum" ] || sum="the worker stopped before it was finished"
