@@ -79,7 +79,7 @@ def changed($old; $new):
 #   {k: "say", text}                  a whole message        {k: "chunk", text}   a piece of one
 #   {k: "start", id, verb, label}     a step begins; "all": the command, uncut; "did": what an
 #                                     edit will have done, {file, add, del}; "ago": seconds since then
-#   {k: "end", id, ok, word, why, file, add, del}            ... and ends
+#   {k: "end", id, ok, word, why, file, add, del}            ... and ends; "doubt": it only looks failed
 #   {k: "busy"} {k: "idle"}           something runs, but the CLI says what only afterwards
 #   {k: "step", verb, label, word, ok, file}                 a step that is already over
 #   {k: "note", text, bad}            worth a dim line; bad: the reason, if nothing follows
@@ -254,8 +254,20 @@ def reasonix:
       (if .is_error then {k: "note", text: "the run failed", bad: true} else {k: "done"} end)
     else empty end;
 
+def kimi:
+  if .role == "assistant" then
+    (.content | said | select(test("\\S")) | {k: "say", text: .}),
+    (.tool_calls // [] | .[] | begun(.id; .function.name; .function.arguments | args))
+  elif .role == "tool" then
+    (.content | said) as $out | ($out | code) as $code
+    | ended(.tool_call_id; ($code // 0) == 0; $code; $out)
+      # it does not say whether a tool failed, unless a command did
+      + {doubt: (($out | length) < 600 and ($out | test("does not exist|not found|^error|^failed|not allowed|denied"; "i")))}
+  elif .type == "session.resume_hint" then {k: "done"}
+  else empty end;
+
 def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif $cli == "agy" then agy
-  elif $cli == "opencode" then opencode elif $cli == "pi" then pi elif $cli == "reasonix" then reasonix else empty end;
+  elif $cli == "opencode" then opencode elif $cli == "pi" then pi elif $cli == "reasonix" then reasonix elif $cli == "kimi" then kimi else empty end;
 
 # What it did since its last message. Work with no word after it is an unfinished run:
 # "Now I will run the tests", the tests, the end. It must not pass for an answer. A
@@ -286,7 +298,7 @@ def tracked($e):
      elif ($e.verb | among(["edit", "write", "del"])) then if $e.ok != false and ($e | outdates) then .edits += 1 else . end
      elif ($e.all // "" | test("(^|[ ;&])(sed|perl) +-[a-z]*i|apply_patch")) then .edits += 1 else . end)
     | if $e.verb == "run" and $e.id then .shell[$e.id] = ($e.all // $e.label) else . end
-  elif $e.k == "end" and .editing[$e.id] != null then .editing[$e.id] as $counts | .editing |= del(.[$e.id]) | if $counts and $e.ok then .edits += 1 else . end
+  elif $e.k == "end" and .editing[$e.id] != null then .editing[$e.id] as $counts | .editing |= del(.[$e.id]) | if $counts and $e.ok and ($e.doubt | not) then .edits += 1 else . end
   elif $e.k == "end" and .shell[$e.id] then
     (.shell[$e.id] | try check catch null) as $c | .shell |= del(.[$e.id])
     | if $c then .checks[$c.name] = {how: (if $c.sure | not then ", result not known" elif $e.ok then " ok" else " FAILED" end), edits} else . end
@@ -353,7 +365,7 @@ def begin($e):
 
 def finish($end):
   .running[$end.id] as $r
-  | ($end | if .ok then . + ($r.did // {}) else . end) as $e
+  | ($end | if .doubt and $r.verb != "run" then .ok = false | .word = "failed" elif .ok then . + ($r.did // {}) else . end) as $e
   | if .running[$e.id] == null and ($e.label // "") == "" then . else      # it never began here
   (.running[$e.id] // {verb: $e.verb, label: ($e.label // "" | cut(room)), since: .t}) as $r
   | .running |= del(.[$e.id])
