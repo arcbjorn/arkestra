@@ -423,15 +423,15 @@ ROLES (fixed priority, give any subset; unused are skipped):
   git     Git Operator  pi        git operations (small/fast)
 Panes and results show the full name. Commands take both (git-operator).
 
-OVERRIDE a role's model for this session (else the saved/CLI default):
-  @ coding arch --coding opencode/claude-opus-4-8 --arch gpt-5.5
+OVERRIDE a role's model for this session:
+  @ coding arch --coding <model> --arch <model>
 
 SET a persistent per-role default (picker lists the CLI's real models):
   @ set coding        # then pick from the list; saved to agents.conf
   @ set coding claude sonnet   # the same without the list
   @ set all claude sonnet      # every role: enough to start with one CLI
   @ set coding --effort low    # low, medium, high, xhigh; default = as the CLI is set up
-  @ set coding --fallback codex gpt-6.3-astra --effort high
+  @ set coding --fallback codex <model> --effort high
                                # gets the task if a login, a limit or the service of the
                                # first fails; call it again for more; "none" removes all
 
@@ -3459,9 +3459,9 @@ cmd_model() {
   # Supported shapes:
   #   model
   #   model coding
-  #   model coding opencode/gpt-5.5
+  #   model coding <model>
   #   model coding opencode
-  #   model coding opencode gpt-5.5
+  #   model coding opencode <model>
   local harness model pane current_harness current_model
   pane=$(printf '%s' "$line" | sed -E 's/.*pane=([^ ]+).*/\1/')
   current_harness=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
