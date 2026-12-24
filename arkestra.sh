@@ -511,9 +511,8 @@ ask_ahead() {  # <roles>
 # bash 3.2: no associative arrays, so the dispatch key is a "$harness:$facet"
 # case. Facets that need multi-line logic call a helper defined below.
 
-# The harnesses arkestra can run a WORKER on. claude is deliberately absent: it
-# orchestrates (pane 0) and is never dispatched to.
-ALL_HARNESSES="codex opencode pi agy dsh grok kimi"
+# The harnesses arkestra can run a WORKER on. codex and claude can lead the team as well.
+ALL_HARNESSES="codex opencode pi agy dsh grok kimi claude"
 
 harness_spec() {
   local h="$1" facet="$2" m="${3:-}" t="${4:-}"
@@ -615,6 +614,17 @@ harness_spec() {
   kimi:worker)  echo "$(fence .kimi-code "$m" "$t")kimi -p $t -m $m" ;;
   kimi:events)  echo "$(fence .kimi-code "$m" "$t")kimi --output-format stream-json -p $t -m $m" ;;
   kimi:install) echo "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash  (any role; then /login)" ;;
+
+  # ---- claude ------------------------------------------------------------
+  # Its command line has no list of models. These names always stand for the newest one
+  # of a kind; a full id can be typed.
+  claude:models)  ! command -v claude >/dev/null 2>&1 || printf 'opus\nsonnet\nhaiku\nfable\n' ;;
+  claude:default) claude_default ;;
+  claude:valid)   command -v claude >/dev/null 2>&1 ;;        # it takes any label
+  claude:worker)  claude_run "$m" "$t" ;;
+  claude:events)  claude_run "$m" "$t" " --output-format stream-json --verbose" ;;
+  claude:effort)  echo "--effort $m" ;;
+  claude:install) echo "curl -fsSL https://claude.ai/install.sh | bash  (the lead, or any role)" ;;
 
   # ---- unknown harness ---------------------------------------------------
   # Not in ALL_HARNESSES: best-effort so a user-typed CLI still does something
@@ -818,6 +828,30 @@ opencode_flags() {
 dsh_run() {  # <model> <task> [<more options>]
   printf 'ARKESTRA_DSH_MODEL=%s ARKESTRA_DSH_EFFORT=%s %sdsh headless --patch %s --permission-mode danger-full-access%s -- %s\n' \
     "$1" "$(effort_flag dsh "$1" | tr -d ' ')" "$(fence .dsh "$1" "$2")" "$(shquote "$(self_dir)/dsh.yml")" "${3:-}" "$2"
+}
+
+# claude_run <model> <task> [<more options>] — with "auto" a second model judges what is safe
+# to run. What it would ask about is refused, and Claude is told that nobody can answer.
+#   - No MCP servers: they include the mail, calendar and files that somebody connected to
+#     their Claude account.
+#   - Nothing in the background: the run would end before it does. arkestra has limits of
+#     its own, so a command may take longer than Claude's two minutes.
+#   - No saved session, so that old ones can stay closed to it (see PRIVATE).
+claude_run() {
+  local none="" box f
+  case "$(claude --help 2>/dev/null </dev/null || true)" in *--permission-prompts*) none=" --permission-prompts none" ;; esac
+  # Claude's own sandbox does not start inside another, and then no command would run at all
+  box=$(fence .claude/.credentials.json "$1" "$2")
+  for f in "$HOME/.claude/settings.json" .claude/settings.json .claude/settings.local.json; do
+    if [ -f "$f" ] && tr -d ' \t\r\n' < "$f" | grep -q '"sandbox":{.*"enabled":true'; then box=""; fi
+  done
+  printf 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 BASH_DEFAULT_TIMEOUT_MS=600000 %sclaude -p --model %s --permission-mode auto%s%s --strict-mcp-config --no-session-persistence%s -- %s\n' \
+    "$box" "$1" "$none" "$(effort_flag claude)" "${3:-}" "$2"
+}
+# "default" is a name that Claude knows: what the account is set to
+claude_default() {
+  local m; m=$(sed -E -n 's/^[[:space:]]*"model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$HOME/.claude/settings.json" 2>/dev/null | head -1)
+  echo "${m:-default}"
 }
 
 # agy stores no user default, but logs the selected model label on each run.
