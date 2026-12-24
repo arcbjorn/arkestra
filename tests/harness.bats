@@ -291,6 +291,28 @@ danger-full-access
   [[ "$(worker_cmd dsh opencode-go/m t)" != *DSH_GO* ]] || false
 }
 
+# ---------------------------------------------------------------------------
+# is it the service, or the task?
+# ---------------------------------------------------------------------------
+
+@test "the reason in stderr is the error, not the call stack after it" {
+  source_arkestra
+  run eval 'no_stack | reason' <<'EOF'
+Working...
+13553 |           return false;
+13554 |         throw new Br(`No API key found for ${m.provider}.
+                            ^
+error: No API key found for opencode-go.
+
+Use /login, set an API key environment variable, or create agent.db
+      at #eo (/$bunfs/root/cli.js:13554:21)
+      at async #di (/$bunfs/root/cli.js:8589:28)
+EOF
+  [ "$output" = "error: No API key found for opencode-go." ] || { echo "$output"; false; }
+  run eval 'no_stack | reason' <<< $'it began\nand then the wifi was gone\n\nSee log: /x'
+  [ "$output" = "and then the wifi was gone" ] || { echo "$output"; false; }
+}
+
 @test "a role that is still on reasonix is told what to use instead" {
   stub_cli reasonix ':'
   source_arkestra
