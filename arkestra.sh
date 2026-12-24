@@ -219,7 +219,11 @@ effort_for() {
   local e=""
   [ ! -f "$CONF" ] || e=$(awk -v r="$1" '$1=="effort" && $2==r{print $3; exit}' "$CONF")
   [ -n "$e" ] || [ "$1" != git ] || e=low
-  case "$e" in low|medium|high) echo "$e" ;; esac
+  if is_effort "$e"; then echo "$e"; fi
+}
+EFFORTS="low, medium, high or xhigh"
+is_effort() {
+  case "$1" in low|medium|high|xhigh) return 0 ;; *) return 1 ;; esac
 }
 # write/replace a role's harness+model in agents.conf
 conf_set() {
@@ -409,7 +413,7 @@ OTHER COMMANDS:
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
       --wait                    block until the result is there, and print it
       --check "<command>"       run this afterwards; if it fails, so has the task
-      --effort low|medium|high  how hard the model should think
+      --effort low|medium|high|xhigh   how hard the model should think
   @ wait [--any] [<role>...]  (block until these roles have a result, or
                                          all that work; --any: until the first one.
                                          Prints what came of it, a reader's answer
@@ -500,8 +504,8 @@ ask_ahead() {  # <roles>
 #   events   the worker command again, with that report switched on. The pane then
 #            shows steps (see "the step view" below). Needs a translator of the same
 #            name in render.jq.
-#   effort   the flag that sets how hard the model thinks. Runs with $2 = low, medium
-#            or high. Empty if the CLI has no such flag.
+#   effort   the flag that sets how hard the model thinks. Runs with $2 = low, medium,
+#            high or xhigh. Empty if the CLI has no such flag.
 #   thinks   "aloud" if the events also stream the model's thinking. Only then does a
 #            short silence mean that something is wrong.
 #
@@ -575,7 +579,7 @@ harness_spec() {
   # its own sandbox would close the caches that npm or go build in, so it gets ours
   dsh:worker)  dsh_run "$m" "$t" ;;
   dsh:events)  dsh_run "$m" "$t" " --json" ;;
-  dsh:effort)  if [ "$m" = medium ]; then echo high; else echo "$m"; fi ;;
+  dsh:effort)  case "$m" in medium) echo high ;; xhigh) echo max ;; *) echo "$m" ;; esac ;;
   dsh:install) echo "npm i -g @deepseek-ai/dsh  (any role; then DEEPSEEK_API_KEY=... in ~/.dsh/.env)" ;;
 
   # ---- reasonix: gone ----------------------------------------------------
@@ -2293,13 +2297,13 @@ cmd_dispatch() {
       --wait)   waits=1 ;;
       --check)  shift; CHECK="${1:-}"; [ -n "$CHECK" ] || die "--check needs a command" ;;
       --effort) shift; effort="${1:-}"
-                case "$effort" in low|medium|high) : ;; *) die "--effort is low, medium or high" ;; esac ;;
+                is_effort "$effort" || die "--effort is $EFFORTS" ;;
       *) if [ -n "$role" ]; then task="$task${task:+ }$1"
          else case "$1" in -*) die "dispatch: unknown option '$1'" ;; esac; role="$1"; fi ;;
     esac
     [ "$#" -eq 0 ] || shift
   done
-  [ -n "$role" ] && [ -n "$task" ] || die "dispatch [--wait] [--check \"<command>\"] [--effort low|medium|high] <role> \"<task>\""
+  [ -n "$role" ] && [ -n "$task" ] || die "dispatch [--wait] [--check \"<command>\"] [--effort low|medium|high|xhigh] <role> \"<task>\""
   role=$(role_id "$role")
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   local out="$repo/.agent-out"
