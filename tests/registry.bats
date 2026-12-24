@@ -375,6 +375,28 @@ FACETS="models default valid worker install"
   run hang_verdict impl "$out" 600 0 "$((size - 1))"; [ "$status" -ne 0 ]
 }
 
+@test "a role is known by its short and by its full name" {
+  source_arkestra
+  local r
+  for r in $PRIORITY; do
+    [ "$(role_name "$r")" != "$r" ] || { echo "no full name: $r"; false; }
+    [ "$(role_id "$r")" = "$r" ]
+    [ "$(role_id "$(role_name "$r")")" = "$r" ] || { echo "$r is not found by its full name"; false; }
+    is_role "$r"
+  done
+  [ "$(role_id GIT-operator)" = git ]
+  [ "$(role_id nobody)" = nobody ]
+  for r in nobody "" "arch coding" "*" Architect; do if is_role "$r"; then echo "a role? $r"; false; fi; done
+}
+
+@test "every CLI has a name for the top of its pane" {
+  source_arkestra
+  local h
+  for h in claude $ALL_HARNESSES; do [ "$(cli_name "$h")" != "$h" ] || { echo "$h"; false; }; done
+  [ "$(pane_name arch codex)" = "Architect · Codex" ]
+  [ "$(tab_name Orchestrator arch git)" = "Orchestrator + Architect + Git Operator" ]
+}
+
 @test "the log adds up tokens and times, however narrow the pane was" {
   source_arkestra
   local out="$FAKE_HOME/out" n
