@@ -375,6 +375,18 @@ FACETS="models default valid worker install"
   run hang_verdict impl "$out" 600 0 "$((size - 1))"; [ "$status" -ne 0 ]
 }
 
+@test "the log adds up tokens and times, however narrow the pane was" {
+  source_arkestra
+  local out="$FAKE_HOME/out" n
+  for n in 1 2; do
+    mkdir -p "$out/log/$n"; echo "task $n" > "$out/log/$n/task"; echo "$((n * 14600))" > "$out/log/$n/tokens"
+    printf '%s\n' impl codex m low 1000 12:00 > "$out/log/$n/who"; echo $((1000 + n * 60)) > "$out/log/$n/ended"
+    printf '0\nfine\n' > "$out/log/$n/done"; printf '  DONE  8s\n  3 commands · 14k\n  tokens\n' > "$out/log/$n/out"
+  done
+  run runs "$out" total
+  [[ "$output" == *"2 tasks: 2 done · 3m 0s of work · 44k tokens"* ]] || { echo "$output"; false; }
+}
+
 @test "a CLI with events has a translator, and the other way round" {
   source_arkestra
   local h t
