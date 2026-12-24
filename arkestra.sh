@@ -315,9 +315,9 @@ OTHER COMMANDS:
                                          prompts for omitted role / harness / model;
                                          uses it; orchestrator keeps its context).
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
-  @ wait <role>               (block until the role's .done; print
-                                         exit code + summary. orchestrator's only
-                                         move after dispatch — no polling.
+  @ wait <role>               (block until the role has a result; print
+                                         exit code + summary. A Claude orchestrator
+                                         gets it by itself, and need not wait.
                                          exit 75, Rex only: the worker is asking
                                          something; answer in its pane, wait again.)
   @ stop [--all] [--current] [--keep-out] [--yes]
@@ -1278,14 +1278,12 @@ EOF
   # From here the old run is history. Name the new pane first, so the old run's
   # supervisor sees it was replaced and does not report its pane as closed.
   printf '%s\n' "$new" > "$out/.block-$role"
-  rm -f "${out:?}/$role.done" "${out:?}/$role.out" "${out:?}/$role.blocked"
+  rm -f "${out:?}/$role.done" "${out:?}/$role.out" "${out:?}/$role.blocked" "${out:?}/.waker-$role"
   panes_update "$role" "$new" - - "$out/PANES.md"
   [ -z "$old" ] || rex_cli block close -s "$REX_SES" "$old" >/dev/null 2>&1 || true
   rex_start_supervisor "$role" "$new" "$out"
 
-  limits "$role" "$out"
-  printf "${GREEN}dispatched${NC} %s -> Rex  ${GRAY}(then: %s wait %s; hung after %ss of silence)${NC}\n" \
-    "$role" "$INVOKE" "$role" "$L_STALL"
+  say_dispatched "$role" Rex "$out"
 }
 
 rex_start_supervisor() {  # role  pane  out
@@ -1401,7 +1399,7 @@ supervisor_alive() {
   local args
   [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
   args=$(ps -o args= -p "$1" 2>/dev/null) || return 0      # cannot tell: believe it
-  case "$args" in ""|*dispatch*|*wait*) return 0 ;; *) return 1 ;; esac
+  case "$args" in ""|*dispatch*|*wait*|*wake*) return 0 ;; *) return 1 ;; esac
 }
 
 # rex_wait <role> <out> — block until .done exists. Returns 75 instead if the
@@ -1430,7 +1428,12 @@ rex_wait() {
       if [ -f "$b" ] && [ ! -f "$d" ]; then
         why=$(cat "$b" 2>/dev/null || true)
         printf "${YELLOW}? %s IS WAITING FOR A HUMAN${NC}  %s\n" "$role" "$why" >&2
-        printf "  ${YELLOW}↳ It is alive, not failed. Tell the user to answer it in the %s pane, then run: %s wait %s${NC}\n" "$role" "$INVOKE" "$role" >&2
+        if wakes_lead "$out"; then
+          printf '%s\n' "$why" > "$out/.wake-$role"       # the hook goes on from here
+          printf "  ${YELLOW}↳ It is alive, not failed. Tell the user to answer it in the %s pane, and end your turn: its result will come to you by itself.${NC}\n" "$role" >&2
+        else
+          printf "  ${YELLOW}↳ It is alive, not failed. Tell the user to answer it in the %s pane, then run: %s wait %s${NC}\n" "$role" "$INVOKE" "$role" >&2
+        fi
         return 75
       fi
       continue
@@ -1575,7 +1578,7 @@ launch() {
   # stand down instead of reporting into the new team's files.
   local r
   for r in $PRIORITY; do rm -f "${out:?}/.block-$r" "${out:?}/.sup-$r" "${out:?}/$r.blocked"; done
-  rm -f "${out:?}/REX"
+  rm -f "${out:?}/REX" "${out:?}/.wakes" "${out:?}"/.wake-* "${out:?}"/.waker-* "${out:?}"/.waiter-*
   if [ "$MUX" = rex ]; then launch_rex "$roles" "$repo" "$ws" "$orch_cmd"; return; fi
 
   # SESSION is already a unique name (resolve_session); do NOT kill siblings.
@@ -1634,12 +1637,38 @@ launch() {
   printf "  ${GRAY}·${NC} switch   ${DIM}Option+Tab${NC}   ${GRAY}·${NC} zoom ${DIM}Ctrl-b z${NC}   ${GRAY}·${NC} stop ${DIM}%s stop${NC}\n" "$INVOKE" >&2
 }
 
-# lead_settings <roles> <out> — settings for the Claude lead, on top of the user's own.
-# Claude Code ends a command after 2 minutes unless the model asks for more, 10 at most.
-# `wait` may take as long as the worker does.
+# lead_settings <roles> <out> — settings for the Claude lead, on top of the user's own:
+#   env     Claude Code ends a command after 2 minutes unless the model asks for more, 10
+#           at most. `wait` may take as long as the worker does.
+#   hooks   the wake-up. After every command and at the end of every turn, one hook per
+#           role looks whether that role has a new task (.wake-<role>). If so it stays,
+#           in the background, and brings the result: with asyncRewake, exit code 2 hands
+#           the hook's stderr to Claude, and wakes it if it is idle. See cmd_wake.
+#           SessionStart leaves a mark, because hooks can be switched off: without it
+#           `dispatch` tells the lead to call `wait`.
 lead_settings() {
-  cat > "$2/lead.json" <<'EOF'
-{"env": {"BASH_DEFAULT_TIMEOUT_MS": "3600000", "BASH_MAX_TIMEOUT_MS": "3600000"}}
+  local out="$2" r hooks="" cmd
+  {
+    printf '#!/usr/bin/env bash\nout=%s\n' "$(shquote "$out")"
+    # the usual case, many times an hour: nothing to do, and nothing loaded for it
+    printf '[ -f "$out/.wake-$1" ] || exit 0\n'
+    printf 'cd "${out%%/*}" && ARKESTRA_INVOKE=%s exec bash %s wake "$1"\n' \
+      "$(shquote "$INVOKE")" "$(shquote "$(self_dir)/arkestra.sh")"
+  } > "$out/.wake.sh"
+  json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"; }
+  for r in $1; do
+    cmd=$(json_str "bash $(shquote "$out/.wake.sh") $r")
+    hooks="$hooks${hooks:+, }{\"type\": \"command\", \"command\": $cmd, \"asyncRewake\": true, \"timeout\": 86400}"
+  done
+  cat > "$out/lead.json" <<EOF
+{
+  "env": {"BASH_DEFAULT_TIMEOUT_MS": "3600000", "BASH_MAX_TIMEOUT_MS": "3600000"},
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": $(json_str "touch $(shquote "$out/.wakes")")}]}],
+    "PostToolUse": [{"matcher": "Bash", "hooks": [$hooks]}],
+    "Stop": [{"hooks": [$hooks]}]
+  }
+}
 EOF
 }
 
@@ -1688,6 +1717,12 @@ cmd_dispatch() {
   pane=$(echo "$line"    | sed -E 's/.*pane=([^ ]+).*/\1/')
   harness=$(echo "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
   model=$(echo "$line"   | sed -E 's/.*model=(.+)$/\1/')   # model is last; may contain spaces
+  # Two writers in one tree ruin each other's work. A lead that is woken, not blocked, is
+  # free to start one too early.
+  if in_lead && writes "$role"; then
+    local w; w=$(writer_at_work "$role" "$out")
+    [ -z "$w" ] || die "'$w' is still working on the shared files — nothing dispatched, as '$role' would write there too; dispatch again once '$w' has its result"
+  fi
   # committing and pushing takes the user's keys and logins
   if [ "$role" = git ]; then local ARKESTRA_PRIVATE=show; fi
   case "$pane" in block:*) rex_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out"; return ;; esac
@@ -1708,7 +1743,7 @@ cmd_dispatch() {
   local mark="$out/.current-$role" run view="" cmd
   run="$$-$(date +%s)"
   echo "$run" > "$mark"; echo "$pane_pid" > "$out/.pid-$role"
-  rm -f "$out/$role.done" "$out/$role.out"
+  rm -f "$out/$role.done" "$out/$role.out" "$out/.waker-$role"
   if has_view "$harness"; then view=1; new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
 
   # The run's program. The pane is sent only its name: a terminal takes in no more than
@@ -1758,9 +1793,28 @@ EOF
   tmux send-keys -t "$pane" "clear; bash $(shquote "$out/.run-$role.sh")" Enter
   tmux_start_supervisor "$role" "$pane" "$run" "$out"
 
-  limits "$role" "$out"
-  printf "${GREEN}dispatched${NC} %s -> %s  ${GRAY}(then: %s wait %s; hung after %ss of silence)${NC}\n" \
-    "$role" "$pane" "$INVOKE" "$role" "$L_STALL"
+  say_dispatched "$role" "$pane" "$out"
+}
+
+writes() { case "$1" in coding|impl|git) return 0 ;; *) return 1 ;; esac; }
+# writer_at_work <role> <out> — another role that writes and has no result yet
+writer_at_work() {
+  local r
+  for r in $PRIORITY; do
+    if [ "$r" != "$1" ] && writes "$r" && [ ! -f "$2/$r.done" ] \
+       && { [ -f "$2/.current-$r" ] || [ -f "$2/.block-$r" ]; }; then echo "$r"; return 0; fi
+  done
+}
+
+# say_dispatched <role> <where> <out> — and what the lead has to do next
+say_dispatched() {
+  local next="then: $INVOKE wait $1"
+  if wakes_lead "$3"; then
+    : > "$3/.wake-$1"
+    next="its result will come to you by itself: end your turn, do not wait"
+  fi
+  limits "$1" "$3"
+  printf "${GREEN}dispatched${NC} %s -> %s  ${GRAY}(%s; hung after %ss of silence)${NC}\n" "$1" "$2" "$next" "$L_STALL"
 }
 
 # pane_busy <pid> — does something run in front of this shell? If ps cannot tell, no.
@@ -1922,17 +1976,59 @@ cmd_wait() {
   local role="${1:-}"
   [ -n "$role" ] || die "wait <role>"
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  local d="$repo/.agent-out/$role.done"
+  local out="$repo/.agent-out" rc=0
   # PANES.md confirms the role is on this team; otherwise there's nothing to wait on.
-  awk -v r="$role" '$1==r{f=1} END{exit !f}' "$repo/.agent-out/PANES.md" 2>/dev/null \
+  awk -v r="$role" '$1==r{f=1} END{exit !f}' "$out/PANES.md" 2>/dev/null \
     || die "role '$role' not on the running team (no $role line in PANES.md)"
-  # Block in this subprocess — NOT in the orchestrator's context. The watchdog
-  # writes a 124 sentinel if the worker hangs, so this is bounded.
-  if grep -q "^$role .*pane=block:" "$repo/.agent-out/PANES.md"; then
-    rex_wait "$role" "$repo/.agent-out" || return $?
-  else
-    tmux_wait "$role" "$repo/.agent-out"
-  fi
+  # While the lead waits, the hook keeps quiet; what `wait` has reported is old news.
+  if wakes_lead "$out"; then echo "$$" > "$out/.waiter-$role"; fi
+  await_result "$role" "$out" || return $?
+  if wakes_lead "$out"; then rm -f "$out/.wake-$role" "$out/.waker-$role" "$out/.waiter-$role"; fi
+  show_result "$role" "$out" || rc=$?
+  return "$rc"
+}
+
+# wakes_lead <out> — does a result come to the lead by itself? Only to a Claude lead, and
+# only if its hooks run.
+wakes_lead() { [ "${ARKESTRA_ORCH:-}" = claude ] && [ -f "$1/.wakes" ]; }
+
+# cmd_wake <role> — not a command for people: the Claude lead's hooks run it (see
+# lead_settings). Waits for the role's result in the background and hands it over.
+#   .wake-<role>    there is something to wait for. Holds the question that the lead has
+#                   been told about already, if its worker is waiting for a human
+#   .waker-<role>   pid of the watcher whose word counts; gone once the lead knows
+#   .waiter-<role>  pid of a `wait` that the lead runs itself
+# Exit code 2 wakes the lead; anything else is silent.
+cmd_wake() {
+  local role="${1:-}" out told text rc=0
+  out="$(git rev-parse --show-toplevel 2>/dev/null)/.agent-out"
+  # several hooks may look at once; whoever gets to rename the file is the one
+  mv "$out/.wake-$role" "$out/.wake-$role.$$" 2>/dev/null || return 0
+  told=$(cat "$out/.wake-$role.$$"); rm -f "$out/.wake-$role.$$"
+  echo "$$" > "$out/.waker-$role"
+  while [ -n "$told" ] && [ ! -f "$out/$role.done" ] && [ "$(cat "$out/$role.blocked" 2>/dev/null)" = "$told" ]; do sleep 1; done
+
+  text=$(await_result "$role" "$out" 2>&1) || rc=$?
+  if [ "$rc" != 0 ] && [ "$rc" != 75 ]; then return 0; fi                    # the team was stopped
+  if [ "$(cat "$out/.waker-$role" 2>/dev/null)" != "$$" ]; then return 0; fi     # already known, or replaced
+  if supervisor_alive "$(cat "$out/.waiter-$role" 2>/dev/null || true)"; then return 0; fi
+  rm -f "$out/.waker-$role"
+  if [ "$rc" = 0 ]; then text=$(show_result "$role" "$out" 2>&1) || true; fi
+  printf '%s\n' "$text" | sed "s/$(printf '\033')\[[0-9;]*m//g" >&2
+  return 2
+}
+
+# await_result <role> <out> — block until it is there, or return 75: waits for a human.
+# Block in this subprocess — NOT in the orchestrator's context. The watchdog writes a 124
+# sentinel if the worker hangs, so this is bounded.
+await_result() {
+  if grep -q "^$1 .*pane=block:" "$2/PANES.md"; then rex_wait "$1" "$2"
+  else tmux_wait "$1" "$2"; fi
+}
+
+# show_result <role> <out> — tell it in two lines, and return the worker's exit code
+show_result() {
+  local role="$1" d="$2/$1.done"
   local ec sum
   ec=$(sed -n '1p' "$d"); sum=$(sed -n '2p' "$d")
   case "$ec" in
@@ -2549,6 +2645,7 @@ main() {
     set) shift; cmd_set "$@"; exit 0 ;;
     dispatch) shift; cmd_dispatch "$@"; exit 0 ;;
     wait) shift; cmd_wait "$@" && exit 0; exit $? ;;
+    wake) shift; cmd_wake "$@" && exit 0; exit $? ;;
     model) shift; cmd_model "$@"; exit 0 ;;
     stop) shift; cmd_stop "$@"; exit 0 ;;
     sessions|ls|attach) shift; cmd_sessions "$@"; exit 0 ;;
