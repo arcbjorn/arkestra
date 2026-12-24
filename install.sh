@@ -4,7 +4,7 @@
 #
 # arkestra itself is a single POSIX-ish bash script; "install" means: confirm
 # the runtime deps are present and offer to install the ones a package manager
-# can provide. The agent CLIs (claude/codex/opencode/pi/agy/dsh/grok/kimi) are installed
+# can provide. The agent CLIs (claude/codex/opencode/pi/omp/agy/dsh/grok/kimi) are installed
 # out-of-band (npm/curl per their own docs) -- we only check + point you at them.
 #
 # bash 3.2 safe (macOS default bash). No associative arrays, no `\s`, no GNU-isms.
