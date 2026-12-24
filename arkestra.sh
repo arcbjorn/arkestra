@@ -1510,6 +1510,10 @@ EOF
   [ -n "$TEAM" ] || blocked=1
   if [ "$blocked" -eq 1 ]; then
     printf "\n  ${RED}✗ blocked${NC} ${DIM}— fix the model(s) above, then rerun. nothing launched.${NC}\n" >&2
+    if [ -z "$TEAM" ] && [ "$ANY_TEAM" = 1 ]; then      # a newcomer with nothing but the lead's CLI
+      local lead_model=sonnet; [ "$ORCH" != codex ] || lead_model=$(default_for codex)
+      printf "    To give every role to %s: ${B}%s set all %s %s${NC}\n" "$ORCH" "$INVOKE" "$ORCH" "${lead_model:-<model>}" >&2
+    fi
     return 1
   fi
   printf "\n" >&2
