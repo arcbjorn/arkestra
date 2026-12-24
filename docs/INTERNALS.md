@@ -126,6 +126,9 @@ What is special about some CLIs:
 - **Kimi** reports errors only on stderr, and not that a command failed other than in its output.
 - **dsh** reports a message or a thought only when it is complete, but every tool when it
   starts. It gives no cost.
+- **Claude** also reports the steps of its sub-agents (`parent_tool_use_id`). They are shown,
+  but their words are not the worker's answer. Its price is left out, since most people have
+  a plan and do not pay per token.
 - **Grok** ends a run as `cancelled` if it wanted to ask about a command. What it was is only
   on stderr, so that line becomes the reason.
 
