@@ -358,6 +358,17 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [ "$(grep -c '^coding' "$conf")" = 1 ]
 }
 
+@test "settings that are a link stay one" {
+  mkdir -p "$HOME/dotfiles" "$HOME/.config/arkestra"; echo '# mine' > "$HOME/dotfiles/agents.conf"
+  ln -s "$HOME/dotfiles/agents.conf" "$HOME/.config/arkestra/agents.conf"
+  run bash "$ARKESTRA" set impl --effort high
+  [ "$status" -eq 0 ]
+  [ -L "$HOME/.config/arkestra/agents.conf" ]
+  [ "$(cat "$HOME/dotfiles/agents.conf")" = "# mine
+effort impl high" ]
+  [ "$(ls "$HOME/.config/arkestra")" = agents.conf ]
+}
+
 @test "set refuses a role that does not exist" {
   run ark set designer </dev/null
   [ "$status" -ne 0 ]
