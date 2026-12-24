@@ -57,7 +57,7 @@ You need:
 - **a lead**: `claude` or `codex`
 - **a CLI for each role you use**, logged in ([list](#clis-used)). Any role can use any
   of them (`arkestra set <role>`), so one is enough to start.
-- `jq`, to see what Codex, Grok and agy are doing [step by step](#what-a-worker-pane-shows).
+- `jq`, to see what the workers are doing [step by step](#what-a-worker-pane-shows).
   Recent macOS versions include it; without it you get those CLIs' own output.
 - `gum`, if you like nicer prompts. Without it they are plain text.
 
@@ -150,7 +150,7 @@ are told from work, and what differs between Rex and tmux.
 
 ## What a worker pane shows
 
-Codex, Grok and agy report their work as events, and arkestra turns those into one line
+The agent CLIs can report their work as events, and arkestra turns those into one line
 per step: when, what, and how it went. A step appears when it starts, so you can see what
 a quiet worker is busy with, and after ten seconds a clock runs beside it.
 
@@ -175,8 +175,9 @@ a quiet worker is busy with, and after ten seconds a clock runs beside it.
 ```
 
 The output of a command is left out unless it fails. All of it is in
-`.agent-out/<role>.events.jsonl`. In Rex the current step is also on the worker's tab. The
-other CLIs show their own output, and `export ARKESTRA_VIEW=raw` brings that back for all.
+`.agent-out/<role>.events.jsonl`. In Rex the current step is also on the worker's tab.
+`export ARKESTRA_VIEW=raw` shows every CLI's own output instead. opencode names a step only
+when it is finished, so its long commands show up late.
 
 `arkestra status` tells the same in one line per role, wherever you are in the repo:
 
@@ -208,7 +209,7 @@ team to wherever it runs, and teams of both kinds can run at once. `sessions` an
 | exit code                   | reported by Rex                                  | written by the wrapper around the worker    |
 | `.out` (CLIs without steps) | the pane's text, as Rex holds it                 | a `script` recording, stripped of escapes   |
 | worker asks for permission  | **stays alive; answer it and it goes on**        | ended after 90s, reported                   |
-| hung worker                 | pane closed, which ends it even if it ignores signals | Ctrl-C, then the pane is restarted     |
+| hung worker                 | pane closed, and all that it started is ended    | Ctrl-C, then the same, and the pane is restarted if need be |
 | state at a glance           | working (and at what) / failed / asking, on the tab | only in the pane, or `arkestra status`   |
 | results for a Claude lead   | wake it, and so does a worker that asks something | wake it                                    |
 
@@ -316,6 +317,7 @@ arkestra [roles] [--<role> model] [--name <team>] [--mux rex|tmux] [--start]
 arkestra sessions [name]             # list running teams and go to one
 arkestra attach [name]               # alias for sessions
 arkestra status                      # what every worker does now, or how it ended
+arkestra ping [role...]              # ask roles for one word: do login and model work?
 arkestra set <role>                  # set harness + model for a role (saved)
 arkestra set <role> --effort low     # how hard it thinks: low, medium, high, default
 arkestra model [role] [[harness] model]   # hot-swap a LIVE worker's model
@@ -395,8 +397,9 @@ tmux server that is already running does not pass on what you set for one launch
 |------------------------|----------|-------------------------------------------------------------|
 | `ARKESTRA_MUX`         | `auto`   | `rex` or `tmux` uses only that one ([details](#rex-or-tmux)) |
 | `ARKESTRA_STALL`       | `90` or `600` | seconds of silence before a worker counts as hung: 90 for Grok, which streams its thinking, 600 for the others, which are silent while they think |
-| `ARKESTRA_COMMAND`     | `600`    | the same, while the worker runs a command (known for Codex, Grok and agy), and for the check |
+| `ARKESTRA_COMMAND`     | `600`    | the same, while the worker runs a command (known in the [step view](#what-a-worker-pane-shows)), and for the check |
 | `ARKESTRA_TIMEOUT`     | `300`    | seconds after which less silence is enough: half of `ARKESTRA_STALL`, if you set that or the worker is Grok. Never ends a worker that shows progress |
+| `ARKESTRA_PING`        | `60`     | seconds that `arkestra ping` waits for an answer             |
 | `ARKESTRA_VIEW`        | `steps`  | `raw` shows every CLI's own output ([details](#what-a-worker-pane-shows)) |
 | `ARKESTRA_PRIVATE`     | `hide`   | `show` lets Codex and Grok workers read keys, logins and histories ([details](#what-a-worker-can-read)) |
 | `ARKESTRA_HARD_STRICT` | `0`      | `1` ends a worker at the cap even if it is busy or asking    |
@@ -419,6 +422,10 @@ running, or is too old. Start it, or use `--mux rex` to insist.
 **"not available for …", nothing launched.** The CLI does not offer that model right
 now, or you are logged out of it. Pick another with `arkestra set <role>`, or log in
 and try again.
+
+**Every task of a role fails at once.** A CLI lists its models even if its key has expired.
+`arkestra ping` asks every role for one word, all at the same time, and shows the reason if
+one cannot answer. That costs a tiny request per CLI and model.
 
 **A worker is reported as hung, but it was working.** If the message names a command,
 that command took longer than 10 minutes without an end: raise `ARKESTRA_COMMAND`, or
