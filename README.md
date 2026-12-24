@@ -259,13 +259,17 @@ roles. If you have set up a sandbox in the settings of Codex or Grok, yours is u
 
 ## Roles
 
-| role   | default CLI | use case                      |
-|--------|-------------|-------------------------------|
-| arch   | codex       | architecture / second opinion |
-| coding | opencode    | complex coding                |
-| impl   | pi          | direct implementation         |
-| logs   | agy         | log / code investigation      |
-| git    | pi          | git operations                |
+| role     | on its pane  | default CLI | use case                      |
+|----------|--------------|-------------|-------------------------------|
+| `arch`   | Architect    | codex       | architecture / second opinion |
+| `coding` | Engineer     | opencode    | complex coding                |
+| `impl`   | Implementer  | pi          | direct implementation         |
+| `logs`   | Investigator | agy         | log / code investigation      |
+| `git`    | Git Operator | pi          | git operations                |
+
+Panes, tabs and results show the full name, so that is what you can call them when you talk
+to the lead: "ask the Architect". Commands take both, as in `arkestra dispatch architect`
+or `arkestra set git-operator`. Settings and file names use the short one.
 
 A harness is the agent CLI a role runs on. Any role can use any of them: codex,
 opencode, pi, agy, dsh, grok or kimi.
@@ -318,6 +322,9 @@ The orchestrator (pane 0) is untouched — its conversation survives.
 
 - **≤2 workers**: one window — orchestrator left, workers stacked right.
 - **>2 workers**: orchestrator + first worker in window 0, the rest 2-per-window.
+- Tabs are named after who is in them, as in `Engineer + Implementer`. In Rex every pane
+  also has its role and CLI on top, as in `Architect · Codex`; the lead's is called
+  `Arkestra Orchestrator · Claude`.
 - `arkestra sessions` / `arkestra attach [name]` lists the running teams and
   takes you to one.
 
