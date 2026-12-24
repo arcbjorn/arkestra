@@ -514,11 +514,12 @@ ask_ahead() {  # <roles>
   ANSWERS=$(mktemp -d "${TMPDIR:-/tmp}/arkestra.XXXXXX") || { ANSWERS=""; return 0; }
   trap 'rm -rf "${ANSWERS:-/nonexistent}"' EXIT
   for r in $1; do
-    h=$(harness_for "$r")
-    case "$seen" in *" $h "*) continue ;; esac
-    seen="$seen$h "
-    ( default_for "$h"; valid_for "$h" x ) >/dev/null 2>&1 </dev/null &
-    ASKING="$ASKING $!"
+    for h in $(harness_for "$r") $(fallbacks_for "$r" | cut -d ' ' -f 1); do
+      case "$seen" in *" $h "*) continue ;; esac
+      seen="$seen$h "
+      ( default_for "$h"; valid_for "$h" x ) >/dev/null 2>&1 </dev/null &
+      ASKING="$ASKING $!"
+    done
   done
 }
 
@@ -1450,9 +1451,22 @@ probe() {
     if [ -n "$model" ]; then src="flag"
     elif model=$(conf_get "$r"); [ -n "$model" ]; then src="config"
     else model=$(default_for "$harness"); src="cli"; fi
-    if valid_for "$harness" "$model"; then
+    # The first that is there gets the role; what comes after it is only shown.
+    local first="$harness · $model" got="" more="" h own m
+    if valid_for "$harness" "$model"; then got=1; fi
+    while read -r h own m <&3; do
+      [ -n "$h" ] && [ "$h $m" != "$harness $model" ] || continue
+      if ! valid_for "$h" "$m"; then more="$more${more:+, }$h · $m (not available now)"
+      elif [ -z "$got" ] && [ "$src" != flag ]; then got=2; harness="$h"; model="$m"; src="fallback"; more=""
+      else more="$more${more:+, }$h · $m"; fi
+    done 3<<EOF
+$(fallbacks_for "$r")
+EOF
+    if [ -n "$got" ]; then
       printf "  ${GREEN}●${NC} ${B}%-12s${NC}  ${CYAN}%-9s${NC}  %-26s  ${DIM}%s${NC}\n" \
         "$(role_name "$r")" "$harness" "$model" "$src" >&2
+      [ "$got" = 1 ] || printf "    ${YELLOW}↳ in place of %s, which is not available now${NC}\n" "$first" >&2
+      [ -z "$more" ] || printf "    ${DIM}↳ then %s${NC}\n" "$more" >&2
       eval "RESOLVED_$r=\"\$model\""; eval "RESOLVED_H_$r=\"\$harness\""; TEAM="$TEAM${TEAM:+ }$r"
     else
       if ! command -v "$harness" >/dev/null 2>&1; then why="$harness is not installed: ${NC}$(install_hint_for "$harness")"
