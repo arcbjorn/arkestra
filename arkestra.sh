@@ -1499,26 +1499,26 @@ rex_load_team() {
   else REX_BIN=$(rex_find_bin) || die "the rex command is not on PATH"; fi
 }
 
-# rex_open <role> <workspace> <place> <anchor> [flags] -- <cmd...> — open a pane
-# and echo its id. place: right | below (split the anchor) or tab:<label>.
+# rex_open <name> <workspace> <place> <anchor> [flags] -- <cmd...> — open a pane with that
+# name on top, and echo its id. place: right | below (split the anchor) or tab:<label>.
 rex_open() {
-  local role="$1" ws="$2" place="$3" anchor="$4" made id; shift 4
+  local name="$1" ws="$2" place="$3" anchor="$4" made id; shift 4
   case "$place" in
     tab:*) made=$(rex_cli window new -s "$REX_SES" "${place#tab:}" --focus=false -c "$ws" --json "$@") || return 1
            id=$(printf '%s\n' "$made" | rex_first_block)
-           rex_cli block rename -s "$REX_SES" "$id" "$role" >/dev/null 2>&1 || true ;;
-    *)     made=$(rex_cli split -s "$REX_SES" -b "$anchor" --split="$place" --label "$role" \
+           rex_cli block rename -s "$REX_SES" "$id" "$name" >/dev/null 2>&1 || true ;;
+    *)     made=$(rex_cli split -s "$REX_SES" -b "$anchor" --split="$place" --label "$name" \
                     --focus=false -c "$ws" --json "$@") || return 1
            id=$(printf '%s\n' "$made" | rex_first_block) ;;
   esac
   [ -n "$id" ] && printf '%s' "$id"
 }
 
-# rex_open_idle <role> <out> <place> <anchor> — a pane showing the role's banner
+# rex_open_idle <role> <cli> <out> <place> <anchor> — a pane showing the role's banner
 # above a plain shell, same as an idle tmux worker.
 rex_open_idle() {
-  rex_open "$1" "${2%/.agent-out}" "$3" "$4" -- \
-    sh -c "cat $(shquote "$2/.banner-$1") 2>/dev/null; exec $(shquote "${SHELL:-/bin/sh}")"
+  rex_open "$(pane_name "$1" "$2")" "${3%/.agent-out}" "$4" "$5" -- \
+    sh -c "cat $(shquote "$3/.banner-$1") 2>/dev/null; exec $(shquote "${SHELL:-/bin/sh}")"
 }
 
 # launch_rex <roles> <repo> <workspace> <orch_cmd> — one Rex session per team.
@@ -1557,6 +1557,8 @@ launch_rex() {
   REX_SES=$(printf '%s\n' "$made" | json_field session_id)
   orch=$(printf '%s\n' "$made" | rex_first_block)
   [ -n "$REX_SES" ] && [ -n "$orch" ] || die "Rex returned no session or pane id"
+  # without a name of its own, Rex would show the one of the CLI
+  rex_cli block rename -s "$REX_SES" "$orch" "Arkestra Orchestrator · $(cli_name "$ORCH")" >/dev/null 2>&1 || true
   printf 'session=%s\nserver=%s\nbin=%s\n' "$REX_SES" "$REX_ENDPOINT" "$REX_BIN" > "$out/REX"
   # Rex sessions carry no metadata of ours, so remember what this one is for.
   # `stop` only ever touches sessions that have a file here.
@@ -1564,12 +1566,12 @@ launch_rex() {
   printf 'root=%s\nworkspace=%s\n' "$repo" "$ws" > "$REX_STATE/${REX_SES#session:}"
 
   rex_place() {  # role  place  anchor -> sets pane, records it in PANES.md
-    pane=$(rex_open_idle "$1" "$out" "$2" "$3") || {
+    eval "model=\${RESOLVED_$1}"; eval "harness=\${RESOLVED_H_$1}"
+    pane=$(rex_open_idle "$1" "$harness" "$out" "$2" "$3") || {
       rex_cli kill "$REX_SES" >/dev/null 2>&1 || true
       rm -f "${REX_STATE:?}/${REX_SES#session:}"
-      die "Rex could not open a pane for '$1' — nothing launched"
+      die "Rex could not open a pane for the $(role_name "$1") — nothing launched"
     }
-    eval "model=\${RESOLVED_$1}"; eval "harness=\${RESOLVED_H_$1}"
     printf '%-7s pane=%s  harness=%s  model=%s\n' "$1" "$pane" "$harness" "$model" >> "$out/PANES.md"
   }
   rex_place "$1" right "$orch"
@@ -1643,7 +1645,7 @@ is_shell_name() {
 # rex_dispatch <role> <pane> <harness> <model> <task> <out>
 rex_dispatch() {
   local role="$1" old="$2" harness="$3" model="$4" task="$5" out="$6"
-  local ws="${6%/.agent-out}" new cmd title view=""
+  local ws="${6%/.agent-out}" new cmd title view="" name; name=$(role_name "$role")
   rex_load_team "$out"
 
   # Look before touching anything: a dispatch that cannot run must leave the last
@@ -1706,10 +1708,10 @@ EOF
   # --interactive reads ~/.zshrc and friends, where API keys often live; a tmux
   # worker gets them from the interactive shell it is typed into.
   if [ -n "$old" ]; then
-    new=$(rex_open "$role" "$ws" below "$old" --keep-open --interactive -- bash "$out/.run-$role.sh")
+    new=$(rex_open "$(pane_name "$role" "$harness")" "$ws" below "$old" --keep-open --interactive -- bash "$out/.run-$role.sh")
   else
-    new=$(rex_open "$role" "$ws" "tab:$role" "" --keep-open --interactive -- bash "$out/.run-$role.sh")
-  fi || die "Rex could not open a pane for '$role' — nothing dispatched"
+    new=$(rex_open "$(pane_name "$role" "$harness")" "$ws" "tab:$name" "" --keep-open --interactive -- bash "$out/.run-$role.sh")
+  fi || die "Rex could not open a pane for the $name — nothing dispatched"
 
   # From here the old run is history. Name the new pane first, so the old run's
   # supervisor sees it was replaced and does not report its pane as closed.
@@ -1908,8 +1910,8 @@ rex_wait() {
   done
 }
 
-# rex_refresh_banner <role> <out> — show a changed model on an idle pane. A pane
-# still showing a worker's output is left alone; its next run prints the model.
+# rex_refresh_banner <role> <out> <cli> — show a changed CLI and model on an idle pane. One
+# still showing a worker's output is left alone; the next run gets a pane of its own.
 rex_refresh_banner() {
   local pane
   rex_load_team "$2"
@@ -1917,6 +1919,7 @@ rex_refresh_banner() {
   [ "$(cat "$2/.block-$1" 2>/dev/null)" != "$pane" ] || return 0
   rex_probe "$pane"
   if [ "$P_STATE" = ok ] && [ -z "$P_EXIT" ] && is_shell_name "$P_FG"; then
+    rex_cli block rename -s "$REX_SES" "$pane" "$(pane_name "$1" "$3")" >/dev/null 2>&1 || true
     rex_cli send -s "$REX_SES" -b "$pane" "clear; cat $(shquote "$2/.banner-$1")" >/dev/null 2>&1 \
       && rex_cli send-key -s "$REX_SES" -b "$pane" enter >/dev/null 2>&1 || true
   fi
@@ -3015,7 +3018,7 @@ cmd_model() {
   local out="$repo/.agent-out"
   banner_for "$role" "$harness" "$model" > "$out/.banner-$role"
   case "$pane" in
-    block:*) rex_refresh_banner "$role" "$out" ;;
+    block:*) rex_refresh_banner "$role" "$out" "$harness" ;;
     *) tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.banner-$role")" Enter 2>/dev/null || true ;;
   esac
 
