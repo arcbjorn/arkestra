@@ -394,6 +394,20 @@ pick_orchestrator() {
   case "$pick" in *codex*) echo codex ;; *) echo claude ;; esac
 }
 
+# lead_ready <claude|codex> — is it there, and logged in as far as it can tell? That takes it a
+# tenth of a second. If it says nothing within two, it counts as ready.
+lead_ready() {
+  local f pid i=0 said
+  command -v "$1" >/dev/null 2>&1 || return 1
+  f=$(mktemp "${TMPDIR:-/tmp}/arkestra.XXXXXX") || return 0
+  if [ "$1" = claude ]; then claude auth status > "$f" 2>/dev/null </dev/null & pid=$!
+  else codex login status > "$f" 2>&1 </dev/null & pid=$!; fi
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 40 ]; do i=$((i+1)); sleep 0.05; done
+  kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  said=$(tr -d ' ' < "$f"); rm -f "$f"
+  case "$said" in *'"loggedIn":false'*|[Nn]otloggedin*) return 1 ;; esac
+}
+
 usage() {
   # @ is the invocation placeholder; replaced with $INVOKE (arkestra / ark) so the
   # help matches how this install is actually driven.
@@ -3861,6 +3875,12 @@ main() {
   select_mux                                 # Rex if usable, else tmux
   SESSION=$(resolve_session "$name")         # unique <repo>-<name|N>; no collision
   ORCH=$(pick_orchestrator "$orch")          # claude (default) or codex for pane 0
+  if [ -z "$orch" ] && ! lead_ready "$ORCH"; then      # nobody insisted on this one
+    local other=codex; [ "$ORCH" = claude ] || other=claude
+    if lead_ready "$other"; then
+      printf "  ${YELLOW}!${NC} %s is not installed or not logged in, so %s leads this team\n" "$ORCH" "$other" >&2; ORCH="$other"
+    fi
+  fi
   command -v "$ORCH" >/dev/null 2>&1 || die "$ORCH (orchestrator) is required"
   local ws; ws=$(pick_workspace "$repo") || exit $?
   probe "$roles" || exit $?
