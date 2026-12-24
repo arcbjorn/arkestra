@@ -10,6 +10,8 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [On Rex](#on-rex)
 - [On tmux](#on-tmux)
 - [The lead](#the-lead)
+- [Waking the lead](#waking-the-lead)
+- [What a worker may read](#what-a-worker-may-read)
 - [Stopping without losing work](#stopping-without-losing-work)
 - [Adding an agent CLI](#adding-an-agent-cli)
 - [Tests](#tests)
@@ -27,10 +29,11 @@ Names in `code font` below are functions.
    why `dispatch`, `wait` and `model` need no setting to find it.
 3. The worker starts in its pane, without supervision. A background process, the
    watchdog, follows it. `dispatch` returns at once.
-4. The lead runs `arkestra wait <role>`, one call that blocks until
-   `<role>.done` exists. Checking in a loop would cost the lead tokens each time.
+4. A Claude lead ends its turn, and a hook [wakes it](#waking-the-lead) with the result. A
+   Codex lead runs `arkestra wait <role>`, one call that blocks until `<role>.done`
+   exists. Checking in a loop would cost the lead tokens each time.
 5. `.done` is written once, by whoever gets there first: the finished worker or the
-   watchdog. `wait` prints the summary and exits with the code.
+   watchdog. `show_result` turns it into the line that the lead gets.
 
 ## Files in `.agent-out`
 
@@ -53,11 +56,16 @@ Working files, for debugging only:
 | `.sum-<role>`      | both        | the summary that goes into `.done` (only with the step view) |
 | `<role>.out.raw`   | both        | the step view or, on tmux, the `script` recording, before escapes are stripped |
 | `.current-<role>`  | tmux        | name of the current run; a watchdog whose run is no longer named here stops |
+| `.pid-<role>`      | tmux        | process ID of the shell in the role's pane, which tells it from a later pane of the same number |
 | `REX`              | Rex         | the team's session, server and `rex` binary           |
 | `.block-<role>`    | Rex         | the pane of the current run; a watchdog whose pane is no longer named here stops |
 | `<role>.blocked`   | Rex         | what the worker is asking, while it is asking         |
-| `.sup-<role>`      | Rex         | process ID of the watchdog                            |
-| `.run-<role>.sh`   | both        | what the pane runs (on tmux only with the step view)  |
+| `.sup-<role>`      | both        | process ID of the watchdog                            |
+| `.run-<role>.sh`   | both        | what the pane runs                                    |
+| `lead.json`, `.wake.sh` | both   | the Claude lead's settings, and the program its hooks run |
+| `.wakes`           | both        | there if the lead's hooks run                         |
+| `.wake-<role>`     | both        | there is a result to wait for, and no hook does yet   |
+| `.waker-<role>`, `.waiter-<role>` | both | process IDs of the hook that waits, and of a `wait` the lead runs itself |
 | `.orch.sh`         | Rex         | what the lead's pane runs                             |
 | `.banner-<role>`   | both        | the text an idle pane shows                           |
 
@@ -74,6 +82,8 @@ writes and both multiplexers run:
 - **It decides how the run ended.** Exit codes are not enough: a CLI can exit with 0
   after an error, or without having answered. `render result` says `ok` or `fail` and
   gives the summary; if the events hold no reason, the last line of stderr is it.
+- **Words before work are no answer.** "I will run the tests now", the tests, and then the
+  end is reported as `UNFINISHED`, unless there was a `SUMMARY:` line.
 - **It must not matter.** `has_view` tries it before every task and falls back to the
   CLI's own output, for example without `jq`. If it dies during a run, the worker goes on.
 - **There can be no prompts**, since the worker's input is empty.
@@ -131,10 +141,13 @@ this machine, with API revision 18 or newer.
 
 ## On tmux
 
-- **A task is typed into the pane's shell** with `send-keys`, wrapped in `script` so the
-  CLI sees a terminal. The wrapper writes `.done`. With the step view, what is typed is
-  the name of the program described above, and that writes `.done`.
-- **The watchdog** looks every 3 seconds at the pane (`capture-pane`) and at the size of
+- **The pane is sent the name of a program**, `.run-<role>.sh`, with `send-keys`. It runs
+  the worker, with the step view or wrapped in `script` so that the CLI sees a terminal,
+  and writes `.done`. The task itself is never typed: a terminal takes in 1 KB while the
+  shell is busy, and drops the rest.
+- **Nothing is typed into a pane that is not at its shell** (`tmux_ready`). A worker at
+  work would take the text as input; so would an editor that you opened there.
+- **The watchdog** (`tmux_supervise`) looks every 3 seconds at the pane (`capture-pane`) and at the size of
   the recording or the events. Either one changing counts as progress.
 - **A hung worker gets Ctrl-C**, and if the pane is not back at its shell 2 seconds
   later, the pane is restarted. The result is written after that, so the lead cannot
@@ -143,6 +156,9 @@ this machine, with API revision 18 or newer.
   team. So a watchdog checks that its run is still the current one and that the pane is
   still the same process before it reports or touches anything.
 - **A pane that is closed** ends the run at once, reported as `CLOSED`.
+- **If the watchdog dies**, `wait` starts a new one.
+- **Ownership.** `launch` marks its sessions with `@arkestra_root` and
+  `@arkestra_workspace`. `stop` only sees sessions with that mark.
 - **A worker at a prompt is ended too**, since no one could answer it in time. Its
   summary starts with `BLOCKED:`.
 - **Settings** reach the lead through the tmux server's environment, which is the one it
@@ -156,9 +172,53 @@ At launch, `{{INVOKE}}` becomes the command name in use and the roster is append
 - **Claude** gets them through `--append-system-prompt-file`.
 - **Codex** gets them as `developer_instructions`, and runs with
   `-a never -s danger-full-access`: it has to reach the multiplexer's socket to
-  dispatch. Codex as a worker stays sandboxed (`-s workspace-write`).
+  dispatch. Codex as a worker stays sandboxed.
 
 Neither gets a first message, so the pane waits for your goal.
+
+**`ARKESTRA_ORCH` marks what a lead runs** (`in_lead`). It is set for the lead's process
+only, not for the shell that is left when it quits. Some things are refused then, because
+a lead that ran into an error has done them: starting or stopping a team, other than
+`stop --current`, and starting a second writer.
+
+## Waking the lead
+
+`lead_settings` writes `lead.json`, which Claude Code gets with `--settings`, in addition to
+the user's own settings and hooks:
+
+1. `dispatch` leaves a `.wake-<role>` and tells the lead to end its turn.
+2. After each command and at the end of each turn, Claude Code runs one hook per role. If
+   there is no `.wake-<role>`, it ends at once. If there is, it takes the file away and
+   waits for the result, in the background (`cmd_wake`).
+3. It prints the result to stderr and exits with 2. The hook is an `asyncRewake` one, so
+   Claude Code hands that text to the lead, and wakes it if it is idle.
+
+- **Why both events:** the first covers a turn that you interrupt, for which no `Stop` is
+  reported; the second a `dispatch` that the lead ran in the background.
+- **Only once.** Renaming the file decides which hook waits. If the lead calls `wait`
+  anyway, the hook keeps quiet.
+- **On Rex a question wakes the lead too.** The hook leaves the question in
+  `.wake-<role>`, so the next one knows what was said already, and waits on.
+- **Hooks can be switched off.** So a `SessionStart` hook leaves `.wakes`; without it,
+  `dispatch` tells the lead to call `wait`. `lead.json` also raises Claude Code's limit for
+  a command to an hour. By default it ends one after two minutes.
+- **When the lead quits**, Claude Code ends its hooks.
+
+Tested with Claude Code 2.1.357. The documentation describes `asyncRewake`, but not for
+`Stop`.
+
+## What a worker may read
+
+`PRIVATE` lists what is closed. It is up to the CLI's own sandbox to enforce it:
+
+- **Codex** gets a permission profile on its command line, `:workspace` plus those paths.
+  `codex_access` first runs `codex sandbox` with a file that has to stay hidden. If it does
+  not, or the user's `config.toml` has rules of its own, it is `-s workspace-write`.
+- **Grok** only takes profiles from its settings folder, so `grok_access` keeps a marked
+  block in `~/.grok/sandbox.toml`. It extends `devbox`, which adds no other limits: with
+  `workspace`, npm and Go cannot write their caches. On Linux this would need bubblewrap
+  and was not tested, so it is macOS only. `uninstall` takes the block out again.
+- **The git role is exempt**: it needs the keys to push.
 
 ## Stopping without losing work
 
@@ -171,7 +231,12 @@ Neither gets a first message, so the pane waits for your goal.
 3. `cleanup_execute` does what the plan says. It never works out the list again, so
    what you agreed to is exactly what happens.
 
-Only `.worktrees/agents-*` and `agents/*` are ever considered.
+- Only `.worktrees/agents-*` and `agents/*` are ever considered, and of those only the
+  ones of the team that was stopped (`cleanup_team`). Another team may be at work next to it.
+- New files are asked for explicitly: with `status.showUntrackedFiles=no`, git would call a
+  worktree full of them clean. If git cannot answer at all, that counts as unsaved work.
+- A team stopped from inside loses its other panes first and its own session last, or the
+  clean-up would end with it.
 
 ## Adding an agent CLI
 
