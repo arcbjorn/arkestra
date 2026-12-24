@@ -612,6 +612,37 @@ ended() { refute kill -0 "$(cat "$WS/go")" 2>/dev/null && rm -f "$WS/go"; }
   [[ "$output" == *"error: not logged in"* ]]
 }
 
+# Claude at its limit: at once, or after it has begun (HALFWAY)
+at_limit() {
+  stub_cli claude 'case "$*" in *--help*) exit 0 ;; *"-p "*) : ;; *) exec sleep 600 ;; esac
+echo "claude $*" >> "$HOME/asked"
+case "$*" in *HALFWAY*) echo half > "$PWD/half.txt"; echo "{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\",\"input\":{\"command\":\"git add half.txt\"}}]}}" ;; esac
+echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"You have hit your session limit\"}"; exit 1'
+}
+
+@test "when a service fails, the next CLI does the task, and the result says so" {
+  at_limit
+  stub_cli codex 'sleep 4; echo x > "$PWD/new.txt"; echo "$SAYS"; echo "$ENDS"'
+  mkdir -p "$HOME/.config/arkestra"; echo 'fallback impl codex - m2' > "$HOME/.config/arkestra/agents.conf"
+  WORKER_CLI=claude launch_team "impl"
+  ark dispatch impl "do it"
+  on_top() { lab block inspect -s "$(team)" "$(pane_of impl)" | grep -q "^label: $1 · "; }
+  within 10 on_top "Implementer · Codex" || false                   # while it works
+  run ark status
+  [[ "$output" == *"works"*"codex · m2, for claude"* ]] || { echo "$output"; false; }
+  run ark wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"tests pass"*"switched: to codex · m2, as claude failed: You have hit your session limit"*"changed: 1 file"* ]] || { echo "$output"; false; }
+  shows "$(pane_of impl)" "claude cannot go on. codex takes over"
+  # the next task goes to Codex right away; asked for by name, Claude gets it again
+  run ark dispatch --wait impl "another"
+  [[ "$output" == *"as claude failed 1 min ago"* ]] || { echo "$output"; false; }
+  on_top "Implementer · Codex" || false
+  ark model impl claude m1
+  ark dispatch impl "a third"
+  on_top "Implementer · Claude" || false
+}
+
 @test "a worker without events that prints nothing is not a success" {
   stub_worker 'exit 0'
   launch_team "impl"
