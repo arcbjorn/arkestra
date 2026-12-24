@@ -68,6 +68,41 @@ self_dir() {
 
 PRIORITY="arch coding impl logs git"
 
+# A role has a short name, for commands, settings and file names, and a full one, which is
+# used wherever somebody reads it: on the panes and tabs, in results, tables and questions.
+role_name() {
+  case "$1" in
+    arch) echo "Architect" ;; coding) echo "Engineer" ;; impl) echo "Implementer" ;;
+    logs) echo "Investigator" ;; git) echo "Git Operator" ;; *) printf '%s\n' "$1" ;;
+  esac
+}
+# role_id <name> — the short name for either of the two, in upper or lower case. Anything else
+# stays as it is, so that the caller can say what it does not know.
+role_id() {
+  case "$(printf '%s' "$1" | tr '[:upper:] _' '[:lower:]--')" in
+    arch|architect) echo arch ;; coding|engineer) echo coding ;; impl|implementer) echo impl ;;
+    logs|investigator) echo logs ;; git|git-operator) echo git ;; *) printf '%s\n' "$1" ;;
+  esac
+}
+is_role() {
+  case "$1" in ''|*[!a-z]*) return 1 ;; esac
+  case " $PRIORITY " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+cli_name() {
+  case "$1" in
+    claude) echo "Claude" ;; codex) echo "Codex" ;; opencode) echo "OpenCode" ;; pi) echo "Pi" ;;
+    agy) echo "Antigravity" ;; dsh) echo "DeepSeek" ;; grok) echo "Grok" ;; kimi) echo "Kimi" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+# pane_name <role> <cli> — what stands on top of a pane;  tab_name <role>... — on its tab
+pane_name() { printf '%s · %s' "$(role_name "$1")" "$(cli_name "$2")"; }
+tab_name() {
+  local r t=""
+  for r in "$@"; do t="$t${t:+ + }$(role_name "$r")"; done
+  printf '%s' "$t"
+}
+
 # in_lead — is it a team's lead that runs this command, and not a person? The lead's
 # process gets ARKESTRA_ORCH; the shell that is left when it quits does not.
 in_lead() { [ -n "${ARKESTRA_ORCH:-}" ]; }
