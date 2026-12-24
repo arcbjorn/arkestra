@@ -242,7 +242,7 @@ chain_for() {
     sed 's/^/!/' "$4/.down" 2>/dev/null || true
     fallbacks_for "$1" | awk -v c="$2" -v m="$3" -v all="${5:-}" -v role="$(effort_for "$1")" '
       function line(cli, e, model) { return cli " " (all ? all : e != "-" ? e : role ? role : "-") " " model }
-      { cli = $1; e = $2; sub(/^[^ ]+ +[^ ]+ +/, "") }
+      { cli = $1; e = $2; sub(/^[^ \t]+[ \t]+[^ \t]+[ \t]+/, "") }
       cli == c && $0 == m { own = e; n = 0; next }
       { rest[++n] = line(cli, e, $0) }
       END { print line(c, own ? own : "-", m); for (i = 1; i <= n; i++) print rest[i] }'
@@ -272,7 +272,7 @@ EOF
 conf_swap() {
   mkdir -p "$CONF_DIR"; touch "$CONF"
   awk -v r="$2" -v c="$3" -v m="$4" -v new="$5" "
-    { l = \$0; sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +/, \"\", l) }
+    { l = \$0; sub(/^[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+/, \"\", l) }
     $1 { if (new != \"\") print new; new = \"\"; next } { print } END { if (new != \"\") print new }" "$CONF" > "$CONF.tmp"
   # a link, as into a folder of dotfiles, stays one
   if [ -L "$CONF" ]; then cat "$CONF.tmp" > "$CONF"; rm -f "$CONF.tmp"; else mv "$CONF.tmp" "$CONF"; fi
