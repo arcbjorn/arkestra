@@ -57,6 +57,7 @@ teardown() { arkestra_teardown; }
 }
 
 @test "codex worker_cmd is sandboxed workspace-write exec" {
+  stub_cli codex 'exit 0'
   source_arkestra
   run worker_cmd codex gpt-5.5-codex "do it"
   [ "$output" = "codex exec -s workspace-write -m 'gpt-5.5-codex' 'do it'" ]
@@ -113,6 +114,18 @@ teardown() { arkestra_teardown; }
   [ "$status" -eq 0 ]
   run valid_for pi "anthropic/ghost-model"
   [ "$status" -ne 0 ]
+}
+
+@test "pi validation takes the model itself, not one whose name contains it" {
+  stub_cli pi 'printf "provider  model\nopenai  gpt-5-mini\nopenrouter  openai/gpt-oss:free\nzai  glm-4\n"'
+  source_arkestra
+  local m
+  for m in openai/gpt-5-mini gpt-5-mini openai/gpt-5-mini:high openrouter/openai/gpt-oss:free glm-4; do
+    valid_for pi "$m" || { echo "refused: $m"; false; }
+  done
+  for m in openai/gpt-5 mini google/glm-4 glm.4 model; do
+    if valid_for pi "$m"; then echo "accepted: $m"; false; fi
+  done
 }
 
 @test "pi default model comes from settings.json" {
@@ -327,10 +340,99 @@ OUT'
   [ "$status" -ne 0 ]
 }
 
-@test "kimi worker_cmd is single-turn headless with yolo approval" {
+@test "kimi worker_cmd is single-turn headless, without the -y that it refuses" {
   source_arkestra
   run worker_cmd kimi kimi-for-coding "fix the parser bug"
-  [ "$output" = "kimi -p 'fix the parser bug' -m 'kimi-for-coding' -y" ]
+  [ "$output" = "kimi -p 'fix the parser bug' -m 'kimi-for-coding'" ]
+}
+
+# ---------------------------------------------------------------------------
+# what a worker may not read
+# ---------------------------------------------------------------------------
+
+# fake_codex <what its sandbox does> — hide: keeps to the profile; show: ignores it
+fake_codex() {
+  { echo '#!/usr/bin/env bash'
+    echo '[ "$1" = sandbox ] || exit 0'
+    case "$1" in
+      hide) echo 'case "$*" in *"\"${*: -1}\"=\"deny\""*) echo hidden ;; *) cat "${@: -1}" ;; esac' ;;
+      show) echo 'cat "${@: -1}"' ;;
+      hang) echo 'exec sleep 60' ;;
+    esac; } > "$BIN_DIR/codex"
+  chmod +x "$BIN_DIR/codex"
+}
+
+@test "a Codex worker cannot read keys, logins and transcripts" {
+  fake_codex hide
+  source_arkestra
+  local f c; c=$(worker_cmd codex m "do it")
+  for f in .ssh .aws .claude/projects .codex/auth.json .grok/sessions; do
+    [[ "$c" == *"\"$HOME/$f\"=\"deny\""* ]] || { echo "can read $f: $c"; false; }
+  done
+  # it may still write in the workspace, and the file used for the trial is gone from it
+  [[ "$c" == *'extends=":workspace"'* && "$c" != *"/arkestra."* ]] || { echo "$c"; false; }
+  # it is one command line that a shell takes apart as meant
+  eval "set -- $c"
+  [ "$1 $2 $3 $5 $7 $9" = "codex exec -c -c -c -m" ]
+}
+
+@test "without a sandbox that does it, Codex runs as before" {
+  local want="codex exec -s workspace-write -m 'm' 'do it'"
+  source_arkestra
+  fake_codex show
+  [ "$(worker_cmd codex m "do it")" = "$want" ]
+  fake_codex hang                                    # and does not keep the lead waiting
+  local t0; t0=$(date +%s)
+  [ "$(worker_cmd codex m "do it")" = "$want" ]
+  [ $(( $(date +%s) - t0 )) -lt 15 ]
+  fake_codex hide
+  [ "$(ARKESTRA_PRIVATE=show worker_cmd codex m "do it")" = "$want" ]
+  mkdir -p "$HOME/.codex"; echo '[sandbox_workspace_write]' > "$HOME/.codex/config.toml"
+  [ "$(worker_cmd codex m "do it")" = "$want" ]       # the user's own rules win
+}
+
+@test "a Grok worker cannot read them either, and the user's profiles stay" {
+  stub_cli uname 'echo Darwin'
+  stub_cli grok 'echo "  --sandbox <PROFILE>"'
+  mkdir -p "$HOME/.grok"; printf '[profiles.mine]\nextends = "strict"\n' > "$HOME/.grok/sandbox.toml"
+  source_arkestra
+  local f="$HOME/.grok/sandbox.toml" once p
+  [[ "$(worker_cmd grok m "do it")" == *"--permission-mode auto --sandbox arkestra"* ]] || false
+  grep -qx '\[profiles.mine\]' "$f"
+  for p in .ssh .claude/projects .codex/sessions; do grep -qF "\"~/$p\"" "$f" || { cat "$f"; false; }; done
+  # Grok itself needs these
+  refute grep -qF '~/.grok/' "$f"
+  once=$(cat "$f"); worker_cmd grok m "again" >/dev/null
+  [ "$(cat "$f")" = "$once" ]
+  # an outdated block is renewed, not doubled
+  sed 's|"~/.ssh", ||' "$f" > "$f.old"; mv "$f.old" "$f"
+  worker_cmd grok m "again" >/dev/null
+  [ "$(cat "$f")" = "$once" ]
+}
+
+@test "Grok runs as before where that is not possible, or not wanted" {
+  stub_cli uname 'echo Darwin'
+  stub_cli grok 'echo "  --sandbox <PROFILE>"'
+  source_arkestra
+  local want="grok -p 'do it' -m 'm' --permission-mode auto"
+  [ "$(worker_cmd grok m "do it")" = "$want" ]        # Grok was never set up here
+  mkdir -p "$HOME/.grok"
+  [ "$(ARKESTRA_PRIVATE=show worker_cmd grok m "do it")" = "$want" ]
+  [ "$(GROK_SANDBOX=strict worker_cmd grok m "do it")" = "$want" ]
+  printf '[sandbox]\nprofile = "strict"\n' > "$HOME/.grok/config.toml"
+  [ "$(worker_cmd grok m "do it")" = "$want" ]
+  rm "$HOME/.grok/config.toml"
+  stub_cli uname 'echo Linux'
+  [ "$(worker_cmd grok m "do it")" = "$want" ]
+  stub_cli uname 'echo Darwin'; stub_cli grok 'echo "an older one"'
+  [ "$(worker_cmd grok m "do it")" = "$want" ]
+  [ ! -e "$HOME/.grok/sandbox.toml" ]
+}
+
+@test "the git role is told to commit the named files and nothing else" {
+  source_arkestra
+  [[ "$(compose_task git "commit a.txt")" == *"ONLY the files the task names"* ]] || false
+  [[ "$(compose_task impl "fix it")" != *"COMMIT RULE"* ]] || false
 }
 
 # ---------------------------------------------------------------------------
