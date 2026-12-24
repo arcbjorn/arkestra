@@ -268,8 +268,31 @@ def kimi:
   elif .type == "session.resume_hint" then {k: "done"}
   else empty end;
 
+def claude:
+  (.parent_tool_use_id? != null) as $helper                       # a sub-agent: its steps count, its words do not
+  | if .type == "assistant" then
+      .message.content[]?
+      | if .type == "text" and ($helper | not) then select(.text | test("\\S")) | {k: "say", text: .text}
+        elif .type == "tool_use" and (.name | among(["ToolSearch", "SubagentHandback", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]) | not)
+        then begun(.id; .name; .input | args)
+        else empty end
+    elif .type == "user" then
+      .message.content[]? | select(.type? == "tool_result")
+      | (.content | said) as $out | ($out | capture("^Exit code (?<n>[0-9]+)") // null | if . then .n | tonumber else null end) as $code
+      | ended(.tool_use_id; .is_error != true; $code; $out | sub("^Exit code [0-9]+\n+"; ""))
+        + (if .is_error == true and ($out | test("^Permission for this [a-z ]+ denied")) then {word: "denied"} else {} end)
+    elif .type == "system" and .subtype == "api_retry" then
+      {k: "note", text: "no answer from the model (\(.error // "unknown" | tostring | gsub("_"; " "))), trying again: \(.attempt // "?") of \(.max_retries // "?")"}
+    elif .type == "result" then
+      {k: "usage", tokens: (.usage // {} | (.input_tokens // 0) + (.output_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0))},
+      (if .is_error == true or .subtype != "success" then
+         {k: "fatal", text: ([.result // "", (.errors? // [] | .[]?), "stopped before it was finished (\(.subtype))"] | map(tostring | lines[0] // empty) | .[0])}
+       elif .stop_reason // "" | among(["max_tokens", "refusal"]) then {k: "fatal", text: "stopped before it was finished (\(.stop_reason))"}
+       else {k: "done"} end)
+    else empty end;
+
 def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif $cli == "agy" then agy
-  elif $cli == "opencode" then opencode elif $cli == "pi" then pi elif $cli == "dsh" then dsh elif $cli == "kimi" then kimi else empty end;
+  elif $cli == "opencode" then opencode elif $cli == "pi" then pi elif $cli == "dsh" then dsh elif $cli == "kimi" then kimi elif $cli == "claude" then claude else empty end;
 
 # What it did since its last message. Work with no word after it is an unfinished run:
 # "Now I will run the tests", the tests, the end. It must not pass for an answer. A
