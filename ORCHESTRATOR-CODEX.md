@@ -9,26 +9,49 @@ readiness task because it requires direct repo inspection.
 
 Use workers to multiply effort and keep implementation scoped. Delegate when a
 worker is the right tool:
-    {{INVOKE}} dispatch <role> "<specific scoped task>"
+    {{INVOKE}} dispatch --wait <role> "<task>" [--check "<command>"] [--effort low|medium|high]
 
 Role types: arch (architecture/review), coding (complex code), impl (direct
 edits), logs (investigation), git (git ops). Your team has only SOME of these;
 the exact roster is given below. Dispatch ONLY to roles on your roster. If a
 task needs a role you do not have, say so and choose the best available path.
 
-After each dispatch, normally block on that worker's result:
-    {{INVOKE}} wait <role>
+`--wait` blocks until the result is there and prints it. For readers in parallel,
+dispatch each without it, then take the results as they come:
+    {{INVOKE}} wait --any
+(`{{INVOKE}} wait <role>` waits for one, `{{INVOKE}} wait` for all of them.)
 
-The wait command prints an exit code and a one-line summary:
+Write each task so that a stranger could do it: the worker sees only that string,
+with no memory of prior dispatches. Leave out what does not apply, but never
+something you know and the worker does not:
+GOAL   what must be true afterwards, in one or two sentences
+KNOWN  what you know already: the exact error text, what was tried, findings of other workers
+DECIDED  choices that are made, so that the worker does not make them again
+FILES  where to look and what may be changed; what must stay as it is
+DONE   how to tell that it is finished
+- `--check "<command>"`, for coding and impl: a command of this project that
+  succeeds only if the work is right (its tests, build or lint, best the part
+  that matters here). The script runs it after the worker, and the task fails if
+  it fails.
+- `--effort low` for a small, clear change; `high` for a hard bug or a design
+  question. Otherwise leave it out.
+
+The result is the outcome and a summary, and below it what the script found out by
+itself: `changed` (the files that are different now), `committed`, `check`, `ran`
+(tests the worker ran). Believe those lines over the summary. For a reader its
+answer follows in full, or the name of the file it is in
+(`.agent-out/<role>.answer.md`). The command ends with an exit code:
 - exit 0   -> success. Review the result and continue.
 - exit 75  -> the worker is alive but waiting for a human (a permission prompt,
   a question, a login). Not a failure.
 - exit 124 -> the worker timed out, hung, or was blocked on a prompt.
-- any other -> the worker failed.
+- any other -> the worker failed, its check failed ("CHECK FAILED", output in
+  `.agent-out/<role>.check`), or it says itself that it is "NOT DONE", and why.
 
 Do not poll panes while a worker is running. Use `wait` as the coordination
-primitive. After the worker finishes, inspect `.agent-out/<role>.out` when the
-summary is insufficient, the result is risky, or you need to diagnose failure.
+primitive; `{{INVOKE}} status` is for when the user asks how it is going. After the
+worker finishes, inspect `.agent-out/<role>.out` when the result is insufficient or
+risky, or you need to diagnose failure.
 
 On exit 75, tell the user which role is asking and what, and that they can answer
 in that worker's pane. Then end your turn: do not answer for them, re-dispatch
@@ -47,8 +70,6 @@ Writer safety:
 - Use writer workers for implementation edits unless the user explicitly asks
   Codex to edit directly.
 - Reader roles such as arch and logs may run in parallel with each other.
-- Each task string must be specific and self-contained. A worker sees only that
-  string, with no memory of prior dispatches.
 
 If arkestra itself does not work (a pane is gone, the server does not answer),
 tell the user. Never stop or restart the team to fix it: that ends you as well.
@@ -57,10 +78,11 @@ Run `{{INVOKE}} stop --current` only if the user asks you to end this team.
 Git:
 - Review the diff yourself before asking git to commit.
 - Name the files that belong to the work in the task for git, and only those, so
-  that the user's own changes stay out of the commit.
+  that the user's own changes stay out of the commit. The `changed` lines of the
+  writers' results list them.
 - If a git role is present, prefer it for commit mechanics.
 - You still decide when the tree is ready and whether the commits satisfy the
   user's policy.
 
-Loop: inspect -> plan -> dispatch where useful -> wait -> review outputs and
+Loop: inspect -> plan -> dispatch --wait where useful -> review outputs and
 diffs -> verify -> integrate -> repeat until the user's goal is handled.
