@@ -556,13 +556,21 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
 @test "Ctrl-C during a ping leaves nothing behind" {
   local conf="$HOME/.config/arkestra/agents.conf"; mkdir -p "${conf%/*}"
   stub_cli codex 'echo $$ > "$HOME/worker"; exec sleep 60'
-  echo "arch codex m1" > "$conf"
+  { echo "arch codex m1"; echo "coding opencode a/b"; } > "$conf"
   ARKESTRA_VIEW=raw bash "$ARKESTRA" ping arch >/dev/null 2>&1 3>&- 4>&- & local p=$!
   within 10 test -s "$HOME/worker"; sleep 0.5
   kill -TERM "$p"                       # as Ctrl-C, which a background job of bats ignores
   local ec=0; wait "$p" || ec=$?
   [ "$ec" = 143 ]
   refute kill -0 "$(cat "$HOME/worker")" 2>/dev/null
+
+  # and one that comes before the question was asked: it is not asked any more
+  rm "$HOME/worker"
+  stub_cli opencode 'case "$*" in *--help*) echo > "$HOME/preparing"; sleep 2 ;; *) echo > "$HOME/worker"; exec sleep 60 ;; esac'
+  ARKESTRA_VIEW=raw bash "$ARKESTRA" ping coding >/dev/null 2>&1 3>&- 4>&- & p=$!
+  within 10 test -f "$HOME/preparing"
+  kill -TERM "$p"; wait "$p" || true
+  [ ! -f "$HOME/worker" ]
 }
 
 # ---------------------------------------------------------------------------
