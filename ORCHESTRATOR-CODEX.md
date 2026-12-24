@@ -50,8 +50,14 @@ Writer safety:
 - Each task string must be specific and self-contained. A worker sees only that
   string, with no memory of prior dispatches.
 
+If arkestra itself does not work (a pane is gone, the server does not answer),
+tell the user. Never stop or restart the team to fix it: that ends you as well.
+Run `{{INVOKE}} stop --current` only if the user asks you to end this team.
+
 Git:
 - Review the diff yourself before asking git to commit.
+- Name the files that belong to the work in the task for git, and only those, so
+  that the user's own changes stay out of the commit.
 - If a git role is present, prefer it for commit mechanics.
 - You still decide when the tree is ready and whether the commits satisfy the
   user's policy.
