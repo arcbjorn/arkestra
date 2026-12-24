@@ -222,8 +222,15 @@ effort_for() {
   if is_effort "$e"; then echo "$e"; fi
 }
 EFFORTS="low, medium, high or xhigh"
-is_effort() {
-  case "$1" in low|medium|high|xhigh) return 0 ;; *) return 1 ;; esac
+is_effort() { case "$1" in low|medium|high|xhigh) return 0 ;; *) return 1 ;; esac; }
+
+# A role can have others that do its tasks when the CLI it uses cannot, because a login, a limit
+# or the service itself fails: "fallback <role> <cli> <effort> <model>", in this order. "-" is
+# no effort of its own, but the role's.
+# fallbacks_for <role> — lines "<cli> <effort|-> <model>"
+fallbacks_for() {
+  [ ! -f "$CONF" ] || awk -v r="$1" '$1=="fallback" && $2==r && NF>4 {
+    sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, ""); print }' "$CONF"
 }
 # write/replace a role's harness+model in agents.conf
 conf_set() {
@@ -234,13 +241,28 @@ conf_set() {
 # harness (CLI) and that CLI's own configured model. Add a line ONLY to override.
 # Resolution: 1) --<role> flag (session) 2) this file 3) the default.
 # Format: <role> <harness> <model>   (set via `arkestra set <role>`).
+#         effort <role> <level>
+#         fallback <role> <harness> <effort or -> <model>   (as many as you like)
 # Roles: arch coding impl logs git
 EOF
   fi
-  local tmp="$CONF.tmp"
-  grep -v "^$1[[:space:]]" "$CONF" > "$tmp" 2>/dev/null || true
-  echo "$1 $2 $3" >> "$tmp"
-  mv "$tmp" "$CONF"
+  conf_swap '$1 == r' "$1" "" "" "$1 $2 $3"
+}
+# conf_swap <which> <role> <cli> <model> <line> — put this line in the place of those, or at the
+# end if there are none; without a line they only go
+conf_swap() {
+  mkdir -p "$CONF_DIR"; touch "$CONF"
+  awk -v r="$2" -v c="$3" -v m="$4" -v new="$5" "
+    { l = \$0; sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +/, \"\", l) }
+    $1 { if (new != \"\") print new; new = \"\"; next } { print } END { if (new != \"\") print new }" "$CONF" > "$CONF.tmp"
+  mv "$CONF.tmp" "$CONF"
+}
+conf_effort() { conf_swap '$1 == "effort" && $2 == r' "$1" "" "" "$([ "$2" = default ] || echo "effort $1 $2")"; }
+# conf_fallback <role> [<cli> <effort> <model>] — one more, at the end; without it, none any more
+conf_fallback() {
+  if [ -z "${2:-}" ]; then conf_swap '$1 == "fallback" && $2 == r' "$1" "" "" ""; return; fi
+  local e="${3:--}"; [ "$e" != default ] || e=-
+  conf_swap '$1 == "fallback" && $2 == r && $3 == c && l == m' "$1" "$2" "$4" "fallback $1 $2 $e $4"
 }
 
 # set_prefix — scope session names to the current repo. tmux session names allow
@@ -375,7 +397,10 @@ OVERRIDE a role's model for this session (else the saved/CLI default):
 SET a persistent per-role default (picker lists the CLI's real models):
   @ set coding        # then pick from the list; saved to agents.conf
   @ set coding claude sonnet   # the same without the list
-  @ set coding --effort low    # low, medium, high; default = as the CLI is set up
+  @ set coding --effort low    # low, medium, high, xhigh; default = as the CLI is set up
+  @ set coding --fallback codex gpt-6.3-astra --effort high
+                               # gets the task if a login, a limit or the service of the
+                               # first fails; call it again for more; "none" removes all
 
 Model resolution per role: --flag  >  agents.conf  >  the CLI's own default.
 Bare `@` starts all five, without those whose CLI cannot be used, and confirms.
@@ -3599,38 +3624,60 @@ pick_model_for_harness() {
 cmd_set() {
   local role name; role=$(role_id "${1:-}"); name=$(role_name "$role")
   is_role "$role" || die "set <role>: one of $PRIORITY"
-  if [ "${2:-}" = --effort ]; then
-    case "${3:-}" in low|medium|high|default) : ;; *) die "set $role --effort is low, medium, high or default" ;; esac
-    mkdir -p "$CONF_DIR"; touch "$CONF"
-    { awk -v r="$role" '!($1=="effort" && $2==r)' "$CONF"
-      [ "$3" = default ] || echo "effort $role $3"; } > "$CONF.tmp"
-    mv "$CONF.tmp" "$CONF"
-    printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} effort %s  ${DIM}(from the next task on)${NC}\n" "$name" "$3" >&2
-    return 0
-  fi
-  local current_harness current_model harness chosen=""
-  current_harness=$(conf_harness "$role")
-  current_model=$(conf_get "$role")
-  # set <role> <cli> <model>, or one of the two; like `model`, but saved
-  if [ -n "${2:-}" ] && ! is_harness "$2"; then
-    [ "$#" -eq 2 ] || die "'$2' is not one of the CLIs: $ALL_HARNESSES"
-    harness="${current_harness:-$(default_harness "$role")}"; chosen="$2"
+  shift
+  # set <role> [--fallback] [<cli>] [<model>] [--effort <level>]
+  local fallback="" effort="" first="" rest="" n=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --fallback) fallback=1 ;;
+      --effort) shift; effort="${1:-}"
+        is_effort "$effort" || [ "$effort" = default ] || die "set $role --effort is $EFFORTS, or default" ;;
+      -*) die "set: unknown option '$1'" ;;
+      *) n=$((n+1)); if [ "$n" = 1 ]; then first="$1"; else rest="$rest${rest:+ }$1"; fi ;;
+    esac
+    [ "$#" -eq 0 ] || shift
+  done
+  if [ -n "$fallback" ]; then
+    if [ "$first" = none ]; then conf_fallback "$role"; else
+      set_pick "$role" "" "" "$first" "$rest" "$n"
+      conf_fallback "$role" "$SET_H" "$effort" "$SET_M"
+    fi
   else
-    ui_title "configure role" "$name"
-    if [ -n "${2:-}" ]; then harness="$2"; shift 2; chosen="$*"
-    else harness=$(pick_harness_for_role "$role" "$current_harness"); fi
-  fi
-  if [ -n "$chosen" ]; then
-    valid_for "$harness" "$chosen" || printf "  ${YELLOW}!${NC} ${DIM}%s does not list '%s', or is not installed — saved anyway${NC}\n" "$harness" "$chosen" >&2
-  elif [ -n "$current_harness" ] && [ "$harness" = "$current_harness" ]; then
-    chosen=$(pick_model_for_harness "$harness" "$current_model")
-  else
-    chosen=$(pick_model_for_harness "$harness")
+    if [ -z "$effort" ] || [ "$n" -gt 0 ]; then
+      set_pick "$role" "$(conf_harness "$role")" "$(conf_get "$role")" "$first" "$rest" "$n"
+      conf_set "$role" "$SET_H" "$SET_M"
+    fi
+    [ -z "$effort" ] || conf_effort "$role" "$effort"
   fi
 
-  conf_set "$role" "$harness" "$chosen"
-  printf "\n  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s\n" "$name" "$harness" "$chosen" >&2
-  printf "  ${DIM}saved to %s${NC}\n" "$CONF" >&2
+  # what it is now: the first, and who comes after it
+  local h m e
+  h=$(harness_for "$role"); m=$(conf_get "$role"); e=$(effort_for "$role")
+  printf "\n  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s%s\n" "$name" "$h" "${m:-its own model}" "${e:+ ${GRAY}· effort $e$NC}" >&2
+  fallbacks_for "$role" | while read -r h e m; do
+    printf "    ${GRAY}or${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s%s\n" "$h" "$m" "$([ "$e" = - ] || printf " ${GRAY}· effort %s$NC" "$e")" >&2
+  done
+  local from="the next task on"; if [ -z "$fallback" ] && { [ -z "$effort" ] || [ "$n" -gt 0 ]; }; then from="the next launch on"; fi
+  printf "  ${DIM}saved to %s; from %s${NC}\n" "$CONF" "$from" >&2
+}
+
+# set_pick <role> <cli now> <model now> <first word> <the rest> <how many> — sets SET_H and SET_M:
+# "<cli> <model>", or one of the two, or nothing. What was not said is chosen from a list.
+set_pick() {
+  local role="$1" now_h="$2" now_m="$3"
+  SET_M=""
+  if [ "$6" -gt 0 ] && ! is_harness "$4"; then
+    [ "$6" = 1 ] || die "'$4' is not one of the CLIs: $ALL_HARNESSES"
+    SET_H="${now_h:-$(default_harness "$role")}"; SET_M="$4"
+  else
+    ui_title "configure role" "$(role_name "$role")"
+    if [ "$6" -gt 0 ]; then SET_H="$4"; SET_M="$5"
+    else SET_H=$(pick_harness_for_role "$role" "$now_h"); fi
+  fi
+  if [ -n "$SET_M" ]; then
+    valid_for "$SET_H" "$SET_M" || printf "  ${YELLOW}!${NC} ${DIM}%s does not list '%s', or is not installed — saved anyway${NC}\n" "$SET_H" "$SET_M" >&2
+  elif [ -n "$now_h" ] && [ "$SET_H" = "$now_h" ]; then SET_M=$(pick_model_for_harness "$SET_H" "$now_m")
+  else SET_M=$(pick_model_for_harness "$SET_H"); fi
 }
 
 main() {
