@@ -204,6 +204,73 @@ await_done() {
 # launch
 # ---------------------------------------------------------------------------
 
+@test "the log keeps every task, also those that were overwritten" {
+  stub_worker 'case "$*" in *third*) exec sleep 60 ;; *second*) echo "SUMMARY: broke"; exit 2 ;; esac; echo x > new.txt; echo "first output"; echo "SUMMARY: made it"'
+  launch_team "impl arch"
+  run ark_in_repo log
+  [[ "$output" == *"no task"* ]] || false
+  ark_in_repo dispatch impl $'GOAL  The first task\nwith more lines' >/dev/null 2>&1; await_done impl
+  ark_in_repo dispatch impl "the second task" >/dev/null 2>&1; await_done impl
+  ark_in_repo dispatch arch "the third task" >/dev/null 2>&1
+  run ark_in_repo log
+  [[ "$output" == *"1 "*"impl "*"✓ The first task"*"made it · 1 file +1"*"2 "*"✗ the second task"*"broke"*"3 "*"arch "*"▶ the third task"*"3 tasks: 1 done, 1 failed, 1 at work"* ]] \
+    || { echo "$output"; false; }
+  # the first one in full, though its files are gone
+  run ark_in_repo log 1
+  [[ "$output" == *"with more lines"*"first output"*"exit code 0"* ]] || { echo "$output"; false; }
+  run ark_in_repo log 9
+  [ "$status" -ne 0 ]
+  # what a lead gets to see again after its context was compacted
+  run bash "$REPO/.agent-out/.wake.sh" log
+  [[ "$output" == *"has done so far"*"The first task"* ]] || { echo "$output"; false; }
+
+  run ark_in_repo stop --all --yes --keep-out
+  [[ "$output" == *"3 tasks: 1 done, 1 failed, 1 "* ]] || { echo "$output"; false; }
+  # the next team starts from nothing; the old folders stay
+  launch_team "impl"
+  run ark_in_repo log
+  [[ "$output" == *"no task"* ]] || { echo "$output"; false; }
+  ark_in_repo dispatch impl "its first" >/dev/null 2>&1; await_done impl
+  run ark_in_repo log
+  [[ "$output" == *"4 "*"its first"*"1 task: 1 done"* && "$output" != *"The first task"* ]] || { echo "$output"; false; }
+}
+
+@test "bytes that are no text do not get in the way" {
+  # BSD sed and awk stop at them: a good run counted as empty, and the team could not be stopped
+  stub_worker 'printf "caf\351 \377\n"; echo "SUMMARY: made it"'
+  launch_team "impl"
+  ark_in_repo dispatch impl "task" >/dev/null 2>&1; await_done impl
+  [ "$(done_line 1)" = 0 ] && [ "$(done_line 2)" = "made it" ] || { cat "$REPO/.agent-out/impl.done"; false; }
+  printf 'caf\351 \377\n' >> "$REPO/.agent-out/impl.done"; printf '\377\n' >> "$REPO/.agent-out/log/1/task"
+  run ark_in_repo log
+  [[ "$output" == *"1 task: 1 done"* ]] || { echo "$output"; false; }
+  ark_in_repo stop --all --yes
+  [ ! -d "$REPO/.agent-out" ]
+}
+
+@test "the lead's pane shows who works on what" {
+  stub_cli claude 'exec sleep 600'
+  stub_cli codex 'echo "$RUNS"; exec sleep 30'
+  WORKER_CLI=codex launch_team "arch impl logs"
+  local f="$REPO/.agent-out/lead.json" line
+  [ "$(jq -r '.statusLine.type' "$f")" = command ]
+  line=$(jq -r '.statusLine.command' "$f")
+  [ -z "$(cd / && bash -c "$line")" ]           # nothing to tell yet, and it does not matter where
+  sed -i.bak '/^arch/!s/harness=codex/harness=fakecli/' "$REPO/.agent-out/PANES.md"
+  stub_worker 'echo "SUMMARY: 100% broke"; exit 2'
+  ark_in_repo dispatch arch "task"; ark_in_repo dispatch impl "task"; await_done impl
+  within 10 grep -q "npm test" "$REPO/.agent-out/arch.events.jsonl"
+  run bash -c "cd / && $line | sed 's/$(printf '\033')\[[0-9;]*m//g'"
+  [[ "$output" == "▶ arch "*"s  run npm test"$'\n'"impl FAILED (exit 2) · logs idle" ]] || { echo "$output"; false; }
+}
+
+@test "a status line of the user's own is left alone" {
+  stub_cli claude 'exec sleep 600'
+  mkdir -p "$HOME/.claude"; echo '{"statusLine": {"type": "command", "command": "mine"}}' > "$HOME/.claude/settings.json"
+  launch_team "impl"
+  jq -e '.hooks.Stop and (has("statusLine") | not)' "$REPO/.agent-out/lead.json"
+}
+
 @test "launch creates a pane per role and records it in PANES.md" {
   stub_cli claude 'exec sleep 600'
   stub_worker 'exit 0'
@@ -579,48 +646,48 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
 }
 
 # A worker whose command has a session of its own, as those of most CLIs do: no Ctrl-C
-# and no closed pane reaches it. It says "late" if it is still there after <seconds>.
+# and no closed pane reaches it. It writes down its process ID.
 stub_detached() {
-  stub_worker "perl -MPOSIX=setsid -e 'if (fork) { wait } else { setsid(); exec qw(sh -c), q(echo go > go; sleep $1; echo late > late) }'"
+  stub_worker "perl -MPOSIX=setsid -e 'if (fork) { wait } else { setsid(); exec qw(sh -c), q(echo \$\$ > go; exec sleep 60) }'"
 }
+# began <role> — its command runs, and the watchdog has seen it
+began() { within 10 test -s "$REPO/go" && within 15 grep -q "^$(cat "$REPO/go") " "$REPO/.agent-out/.procs-$1"; }
+ended() { refute kill -0 "$(cat "$REPO/go")" 2>/dev/null && rm -f "$REPO/go"; }
 
 @test "nothing of a run goes on after it was cut off" {
   # at the limit
-  stub_detached 7
+  stub_detached
   launch_team "impl"
   ARKESTRA_TIMEOUT=2 ARKESTRA_HARD_STRICT=1 ark_in_repo dispatch impl "one" >/dev/null 2>&1
   await_done impl
-  [ -f "$REPO/go" ] && [ "$(done_line 1)" = 124 ]
-  rm -f "$REPO/go"
+  [ "$(done_line 1)" = 124 ]
+  ended
 
   # Ctrl-C by the person in front of it; the pane serves the next task
   ark_in_repo dispatch impl "two" >/dev/null 2>&1
-  within 5 test -f "$REPO/go"; sleep 3
+  began impl
   command tmux -L "$TMUX_SOCK" send-keys -t "$(pane_of impl)" C-c
   await_done impl
   [ "$(done_line 1)" = 130 ] || { cat "$REPO/.agent-out/impl.done"; false; }
-
-  sleep 8
-  [ ! -f "$REPO/late" ]
+  ended
 }
 
 @test "closing the pane or stopping the team ends all of a run" {
-  stub_detached 7
+  stub_detached
   launch_team "impl"
   ark_in_repo dispatch impl "one" >/dev/null 2>&1
-  within 5 test -f "$REPO/go"; sleep 3
-  if [ "${BATS_TEST_NUMBER:-0}" -ge 0 ]; then command tmux -L "$TMUX_SOCK" kill-pane -t "$(pane_of impl)"; fi
+  began impl
+  command tmux -L "$TMUX_SOCK" kill-pane -t "$(pane_of impl)"
   await_done impl
   [[ "$(done_line 2)" == CLOSED* ]] || { cat "$REPO/.agent-out/impl.done"; false; }
-  rm -f "$REPO/go"
+  ended
   ark_in_repo stop --all --yes >/dev/null 2>&1
 
   launch_team "impl"
   ark_in_repo dispatch impl "two" >/dev/null 2>&1
-  within 5 test -f "$REPO/go"
+  within 10 test -s "$REPO/go"
   ark_in_repo stop --all --yes --keep-out >/dev/null 2>&1
-  sleep 8
-  [ ! -f "$REPO/late" ]
+  ended
 }
 
 @test "a hung worker that ignores Ctrl-C does not keep the pane" {
