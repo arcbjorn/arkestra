@@ -123,6 +123,18 @@ short_path() {
 # rex_title <name> <folder> — a Rex pane has one text on top, 128 characters at most, and no
 # right side to put the folder on
 rex_title() { printf '%s · %s' "$1" "$(short_path "$2")"; }
+# tmux_title <pane> <name> — a line on top of a tmux pane: its name, and the team's folder on
+# the right, as much of it as there is room for: the path, its last part, or nothing (tmux
+# would cut it anywhere). tmux before 3.2 cannot tell and shows the name; before 3.0, no line.
+tmux_title() {
+  # 9 = the spaces around both texts, and a piece of the line at either end and between them
+  local fits='#{e|>=|:#{pane_width},#{e|+|:9,#{e|+|:#{w:@arkestra_name},#{%s:@arkestra_path}}}}' path last
+  # shellcheck disable=SC2059  # it is a format
+  { path=$(printf "$fits" w); last=$(printf "$fits" "w;b"); }
+  tmux set -p -t "$1" @arkestra_name "$2" 2>/dev/null \
+    && tmux setw -t "$1" pane-border-format " #[bold]#{@arkestra_name}#[nobold] #[align=right]#[fg=colour8]#{?$path, #{@arkestra_path} ,#{?$last, #{b:@arkestra_path} ,}}" 2>/dev/null \
+    && tmux setw -t "$1" pane-border-status top 2>/dev/null || true
+}
 
 # in_lead — is it a team's lead that runs this command, and not a person? The lead's
 # process gets ARKESTRA_ORCH; the shell that is left when it quits does not.
@@ -1373,7 +1385,6 @@ style_session() {
   tmux set -t "$s" status-left-length "$left_len"
   tmux set -t "$s" status-right "#[fg=colour8]%H:%M "
   tmux set -t "$s" status-right-length 10
-  tmux set -t "$s" pane-border-status off
   tmux set -t "$s" pane-active-border-style "fg=colour2"
   tmux set -t "$s" pane-border-style "fg=colour8"
   tmux set -t "$s" automatic-rename off
@@ -2083,7 +2094,9 @@ launch() {
   tmux new-session -d -s "$SESSION" -n w0 -c "$ws" "clear; $orch_cmd; exec $(shquote "${SHELL:-/bin/zsh}")"
   tmux set -t "$SESSION" @arkestra_root "$repo"
   tmux set -t "$SESSION" @arkestra_workspace "$ws"
+  tmux set -t "$SESSION" @arkestra_path "$(short_path "$ws")"
   style_session                                       # modern status bar + pane borders
+  tmux_title "$(tmux display -p -t "$SESSION:w0" '#{pane_id}')" "$(pane_name lead "$ORCH")"
 
   set -- $roles
   local n=$#
@@ -2101,6 +2114,7 @@ launch() {
     local role="$1" pid="$2" model harness
     eval "model=\${RESOLVED_$role}"; eval "harness=\${RESOLVED_H_$role}"
     printf '%-7s pane=%s  harness=%s  model=%s\n' "$role" "$pid" "$harness" "$model" >> "$out/PANES.md"
+    tmux_title "$pid" "$(pane_name "$role" "$harness")"
   }
   # split a pane and run the worker's idle command; echo the NEW pane's id.
   split_idle() {  # role  target  flags...
@@ -3047,7 +3061,8 @@ cmd_model() {
   banner_for "$role" "$harness" "$model" > "$out/.banner-$role"
   case "$pane" in
     block:*) rex_refresh_banner "$role" "$out" "$harness" ;;
-    *) tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.banner-$role")" Enter 2>/dev/null || true ;;
+    *) tmux_title "$pane" "$(pane_name "$role" "$harness")"
+       tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.banner-$role")" Enter 2>/dev/null || true ;;
   esac
 
   printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s  ${DIM}(next dispatch uses it; orchestrator context kept)${NC}\n" \
