@@ -578,6 +578,51 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
   [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "recovered" ]
 }
 
+# A worker whose command has a session of its own, as those of most CLIs do: no Ctrl-C
+# and no closed pane reaches it. It says "late" if it is still there after <seconds>.
+stub_detached() {
+  stub_worker "perl -MPOSIX=setsid -e 'if (fork) { wait } else { setsid(); exec qw(sh -c), q(echo go > go; sleep $1; echo late > late) }'"
+}
+
+@test "nothing of a run goes on after it was cut off" {
+  # at the limit
+  stub_detached 7
+  launch_team "impl"
+  ARKESTRA_TIMEOUT=2 ARKESTRA_HARD_STRICT=1 ark_in_repo dispatch impl "one" >/dev/null 2>&1
+  await_done impl
+  [ -f "$REPO/go" ] && [ "$(done_line 1)" = 124 ]
+  rm -f "$REPO/go"
+
+  # Ctrl-C by the person in front of it; the pane serves the next task
+  ark_in_repo dispatch impl "two" >/dev/null 2>&1
+  within 5 test -f "$REPO/go"; sleep 3
+  command tmux -L "$TMUX_SOCK" send-keys -t "$(pane_of impl)" C-c
+  await_done impl
+  [ "$(done_line 1)" = 130 ] || { cat "$REPO/.agent-out/impl.done"; false; }
+
+  sleep 8
+  [ ! -f "$REPO/late" ]
+}
+
+@test "closing the pane or stopping the team ends all of a run" {
+  stub_detached 7
+  launch_team "impl"
+  ark_in_repo dispatch impl "one" >/dev/null 2>&1
+  within 5 test -f "$REPO/go"; sleep 3
+  if [ "${BATS_TEST_NUMBER:-0}" -ge 0 ]; then command tmux -L "$TMUX_SOCK" kill-pane -t "$(pane_of impl)"; fi
+  await_done impl
+  [[ "$(done_line 2)" == CLOSED* ]] || { cat "$REPO/.agent-out/impl.done"; false; }
+  rm -f "$REPO/go"
+  ark_in_repo stop --all --yes >/dev/null 2>&1
+
+  launch_team "impl"
+  ark_in_repo dispatch impl "two" >/dev/null 2>&1
+  within 5 test -f "$REPO/go"
+  ark_in_repo stop --all --yes --keep-out >/dev/null 2>&1
+  sleep 8
+  [ ! -f "$REPO/late" ]
+}
+
 @test "a hung worker that ignores Ctrl-C does not keep the pane" {
   stub_cli claude 'exec sleep 600'
   stub_worker 'trap "" INT; while :; do sleep 1; done'
@@ -789,7 +834,10 @@ done_line() { sed -n "$1p" "$REPO/.agent-out/impl.done"; }
   stub_cli claude 'exec sleep 600'
   stub_cli opencode 'case "$1" in
   models) echo good/model ;;
-  run) printf "%s\n" "$@" > oc.args; echo "SUMMARY: did it" ;;
+  run) case "$*" in *--help*) echo "  --standalone"; exit ;; esac
+    printf "%s\n" "$@" > oc.args
+    echo "{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"SUMMARY: did it\"}}"
+    echo "{\"type\":\"step_finish\",\"part\":{\"reason\":\"stop\",\"tokens\":{}}}" ;;
 esac'
   ln -s "$ARKESTRA" "$BIN_DIR/ark"        # installed, it is a link too
   # answers: Enter = this checkout, y = launch
@@ -809,6 +857,7 @@ esac'
   [ "$status" -eq 0 ]
   [[ "$output" == *"did it"* ]]
   grep -qx -- '--dangerously-skip-permissions' "$REPO/oc.args"
+  grep -qx -- '--standalone' "$REPO/oc.args"
   grep -qx 'good/model' "$REPO/oc.args"
 
   # the same name again is refused while it runs
