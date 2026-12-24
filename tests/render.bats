@@ -3,7 +3,7 @@
 # THE STEP VIEW: events of an agent CLI -> lines a person can follow (render.jq)
 #
 # fixtures/<cli>.jsonl are real runs of the CLIs, shortened, without IDs and local paths
-# (opencode, pi, reasonix and Kimi with a scripted model behind them, so that all do the
+# (opencode, pi, dsh and Kimi with a scripted model behind them, so that all do the
 # same job, with a failing command, read and edit in it); fixtures/<cli>.txt is what they
 # should look like. After a deliberate change of the view, `UPDATE=1 bats tests/render.bats`
 # saves the new look there: read the diff.
@@ -222,7 +222,9 @@ EOF
 opencode|{"type":"error","error":{"type":"provider.auth","message":"This API key has expired. Create a new one.","status":401}}|This API key has expired. Create a new one.
 opencode|{"type":"step_finish","part":{"reason":"length","tokens":{"input":1,"output":1}}}|stopped before it was finished (length)
 pi|{"type":"agent_end","willRetry":false,"messages":[{"role":"assistant","content":[],"stopReason":"error","errorMessage":"No API key for provider: openai"}]}|No API key for provider: openai
-reasonix|{"kind":"turn_done","status":"failed","err":"credits exhausted (HTTP 402)\nmore"}|credits exhausted (HTTP 402)
+dsh|{"type":"final","reason":{"kind":"error","error":{"code":"MISSING_CREDENTIAL","message":"no API key\nmore"}},"text":""}|no API key
+dsh|{"type":"final","reason":{"kind":"aborted"},"text":""}|stopped before it was finished
+dsh|{"type":"error","message":"unknown option"}|unknown option
 EOF
   # pi tries again after some errors, and then its answer counts
   run result pi < <(echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"busy"}}'
