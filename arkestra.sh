@@ -412,7 +412,11 @@ harness_spec() {
   # ---- pi ----------------------------------------------------------------
   pi:models)  pi --list-models 2>/dev/null | sed -n '2,$p' | awk '{print $1"/"$2}' ;;
   pi:default) pi_default ;;
-  pi:valid)   pi --list-models 2>/dev/null | grep -q "${m##*/}" ;;
+  # provider/model or model, with or without a thinking level (:high). Exactly: pi
+  # takes gpt-5 for some gpt-5-mini, and then the wrong model works on the task.
+  pi:valid)   pi --list-models 2>/dev/null | awk -v m="$m" '
+                BEGIN { t=m; sub(/:(off|minimal|low|medium|high|xhigh|max)$/, "", t) }
+                NR > 1 && ($2==m || $2==t || $1"/"$2==m || $1"/"$2==t) { f=1 } END { exit !f }' ;;
   pi:worker)  echo "pi --approve --model $m -p $t" ;;
   pi:install) echo "pi CLI  (impl/git roles)" ;;
 
