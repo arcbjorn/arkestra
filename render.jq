@@ -3,7 +3,8 @@
 #   cli --json ... | jq -nRj --unbuffered ARGS -f render.jq        (see render() in arkestra.sh)
 #
 # $mode  view    the pane: header, one line per step, a closing card
-#        result  after the run: "ok" or "fail", then a one-line summary (empty if unknown)
+#        result  after the run: "ok" or "fail", a one-line summary (empty if unknown), and
+#                the checks it ran
 #        state   during the run: the command in progress, or nothing
 # $cli   whose events these are; each CLI has a translator below
 # $ws    the workspace, cut off the front of paths
@@ -183,6 +184,36 @@ def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif 
 # plan or a tool is no such work: some tick off their list after the answer.
 def worked($e): if $e.verb | among(["tool", "plan"]) then . else .after = ($e.verb + " " + ($e.label // "" | flat | cut(60))) end;
 
+# ---- did it test its work? -------------------------------------------------------
+# Commands that test, build or lint, by the look of them, with their last outcome and
+# whether files were edited after it. Only for telling, never for judging a run.
+def bare:                                             # no quoted text, no here-documents
+  gsub("<<-?\\s*['\"]?(?<w>\\w+)['\"]?[\\s\\S]*?\n\\s*\\k<w>(?=\\s|$)"; "")
+  | [scan("\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"|'[^']*'|[^'\"]+|['\"]")]
+  | map(if test("^['\"]") and test("[\\s;&|]") then "''" else . end) | join("") | gsub("\\s*[0-9]?>&?\\s*(/dev/null|[0-9])"; "");
+# {name, sure} or null. Not sure if the exit code is not the check's own: "npm test | tail"
+def check:
+  if length > 3000 then null else bare as $all
+  | ($all | [splits("\\s*(;|\n)\\s*")] | map(select(. != "")) | .[-1] // "") as $end
+  | $all | [splits("\\s*(&&|[|]+|;|\n)\\s*")]
+  | map(gsub("^((do|then|else|time|[({!])\\s+)+"; "")
+      | select((test("^(\\w+=\\S* +)*(cat|sed|awk|rg|grep|ls|find|head|tail|git|nl|wc|echo|printf|cd|jq|cp|mv|rm|mkdir|touch|diff|which|command|type|test|\\[|less|tree|stat|sort|sleep|for|if|while|case|chmod|export|curl|open)( |$)|^(npm|pnpm|yarn|bun|pip3?|brew|cargo|go|apt|apt-get) +(i|install|add|ci|get|remove|uninstall)( |$)") | not)
+        and test("(^|[^[:alnum:]_.-]|--)(tests?|spec|lint|check|build|tsc|typecheck|type-check|pytest|unittest|jest|vitest|mocha|rspec|phpunit|mypy|pyright|ruff|eslint|clippy|vet|shellcheck|bats|verify)([^[:alnum:]_.-]|$)|(^|[ /])tests?[./_-]|[._-](test|spec)[.]")) | flat)
+  | if length == 0 then null
+    else {name: (join(" && ") | cut(60)), sure: (all(. as $c | $end | contains($c)) and ($end | contains("|") | not))} end end;
+def tracked($e):
+  if $e.k == "start" or $e.k == "step" then
+    (if ($e.verb | among(["edit", "write", "del"])) or ($e.all // "" | test("(^|[ ;&])(sed|perl) +-[a-z]*i|apply_patch")) then .edits += 1 else . end)
+    | if $e.verb == "run" and $e.id then .shell[$e.id] = ($e.all // $e.label) else . end
+  elif $e.k == "end" and .shell[$e.id] then
+    (.shell[$e.id] | try check catch null) as $c | .shell |= del(.[$e.id])
+    | if $c then .checks[$c.name] = {how: (if $c.sure | not then "ran, result not known" elif $e.ok then "ok" else "FAILED" end), edits} else . end
+  else . end;
+def checks: .edits as $n
+  | [.checks | to_entries[] | "\(.key) \(.value.how)" + (if .value.edits < $n then " (before the last edit)" else "" end)]
+  | .[-3:] | join(", ");
+def untested: {checks: {}, edits: 0, shell: {}};
+
 # ---- the view ------------------------------------------------------------------
 def narrow: $cols < 56;                               # no space for the clock
 def gutter: if narrow then 8 else 14 end;             # "  0:07 run    "
@@ -281,12 +312,15 @@ def card:
   | ($facts | join(" · ")) as $line
   | (if ($word + $took + $line | length) + 8 <= $cols then "   " + ($line | dim) + "\n"
      else "\n" + ($line | wrap($cols - 3) | map("  " + dim + "\n") | join("")) end) as $tail
+  | (checks | if . == "" then "" else ("ran " + .) as $l | $l | wrap($cols - 3) | map("  " + (if $l | test("FAILED") then paint("38;5;1"; .) else dim end) + "\n") | join("") end) as $checks
   | put("  " + ("─" * ([$cols - 4, 10] | max) | dim) + "\n"
       + "  " + paint(if $v.ok then "1;38;5;2" else "1;38;5;1" end; $word) + "  " + $took
       + (if $line == "" then "\n" else $tail end)
+      + $checks
       + (if $v.ok and ($v.said | not) then "" else ($v.sum | if . == "" then "The worker stopped before it was finished." else prose end | wrap($cols - 3) | map("  " + . + "\n") | join("")) end));
 
 def step($e):
+  tracked($e) |
   if $e.k == "chunk" then .chunks += $e.text
   elif $e.k == "say" then settle | message($e.text)
   elif $e.k == "start" then begin($e)
@@ -301,7 +335,7 @@ def step($e):
   else . end;
 
 def fresh: {out: "", t: 0, t0: now, open: null, running: {}, chunks: "", text: "", last: "", held: null, said: false, commands: 0, failed: 0,
-  files: {}, add: 0, del: 0, tokens: 0, cost: null, noted: null, after: null, fatal: null, done: false};
+  files: {}, add: 0, del: 0, tokens: 0, cost: null, noted: null, after: null, fatal: null, done: false} + untested;
 # One odd event must not end the view, so whatever goes wrong in it is skipped.
 def feed($raw):
   .out = "" | .t = now - .t0 | . as $before
@@ -319,14 +353,14 @@ else
     | [.[]] | .[0] // empty | cut(200)
   else
     def heard: if .chunks | test("\\S") then .last = .chunks | .chunks = "" | .after = null else . end;
-    reduce events as $e ({chunks: "", last: "", noted: null, after: null, fatal: null, done: false};
-      if $e.k == "chunk" then .chunks += $e.text
+    reduce events as $e ({chunks: "", last: "", noted: null, after: null, fatal: null, done: false} + untested;
+      tracked($e) | if $e.k == "chunk" then .chunks += $e.text
       elif $e.k == "say" then heard | .last = $e.text | .noted = null | .after = null
       elif $e.k == "note" then if $e.bad then .noted = ($e.text | flat) else . end
       elif $e.k == "fatal" then .fatal = $e.text
       elif $e.k == "done" then .done = true
       elif $e.k == "start" or $e.k == "step" then heard | .noted = null | worked($e)
       else . end)
-    | heard | verdict | (if .ok then "ok" else "fail" end) + "\n" + .sum + "\n"
+    | heard | verdict as $v | (if $v.ok then "ok" else "fail" end) + "\n" + $v.sum + "\n" + checks + "\n"
   end
 end
