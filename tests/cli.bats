@@ -299,6 +299,8 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   ark set coding --effort medium 2>/dev/null; ark set impl --effort default 2>/dev/null
   [ "$(grep -c effort "$conf")" = 1 ]
   [ "$(with 'effort_for coding; effort_for impl')" = medium ]
+  ark set Engineer --effort high 2>/dev/null                # the full name does as well
+  grep -q '^effort coding high$' "$HOME/.config/arkestra/agents.conf"
   run ark set coding --effort max
   [ "$status" -ne 0 ]
   [[ "$output" == *"low, medium, high or default"* ]] || { echo "$output"; false; }
@@ -417,9 +419,12 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
 
 @test "wait before any dispatch says so instead of hanging" {
   team 'impl    pane=%1  harness=pi  model=m'
-  run ark wait impl
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"nothing has been dispatched to 'impl' yet"* ]]
+  local r
+  for r in impl implementer; do
+    run ark wait "$r"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"nothing has been dispatched to the Implementer yet"* ]] || { echo "$output"; false; }
+  done
 }
 
 @test "wait refuses a role that is not on the team" {
