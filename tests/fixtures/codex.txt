@@ -1,8 +1,8 @@
 ╭─ ▶ coding · codex · m1
 │  Do the steps in order.
 ╰─
-  I’ll run the commands in order, then inspect the repo for the notes and the
-  slug.js explanation.
+  0:00 I’ll run the commands in order, then inspect the repo for the notes and
+       the slug.js explanation.
   0:00 run    sleep 12 && echo waited                             ok
   0:00 run    ls /does-not-exist                                  exit 1
               ls: /does-not-exist: No such file or directory

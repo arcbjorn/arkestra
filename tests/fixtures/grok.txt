@@ -1,8 +1,8 @@
 ╭─ ▶ coding · grok · m1
 │  Do the steps in order.
 ╰─
-  I'll run the steps in order, starting with the sleep command, then explore
-  the repo for the later steps.
+  0:00 I'll run the steps in order, starting with the sleep command, then
+       explore the repo for the later steps.
   0:00 run    sleep 12 && echo waited
   0:00 list   .
   0:00 read   src/slug.js
