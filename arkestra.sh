@@ -21,12 +21,8 @@
 #   <=2 workers -> single window (orch left, workers stacked right, main-vertical)
 #   >2 workers  -> orch+worker1 in w0; remaining workers 2-per-window
 #
-# Roles (fixed priority, unused skipped, no gaps):
-#   1 arch    codex     architecture / 2nd opinion
-#   2 coding  opencode  complex coding
-#   3 impl    pi        direct implementation
-#   4 logs    agy       deep log / investigation
-#   5 git     pi        git operations (small/fast)
+# Roles: arch coding impl logs git, always in this order, unused skipped, no gaps.
+# role_table says what each is for, defaults.conf who does it unless the user has set it.
 #
 # bash 3.2 safe: no associative arrays, no \s in sed, no `timeout`.
 set -eu
@@ -199,25 +195,38 @@ ui_input() {
 # Persistent per-role model defaults (set once via `arkestra set <role>`).
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/arkestra"
 CONF="$CONF_DIR/agents.conf"
+DEFAULTS="${ARKESTRA_DEFAULTS:-$(self_dir)/defaults.conf}"      # (another file is for the tests)
 
+# settings — the lines that count: the user's, and from defaults.conf those for what the user has
+# not set. A role whose CLI the user has set takes nothing from there: a fallback sends the task to
+# another company, and nobody should get one behind a choice of their own.
+settings() {
+  local own="$CONF" def="$DEFAULTS"
+  [ -f "$own" ] || own=/dev/null
+  [ -f "$def" ] || def=/dev/null
+  awk '/^[[:space:]]*(#|$)/ { next }
+    { part = ($1 == "effort" || $1 == "fallback"); r = part ? $2 : $1; k = part ? $1 : "cli" }
+    own { has[r, k] = 1; print; next }
+    !((r, "cli") in has) && !((r, k) in has)' own=1 "$own" own=0 "$def"
+}
 # conf line format: <role> <harness> <model>
 # The MODEL IS THE REST OF THE LINE, not field 3: a model id can contain spaces
 # (agy's own default resolves to the literal "agy default"), and taking $3 alone
 # silently truncated it — the saved value then reached the CLI as `--model agy`.
 # PANES.md's reader has always taken the rest of the line; these now agree.
-# saved harness's model; empty if role unset
+# the role's model; empty if its line has none
 conf_get() {
-  [ -f "$CONF" ] || return 0
-  awk -v r="$1" '$1==r{ sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, ""); print; exit }' "$CONF"
+  settings | awk -v r="$1" '$1==r && !n++ && NF>2 { sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, ""); print }'
 }
-# saved harness (field 2); empty if role unset
-conf_harness() { [ -f "$CONF" ] || return 0; awk -v r="$1" '$1==r{print $2; exit}' "$CONF"; }
+# its harness (field 2)
+conf_harness() { settings | awk -v r="$1" '$1==r && !n++ {print $2}'; }
+# own_role <role> — has the user set its CLI?
+own_role() { [ -f "$CONF" ] && awk -v r="$1" '$1==r{f=1} END{exit !f}' "$CONF"; }
 # effort_for <role> — how hard it thinks unless the task says otherwise: the line
-# "effort <role> <level>" in agents.conf. Empty: as the CLI is set up. Commits need no
+# "effort <role> <level>". Empty: as the CLI is set up. Commits need no
 # thinking, so git starts low.
 effort_for() {
-  local e=""
-  [ ! -f "$CONF" ] || e=$(awk -v r="$1" '$1=="effort" && $2==r{print $3; exit}' "$CONF")
+  local e; e=$(settings | awk -v r="$1" '$1=="effort" && $2==r && !n++ {print $3}')
   [ -n "$e" ] || [ "$1" != git ] || e=low
   if is_effort "$e"; then echo "$e"; fi
 }
@@ -229,8 +238,8 @@ is_effort() { case "$1" in low|medium|high|xhigh) return 0 ;; *) return 1 ;; esa
 # no effort of its own, but the role's.
 # fallbacks_for <role> — lines "<cli> <effort|-> <model>"
 fallbacks_for() {
-  [ ! -f "$CONF" ] || awk -v r="$1" '$1=="fallback" && $2==r && NF>4 {
-    sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, ""); print }' "$CONF"
+  settings | awk -v r="$1" '$1=="fallback" && $2==r && NF>4 {
+    sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, ""); print }'
 }
 # chain_for <role> <cli> <model> <out> [<effort>] — who may do this task: the pane's own CLI, and
 # what stands after it in the role's fallbacks. The same lines, each with the effort it gets:
@@ -254,9 +263,9 @@ conf_set() {
   mkdir -p "$CONF_DIR"
   if [ ! -f "$CONF" ]; then
     cat > "$CONF" <<'EOF'
-# arkestra per-role overrides. EMPTY by default -> each role uses its default
-# harness (CLI) and that CLI's own configured model. Add a line ONLY to override.
-# Resolution: 1) --<role> flag (session) 2) this file 3) the default.
+# Your own settings per role. A role that has no line here is as in arkestra's
+# defaults.conf. One that has is all yours: no effort or fallback comes from there.
+# Resolution: 1) --<role> flag (session) 2) this file 3) defaults.conf.
 # Format: <role> <harness> <model>   (set via `arkestra set <role>`).
 #         effort <role> <level>
 #         fallback <role> <harness> <effort or -> <model>   (as many as you like)
@@ -407,6 +416,15 @@ lead_ready() {
   case "$said" in *'"loggedIn":false'*|[Nn]otloggedin*) return 1 ;; esac
 }
 
+role_table() {
+  local r what
+  for r in $PRIORITY; do
+    case "$r" in arch) what="architecture / second opinion" ;; coding) what="complex coding" ;;
+      impl) what="direct implementation" ;; logs) what="deep log / investigation" ;; git) what="git operations (small/fast)" ;; esac
+    printf '  %-7s %-13s %-9s %s\n' "$r" "$(role_name "$r")" "$(default_harness "$r")" "$what"
+  done
+}
+
 usage() {
   # @ is the invocation placeholder; replaced with $INVOKE (arkestra / ark) so the
   # help matches how this install is actually driven.
@@ -415,12 +433,10 @@ usage() {
 
   @ [roles...] [--<role> model] ...
 
-ROLES (fixed priority, give any subset; unused are skipped):
-  arch    Architect     codex     architecture / second opinion
-  coding  Engineer      opencode  complex coding
-  impl    Implementer   pi        direct implementation
-  logs    Investigator  agy       deep log / investigation
-  git     Git Operator  pi        git operations (small/fast)
+ROLES (any subset, always in this order; with the CLI each has by default):
+EOF
+  role_table
+  sed "s|@|$INVOKE|g" <<'EOF'
 Panes and results show the full name. Commands take both (git-operator).
 
 OVERRIDE a role's model for this session:
@@ -435,7 +451,7 @@ SET a persistent per-role default (picker lists the CLI's real models):
                                # gets the task if a login, a limit or the service of the
                                # first fails; call it again for more; "none" removes all
 
-Model resolution per role: --flag  >  agents.conf  >  the CLI's own default.
+Model resolution per role: --flag  >  agents.conf  >  arkestra's defaults.conf.
 Bare `@` starts all five, without those whose CLI cannot be used, and confirms.
 The orchestrator runs as pane 0; you attach to watch. At launch you pick who
 orchestrates (claude default, or codex). Each gets a tailored brief + roster
@@ -496,12 +512,13 @@ OTHER COMMANDS:
 EOF
 }
 
-# ---- role -> DEFAULT harness (the hardwired one; agents.conf overrides it) ----
-default_harness() { case "$1" in
-  arch) echo codex;; coding) echo opencode;; impl) echo pi;;
-  logs) echo agy;; git) echo pi;; esac; }
+# ---- role -> its CLI in defaults.conf ----
+default_harness() {
+  local h; h=$(awk -v r="$1" '$1==r && !n++ {print $2}' "$DEFAULTS" 2>/dev/null || true)
+  echo "${h:-claude}"      # a copy of the script alone has no such file
+}
 
-# ---- resolve a role's harness: agents.conf > default_harness (OVH_<role> is for the tests) ----
+# ---- resolve a role's harness: agents.conf > defaults.conf (OVH_<role> is for the tests) ----
 harness_for() {
   local role="$1" h
   eval "h=\${OVH_$role:-}"; [ -n "$h" ] && { echo "$h"; return; }
@@ -1467,10 +1484,10 @@ probe() {
   printf "    ${GRAY}${B}%-12s  %-9s  %-26s  %s${NC}\n" ROLE HARNESS MODEL SOURCE >&2
   for r in $roles; do
     local harness model src
-    harness=$(harness_for "$r")            # --flag > conf > default_harness
+    harness=$(harness_for "$r")            # agents.conf > defaults.conf
     eval "model=\${OVR_$r:-}"
     if [ -n "$model" ]; then src="flag"
-    elif model=$(conf_get "$r"); [ -n "$model" ]; then src="config"
+    elif model=$(conf_get "$r"); [ -n "$model" ]; then src="config"; own_role "$r" || src="default"
     else model=$(default_for "$harness"); src="cli"; fi
     # The first that is there gets the role; what comes after it is only shown.
     local first="$harness · $model" got="" more="" h own m
