@@ -227,7 +227,8 @@ A process that starts and loses its parent between two looks of the watchdog can
 - **If the watchdog dies** (a reboot, say), `wait` starts a new one.
 - **If the server stops answering**, the run is given 90s to recover, then reported as
   `LOST`.
-- **The name on top of a pane** is its label (`pane_name`). It wins over the title that the
+- **The name on top of a pane** is its label (`rex_title`). Rex has no second text and nothing
+  right-aligned there, so the folder follows the name. The label wins over the title that the
   program in it sets. A pane without a label shows the program's, which is why the lead's
   gets one too.
 - **A new pane gets a fresh login environment.** `.orch.sh` therefore hands the lead the
