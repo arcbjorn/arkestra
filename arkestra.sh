@@ -284,6 +284,14 @@ conf_swap() {
   # a link, as into a folder of dotfiles, stays one
   if [ -L "$CONF" ]; then cat "$CONF.tmp" > "$CONF"; rm -f "$CONF.tmp"; else mv "$CONF.tmp" "$CONF"; fi
 }
+# conf_drop <role> — nothing of our own for it any more
+conf_drop() { conf_swap '$1 == r || (($1 == "effort" || $1 == "fallback") && $2 == r)' "$1" "" "" ""; }
+# conf_own <role> — the user changes a part of what comes from the defaults: write down all of it
+conf_own() {
+  ! own_role "$1" || return 0
+  local now; now=$(settings | awk -v r="$1" '$1 == r || (($1 == "effort" || $1 == "fallback") && $2 == r)')
+  conf_drop "$1"; [ -z "$now" ] || printf '%s\n' "$now" >> "$CONF"
+}
 conf_effort() { conf_swap '$1 == "effort" && $2 == r' "$1" "" "" "$([ "$2" = default ] || echo "effort $1 $2")"; }
 # conf_fallback <role> [<cli> <effort> <model>] — one more, at the end; without it, none any more
 conf_fallback() {
@@ -446,6 +454,7 @@ SET a persistent per-role default (picker lists the CLI's real models):
   @ set coding        # then pick from the list; saved to agents.conf
   @ set coding claude sonnet   # the same without the list
   @ set all claude sonnet      # every role: enough to start with one CLI
+  @ set coding default         # back to arkestra's defaults; also: set all default
   @ set coding --effort low    # low, medium, high, xhigh; default = as the CLI is set up
   @ set coding --fallback codex <model> --effort high
                                # gets the task if a login, a limit or the service of the
@@ -3983,7 +3992,7 @@ cmd_set() {
   local role name
   if [ "${1:-}" = all ]; then      # the same for every role, in one line each
     shift
-    case "$#:${1:-}" in 0:*|1:[!-]*) die "set all needs a CLI and a model, like: $INVOKE set all claude sonnet" ;; esac
+    case "$#:${1:-}" in 1:default) : ;; 0:*|1:[!-]*) die "set all needs a CLI and a model, like: $INVOKE set all claude sonnet" ;; esac
     ui_title "configure all roles"; echo >&2
     SET_ALL=first
     for role in $PRIORITY; do cmd_set "$role" "$@"; SET_ALL=next; done
@@ -4006,7 +4015,9 @@ cmd_set() {
     esac
     [ "$#" -eq 0 ] || shift
   done
-  if [ -n "$fallback" ]; then
+  if [ "$first" = default ] && [ "$n" = 1 ] && [ -z "$fallback$effort" ]; then conf_drop "$role"
+  elif [ -n "$fallback" ]; then
+    conf_own "$role"
     if [ "$first" = none ]; then conf_fallback "$role"; else
       set_pick "$role" "" "" "$first" "$rest" "$n"
       conf_fallback "$role" "$SET_H" "$effort" "$SET_M"
@@ -4016,6 +4027,7 @@ cmd_set() {
       set_pick "$role" "$(conf_harness "$role")" "$(conf_get "$role")" "$first" "$rest" "$n"
       conf_set "$role" "$SET_H" "$SET_M"
     fi
+    [ "$effort" != default ] || conf_own "$role"      # else the one from the defaults would count
     [ -z "$effort" ] || conf_effort "$role" "$effort"
   fi
 
