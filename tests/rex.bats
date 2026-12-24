@@ -27,6 +27,7 @@ setup_file() {
     "$REAL_REX" server run --listen "unix://$REX_LAB/s" --state-dir "$REX_LAB/state" \
     --config "$REX_LAB/init.lua" > "$REX_LAB/log" 2>&1 3>&- &
   echo "$!" > "$REX_LAB/pid"
+  when_gone teardown_file
   local i=0
   until lab whoami >/dev/null 2>&1; do
     i=$((i+1)); [ "$i" -lt 50 ] || { cat "$REX_LAB/log" >&2; return 1; }
@@ -35,7 +36,7 @@ setup_file() {
 }
 
 teardown_file() {
-  [ -n "${REX_LAB:-}" ] || return 0
+  [ -n "${REX_LAB:-}" ] && [ -f "$REX_LAB/pid" ] || return 0
   kill "$(cat "$REX_LAB/pid")" 2>/dev/null || true
   rm -rf "${REX_LAB:?}"
 }
