@@ -227,8 +227,22 @@ def opencode:
     elif .type == "error" then {k: "fatal", text: (.error | .message? // .data.message? // .name? // "the run failed" | lines[0] // "the run failed")}
     else empty end;
 
+def pi:
+  def failed: .stopReason | among(["error", "aborted", "length"]);
+  def reason: .errorMessage // "stopped before it was finished (\(.stopReason))";
+  if .type == "message_end" and .message.role == "assistant" then .message
+    | (.content | said | select(test("\\S")) | {k: "say", text: .}),
+      {k: "usage", more: true, tokens: (.usage.totalTokens // 0), cost: .usage.cost.total?},
+      (if failed then {k: "note", text: reason, bad: true} else empty end)        # may be tried again
+  elif .type == "tool_execution_start" then begun(.toolCallId; .toolName; .args | args)
+  elif .type == "tool_execution_end" then
+    (.result.content | said) as $out | ended(.toolCallId; .isError | not; $out | code; $out)
+  elif .type == "agent_end" and .willRetry != true then
+    [.messages // [] | .[] | select(.role == "assistant")] | .[-1] // {} | if failed then {k: "fatal", text: reason} else {k: "done"} end
+  else empty end;
+
 def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif $cli == "agy" then agy
-  elif $cli == "opencode" then opencode else empty end;
+  elif $cli == "opencode" then opencode elif $cli == "pi" then pi else empty end;
 
 # What it did since its last message. Work with no word after it is an unfinished run:
 # "Now I will run the tests", the tests, the end. It must not pass for an answer. A
