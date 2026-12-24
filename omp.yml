@@ -1,0 +1,16 @@
+# What arkestra changes about oh my pi for one run of a worker (omp --config), on top of the
+# user's own settings. See "omp" in arkestra.sh.
+
+# A service that does not answer: each of these is a round of six tries that takes 16 seconds.
+# After that somebody else can have the task.
+retry:
+  maxRetries: 2
+
+# A long command stays part of its step, where arkestra can see it, and is not moved to the
+# background.
+async:
+  printWake: false
+
+# The servers that a repository sets up for Claude, Codex or OpenCode are not for this worker.
+mcp:
+  enableProjectConfig: false
