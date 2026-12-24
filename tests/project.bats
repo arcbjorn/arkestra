@@ -67,8 +67,8 @@ commands() {
 
 @test "every option is in the help and in the README" {
   local o help; help=$(bash "$ARKESTRA" --help)
-  for o in $(sed -n '/^main() {/,/^}/p;/^cmd_stop() {/,/^}/p' "$ROOT/arkestra.sh" \
-               | grep -oE '^ +--[a-z-]+[)|]|^    --[a-z-]+\)|;; --[a-z-]+\)' | grep -oE -- '--[a-z-]+' | sort -u); do
+  for o in $(sed -n '/^main() {/,/^}/p;/^cmd_stop() {/,/^}/p;/^cmd_dispatch() {/,/^}/p;/^cmd_wait() {/,/^}/p;/^cmd_set() {/,/^}/p' "$ROOT/arkestra.sh" \
+               | grep -oE '^ +--[a-z-]+[)|]|^    --[a-z-]+\)|(;;|case "\$1" in|=) --[a-z-]+( |\))' | grep -oE -- '--[a-z-]+' | sort -u); do
     case "$o" in --help|--arch|--coding|--impl|--logs|--git) continue ;; esac    # --<role>
     printf '%s\n' "$help" | grep -qF -- "$o" || { echo "not in the help: $o"; return 1; }
     grep -qF -- "$o" "$ROOT/README.md" || { echo "not in the README: $o"; return 1; }
@@ -110,6 +110,10 @@ commands() {
   for f in ORCHESTRATOR.md ORCHESTRATOR-CODEX.md; do
     for code in 0 75 124; do
       grep -qE "^- exit $code +->" "$ROOT/$f" || { echo "$f does not explain exit $code"; return 1; }
+    done
+    # what the script adds to a result, and what else a failure can be called
+    for code in changed committed check ran "NOT DONE" "CHECK FAILED" answer.md; do
+      grep -qF -- "$code" "$ROOT/$f" || { echo "$f does not explain '$code'"; return 1; }
     done
     # the only placeholder launch fills in
     run bash -c "grep -oE '\{\{[^}]*\}\}' '$ROOT/$f' | sort -u"
