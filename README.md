@@ -57,7 +57,7 @@ You need:
 - **a lead**: `claude` or `codex`
 - **a CLI for each role you use**, logged in ([list](#clis-used)). Any role can use any
   of them (`arkestra set <role>`), so one is enough to start.
-- `jq`, to see what Codex and Grok are doing [step by step](#what-a-worker-pane-shows).
+- `jq`, to see what Codex, Grok and agy are doing [step by step](#what-a-worker-pane-shows).
   Recent macOS versions include it; without it you get those CLIs' own output.
 - `gum`, if you like nicer prompts. Without it they are plain text.
 
@@ -102,8 +102,8 @@ How one task flows — the orchestrator never touches the work, only the result:
    │  .done   │◀─────────────────────┘                  ▼
    └────┬─────┘                                  ┌──────────────┐
         │                                        │  watchdog    │
-   exit 0 ──▶ read summary · diff --stat ·       │  has it been │
-        │     integrate · next task              │  silent too  │
+   exit 0 ──▶ read result: summary · files       │  has it been │
+        │     changed · check · next task        │  silent too  │
         │                                        │  long?*      │
         │                                        └──────┬───────┘
    ≠0 / 124 ──▶ HALT · report · never DIY               │ write 124:
@@ -139,37 +139,54 @@ How one task flows — the orchestrator never touches the work, only the result:
   ([details](#what-a-worker-can-read)).
 - **A question is not a hang.** If a worker stops at a permission or login prompt,
   the lead tells you which one, instead of retrying into the same prompt.
-- **Reviews are cheap.** The lead reads a one-line summary and `git diff --stat`, and
-  opens the full output only when something looks wrong.
+- **A result is more than the worker's word.** arkestra itself adds which files changed
+  and whether the check passed, a command such as `npm test` that the lead can name for a
+  task. If the check fails, so has the task ([results](#results)).
+- **Reviews are cheap.** For a change the lead reads a few lines, and opens the diff only
+  when something looks wrong. What a reviewer or investigator found it gets in full.
 
 [docs/INTERNALS.md](docs/INTERNALS.md) explains the machinery: the files, how hangs
 are told from work, and what differs between Rex and tmux.
 
 ## What a worker pane shows
 
-Codex and Grok report their work as events, and arkestra turns those into one line per
-step: when, what, and how it went. A step appears when it starts, so you can see what
-a quiet worker is busy with.
+Codex, Grok and agy report their work as events, and arkestra turns those into one line
+per step: when, what, and how it went. A step appears when it starts, so you can see what
+a quiet worker is busy with, and after ten seconds a clock runs beside it.
 
 ```
 ╭─ ▶ coding · codex · gpt-6.3-astra
 │  The tests fail. Find out why and fix src/slug.js.
 ╰─
-  I'll run the tests to reproduce the failure, then check src/slug.js.
+  0:04 I'll run the tests to reproduce the failure, then check src/slug.js.
   0:06 run    npm test                                exit 1 16s
               ✖ slug (0.676292ms)
+  0:28 plan   2/3  Replace every space
   0:28 edit   src/slug.js
-  0:30 run    npm test && git diff --check            ok 16s
+  0:30 run    npm test                                ok 16s
 
-  replace() only replaced the first space, so I used replaceAll().
+  0:49 replace() only replaced the first space, so I used replaceAll().
   ──────────────────────────────────────────────────────────────
   DONE  51s   1 file · 2 commands, 1 failed · 98k tokens
+  ran npm test ok
   Fixed slug generation to replace every space. All tests pass.
+  changed   1 file +1 -1: src/slug.js +1 -1
+  check     npm run lint: ok, 3s
 ```
 
 The output of a command is left out unless it fails. All of it is in
-`.agent-out/<role>.events.jsonl`. The other CLIs show their own output, and
-`export ARKESTRA_VIEW=raw` brings that back for Codex and Grok too.
+`.agent-out/<role>.events.jsonl`. In Rex the current step is also on the worker's tab. The
+other CLIs show their own output, and `export ARKESTRA_VIEW=raw` brings that back for all.
+
+`arkestra status` tells the same in one line per role, wherever you are in the repo:
+
+```
+  arch    done            codex · gpt-6.3-astra
+          Two findings: the cache is never cleared, and slug() keeps spaces.
+  coding  works, 1m 12s   grok · grok-4.5
+          run npm test
+  git     idle            pi · openai/gpt-5.5-mini
+```
 
 ## Rex or tmux
 
@@ -192,7 +209,7 @@ team to wherever it runs, and teams of both kinds can run at once. `sessions` an
 | `.out` (CLIs without steps) | the pane's text, as Rex holds it                 | a `script` recording, stripped of escapes   |
 | worker asks for permission  | **stays alive; answer it and it goes on**        | ended after 90s, reported                   |
 | hung worker                 | pane closed, which ends it even if it ignores signals | Ctrl-C, then the pane is restarted     |
-| state at a glance           | working / failed / asking, on the tab            | —                                           |
+| state at a glance           | working (and at what) / failed / asking, on the tab | only in the pane, or `arkestra status`   |
 | results for a Claude lead   | wake it, and so does a worker that asks something | wake it                                    |
 
 ## What a worker can read
@@ -246,6 +263,18 @@ arkestra coding --coding opencode/gpt-5.5   # one-session override
 The picker lists the CLI's real models; you can also type any callable id.
 [CONFIG-SNAPSHOT.md](CONFIG-SNAPSHOT.md) shows how each CLI's own model is found.
 
+**How hard a model thinks** decides much of the time and the price of a task. The lead can
+choose it per task (`--effort low` for a small, clear change), and you can set it per role:
+
+```bash
+arkestra set coding --effort medium     # low, medium or high; saved
+arkestra set coding --effort default    # back to how the CLI itself is set up
+```
+
+Without either, each CLI does as it is set up. Only the git role starts at `low`, because
+commits need no thinking. This works for Codex, Grok, pi, agy and reasonix, unless the
+model's name already says how hard it thinks, as in `openai/gpt-5.5:high`.
+
 **Change a model mid-session** without losing orchestrator context. Workers are
 stateless between dispatches (each runs headless, then exits), so swapping a
 worker's model only needs to take effect on the *next* dispatch:
@@ -286,10 +315,16 @@ client instead of nesting an attach.
 arkestra [roles] [--<role> model] [--name <team>] [--mux rex|tmux] [--start]
 arkestra sessions [name]             # list running teams and go to one
 arkestra attach [name]               # alias for sessions
+arkestra status                      # what every worker does now, or how it ended
 arkestra set <role>                  # set harness + model for a role (saved)
+arkestra set <role> --effort low     # how hard it thinks: low, medium, high, default
 arkestra model [role] [[harness] model]   # hot-swap a LIVE worker's model
 arkestra dispatch <role> "<task>"    # (the orchestrator uses this)
-arkestra wait <role>                 # wait for a worker's result
+    --wait                            #   and wait for the result
+    --check "npm test"                #   run this afterwards; it must succeed
+    --effort low                      #   low, medium or high, for this task
+arkestra wait [--any] [role...]      # wait for these results, or all that are due;
+                                      # --any: until the first one is there
 arkestra stop [--all] [--current] [--keep-out] [--yes]
                                       # stop a team (picks if several)
 arkestra install                     # check/install deps (macOS + Arch/Linux)
@@ -319,18 +354,37 @@ lists it in the repo's `.git/info/exclude`, so your `.gitignore` stays as it is.
 
 | file          | contents                                                  |
 |---------------|-----------------------------------------------------------|
-| `<role>.done` | line 1 is the exit code, line 2 a one-line summary         |
+| `<role>.done` | line 1 is the exit code, line 2 a one-line summary, then what arkestra found out |
+| `<role>.answer.md` | the worker's last message in full: for a reader, all that it found |
 | `<role>.out`  | everything the worker printed, as plain text              |
+| `<role>.check` | the output of the check, if the task had one             |
 
-A Claude lead gets the result by itself. `arkestra wait <role>` prints the same summary
-and exits with the worker's code, for a Codex lead and for scripts:
+A Claude lead gets the result by itself. `arkestra wait <role>` prints the same and exits
+with the worker's code, for a Codex lead and for scripts:
+
+```
+✓ coding done  Fixed slug generation to replace every space. All tests pass.
+  changed: 2 files +9 -1: src/slug.js +1 -1, test/slug.test.js +8
+  ran: npm test ok
+  check: ok, npm run lint
+```
+
+- **`changed`** compares all files before and after the run, so it does not matter how they
+  were changed. What you edit yourself in the meantime is in it too. For the git role it is
+  **`committed`**, with the number of commits.
+- **`check`** is the command from `dispatch --check`. If it fails, the result is
+  `CHECK FAILED`, with the reason.
+- **`ran`** lists tests, builds and linters that the worker ran by itself, as far as arkestra
+  recognizes them, and says so if files were edited after that.
+- **`NOT DONE`** is what a worker is asked to write if it could not do the task. That counts
+  as a failure, and the reason follows.
 
 | exit code | meaning                                                                  |
 |-----------|--------------------------------------------------------------------------|
 | 0         | done                                                                     |
 | 75        | Rex only: the worker is alive and asking something. Answer in its pane, then `wait` again |
 | 124       | ended: no progress, over the time cap, or (tmux) stuck at a prompt. The summary says which |
-| other     | the worker failed                                                        |
+| other     | the worker failed; 1 also if its check failed or it says `NOT DONE`       |
 
 ## Settings
 
@@ -341,7 +395,7 @@ tmux server that is already running does not pass on what you set for one launch
 |------------------------|----------|-------------------------------------------------------------|
 | `ARKESTRA_MUX`         | `auto`   | `rex` or `tmux` uses only that one ([details](#rex-or-tmux)) |
 | `ARKESTRA_STALL`       | `90` or `600` | seconds of silence before a worker counts as hung: 90 for Grok, which streams its thinking, 600 for the others, which are silent while they think |
-| `ARKESTRA_COMMAND`     | `600`    | the same, while the worker runs a command (known for Codex and Grok) |
+| `ARKESTRA_COMMAND`     | `600`    | the same, while the worker runs a command (known for Codex, Grok and agy), and for the check |
 | `ARKESTRA_TIMEOUT`     | `300`    | seconds after which less silence is enough: half of `ARKESTRA_STALL`, if you set that or the worker is Grok. Never ends a worker that shows progress |
 | `ARKESTRA_VIEW`        | `steps`  | `raw` shows every CLI's own output ([details](#what-a-worker-pane-shows)) |
 | `ARKESTRA_PRIVATE`     | `hide`   | `show` lets Codex and Grok workers read keys, logins and histories ([details](#what-a-worker-can-read)) |
@@ -351,7 +405,7 @@ tmux server that is already running does not pass on what you set for one launch
 
 | file                                   | contents                                   |
 |----------------------------------------|--------------------------------------------|
-| `~/.config/arkestra/agents.conf`       | your saved CLI and model per role           |
+| `~/.config/arkestra/agents.conf`       | your saved CLI, model and effort per role   |
 | `~/.local/state/arkestra/rex/`         | which Rex sessions are arkestra's            |
 | `.agent-out/`, `.worktrees/agents-*`   | in the repo: results, and fresh worktrees   |
 
@@ -378,6 +432,10 @@ that CLI once by hand.
 **"UNFINISHED: nothing was said after the last step".** The worker announced something, did
 it, and stopped there. Its changes are in the workspace; look at them, then give it the
 rest as a new task.
+
+**"CHECK FAILED", but the work is fine.** The check runs in the workspace with `bash -c`,
+right after the worker. Try the command there yourself. If it already failed before the
+task, the worker was asked for something else than the check measures.
 
 **The Claude lead waits instead of ending its turn.** Its hooks do not run, usually
 because `disableAllHooks` is set in Claude Code's settings. It works, but you cannot talk
