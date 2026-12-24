@@ -29,9 +29,13 @@ teardown() {
 
 # add_worktree <name> [branch] — a worktree at .worktrees/<name> on agents/<n>
 add_worktree() {
-  local name="$1" br="${2:-agents/$1}"
+  local name="$1" br="${2:-agents/${1#agents-}}"
   git -C "$REPO" worktree add -q -b "$br" "$REPO/.worktrees/$name" master
 }
+
+# stop_team <worktree> <1 for --yes> — clean up after the team that worked there, with
+# nobody there to answer a question
+stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
 
 # ---------------------------------------------------------------------------
 # planning: what would be deleted, and is any of it unsaved
@@ -43,7 +47,7 @@ add_worktree() {
   run cleanup_plan "$REPO" 1
   [ "$status" -eq 0 ]
   [[ "$output" == *"WORKTREE"*"agents-a"*"clean"* ]]
-  [[ "$output" == *"BRANCH"*"agents/agents-a"*"merged"* ]]
+  [[ "$output" == *"BRANCH"*"agents/a"*"merged"* ]]
 }
 
 @test "cleanup_plan marks a worktree with uncommitted files dirty" {
@@ -72,7 +76,7 @@ add_worktree() {
   git -C "$REPO/.worktrees/agents-d" commit -q -m "feat: agent work"
   source_arkestra
   run cleanup_plan "$REPO" 1
-  [[ "$output" == *"BRANCH"*"agents/agents-d"*"unmerged"* ]]
+  [[ "$output" == *"BRANCH"*"agents/d"*"unmerged"* ]]
 }
 
 @test "cleanup_plan calls a branch merged when its work is on another branch" {
@@ -83,10 +87,10 @@ add_worktree() {
   git -C "$REPO/.worktrees/agents-e" add -A
   git -C "$REPO/.worktrees/agents-e" commit -q -m "feat: agent work"
   # a non-agents branch that contains the agent's commit
-  git -C "$REPO" branch keepit agents/agents-e
+  git -C "$REPO" branch keepit agents/e
   source_arkestra
   run cleanup_plan "$REPO" 1
-  [[ "$output" == *"agents/agents-e"*"merged"* ]]
+  [[ "$output" == *"agents/e"*"merged"* ]]
 }
 
 @test "cleanup_plan reports .agent-out only when not kept" {
@@ -122,7 +126,7 @@ add_worktree() {
   source_arkestra
   # No tty: confirm_destructive answers NO, so nothing is deleted. This is the
   # case that was previously unrecoverable.
-  run cleanup_arkestra_repo "$REPO" 1 0
+  run stop_team agents-f 0
   [ -f "$REPO/.worktrees/agents-f/wip.txt" ]
   [ "$(cat "$REPO/.worktrees/agents-f/wip.txt")" = "2 hours of refactoring" ]
 }
@@ -133,8 +137,8 @@ add_worktree() {
   git -C "$REPO/.worktrees/agents-g" add -A
   git -C "$REPO/.worktrees/agents-g" commit -q -m "feat: agent work"
   source_arkestra
-  run cleanup_arkestra_repo "$REPO" 1 0
-  run git -C "$REPO" rev-parse --verify agents/agents-g
+  run stop_team agents-g 0
+  run git -C "$REPO" rev-parse --verify agents/g
   [ "$status" -eq 0 ]
 }
 
@@ -142,9 +146,9 @@ add_worktree() {
   add_worktree agents-h
   echo wip > "$REPO/.worktrees/agents-h/wip.txt"
   source_arkestra
-  run cleanup_arkestra_repo "$REPO" 1 1
+  run stop_team agents-h 1
   [ ! -d "$REPO/.worktrees/agents-h" ]
-  run git -C "$REPO" rev-parse --verify agents/agents-h
+  run git -C "$REPO" rev-parse --verify agents/h
   [ "$status" -ne 0 ]
 }
 
@@ -153,9 +157,9 @@ add_worktree() {
   # cleans up even with no tty to answer a prompt.
   add_worktree agents-i
   source_arkestra
-  run cleanup_arkestra_repo "$REPO" 1 0
+  run stop_team agents-i 0
   [ ! -d "$REPO/.worktrees/agents-i" ]
-  run git -C "$REPO" rev-parse --verify agents/agents-i
+  run git -C "$REPO" rev-parse --verify agents/i
   [ "$status" -ne 0 ]
 }
 
@@ -168,7 +172,7 @@ add_worktree() {
   echo "my own work" > "$REPO/.worktrees/my-feature/mine.txt"
   add_worktree agents-j
   source_arkestra
-  run cleanup_arkestra_repo "$REPO" 1 1
+  run stop_team agents-j 1
   # arkestra's is gone; the user's is intact, and .worktrees survives because
   # rmdir refuses a non-empty directory.
   [ ! -d "$REPO/.worktrees/agents-j" ]
@@ -191,6 +195,65 @@ add_worktree() {
   run cleanup_plan "/nonexistent/path/xyz" 0
   [ "$status" -eq 0 ]
   [ -z "$output" ]
+}
+
+@test "another team's worktree and branch are left alone" {
+  add_worktree agents-m
+  add_worktree agents-n
+  source_arkestra
+  run stop_team agents-m 0
+  [ ! -d "$REPO/.worktrees/agents-m" ]
+  [ -d "$REPO/.worktrees/agents-n" ]
+  git -C "$REPO" rev-parse -q --verify agents/n
+}
+
+@test "a team in the main checkout takes only its own scratch folder along" {
+  add_worktree agents-o
+  mkdir "$REPO/.agent-out"
+  source_arkestra
+  run cleanup_team "$REPO" "$REPO" 0 0 1        # it is another team's by now
+  [ -d "$REPO/.agent-out" ]
+  run cleanup_team "$REPO" "$REPO" 1 1 1        # --keep-out
+  [ -d "$REPO/.agent-out" ]
+  run cleanup_team "$REPO" "$REPO" 1 0 0
+  [ ! -d "$REPO/.agent-out" ]
+  [ -d "$REPO/.worktrees/agents-o" ]
+}
+
+@test "new files count as unsaved even if git is told not to show them" {
+  # A common setting for large repos. It made a worktree full of new files look clean.
+  git -C "$REPO" config status.showUntrackedFiles no
+  add_worktree agents-p
+  echo "hours of work" > "$REPO/.worktrees/agents-p/new.txt"
+  source_arkestra
+  run cleanup_plan "$REPO" 1
+  [[ "$output" == *"agents-p"*"dirty:1"* ]] || false
+  run stop_team agents-p 0
+  [ -f "$REPO/.worktrees/agents-p/new.txt" ]
+}
+
+@test "a worktree git cannot read is not taken for empty" {
+  add_worktree agents-q
+  echo "hours of work" > "$REPO/.worktrees/agents-q/new.txt"
+  echo "gitdir: /nowhere" > "$REPO/.worktrees/agents-q/.git"
+  source_arkestra
+  run cleanup_plan "$REPO" 1
+  [[ "$output" == *"agents-q"*"unknown"* ]] || false
+  run stop_team agents-q 0
+  [[ "$output" == *"git cannot tell"* ]] || false
+  [ -f "$REPO/.worktrees/agents-q/new.txt" ]
+}
+
+@test "Enter at the question keeps the work" {
+  # gum starts on the button it is told to; this one answers Enter at once, as gum does.
+  stub_cli gum 'case "$*" in *--default=false*) exit 1 ;; *) exit 0 ;; esac'
+  add_worktree agents-r
+  echo wip > "$REPO/.worktrees/agents-r/wip.txt"
+  source_arkestra
+  # the question is only asked on a terminal
+  run bash -c "$(pty_wrap "bash -c 'source \"$ARKESTRA\"; HAS_GUM=1; cleanup_team \"$REPO\" \"$REPO/.worktrees/agents-r\" 1 0 0'" /dev/null)"
+  [[ "$output" == *"would delete"* ]] || false
+  [ -f "$REPO/.worktrees/agents-r/wip.txt" ]
 }
 
 # ---------------------------------------------------------------------------
