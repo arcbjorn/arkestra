@@ -10,6 +10,8 @@ EMPTY, so every role defers to its CLI's own configured model.
    to `agents.conf`, never affects anything persistent.
 2. `~/.config/arkestra/agents.conf` — **only if you deliberately set the role**
    (via `arkestra set <role>`). Absent role = this layer is skipped.
+   Lines `fallback <role> <harness> <effort or -> <model>` in the same file say who takes over
+   if that CLI is not there or its service fails.
 3. The CLI's own configured model — the default. This is what runs when you
    haven't overridden anything.
 
