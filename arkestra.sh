@@ -161,10 +161,8 @@ ui_title() {
   if [ -n "${2:-}" ]; then printf "\n${B}${BLUE}%s${NC} ${DIM}%s${NC}\n" "$1" "$2" >&2
   else printf "\n${B}${BLUE}%s${NC}\n" "$1" >&2; fi
 }
-ui_rule()  { printf "${GRAY}%s${NC}\n" "────────────────────────────────────────────────" >&2; }
 ui_ok()    { printf "  ${GREEN}✓${NC} %s\n" "$1" >&2; }
 ui_err()   { printf "  ${RED}✗${NC} %s\n" "$1" >&2; }
-ui_kv()    { printf "  ${GRAY}%-9s${NC} %s\n" "$1" "$2" >&2; }
 
 # ui_choose <header> <newline-separated-options>  -> echoes the chosen line.
 # gum choose: arrow-key menu (green cursor/match). long lists are scrollable.
@@ -752,8 +750,6 @@ worker_cmd() {
 
 # "how do I install this CLI" hint (used by install.sh)
 install_hint_for() { harness_spec "$1" install; }
-
-suggest_for() { list_models_for "$1" | head -6 | sed 's/^/      /'; }
 
 # ---- what a worker may not read ---------------------------------------
 # A worker runs unsupervised and sends what it reads to its model. One was seen
