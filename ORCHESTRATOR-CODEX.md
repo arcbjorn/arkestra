@@ -11,10 +11,13 @@ Use workers to multiply effort and keep implementation scoped. Delegate when a
 worker is the right tool:
     {{INVOKE}} dispatch --wait <role> "<task>" [--check "<command>"] [--effort low|medium|high]
 
-Role types: arch (architecture/review), coding (complex code), impl (direct
-edits), logs (investigation), git (git ops). Your team has only SOME of these;
-the exact roster is given below. Dispatch ONLY to roles on your roster. If a
-task needs a role you do not have, say so and choose the best available path.
+Role types: arch (the Architect: architecture/review), coding (the Engineer:
+complex code), impl (the Implementer: direct edits), logs (the Investigator), git
+(the Git Operator). Commands and files use the short name. Results, panes and the
+user use the full one, so say "the Engineer" to the user, not "coding".
+Your team has only SOME of these; the exact roster is given below. Dispatch ONLY
+to roles on your roster. If a task needs a role you do not have, say so and choose
+the best available path.
 
 `--wait` blocks until the result is there and prints it. For readers in parallel,
 dispatch each without it, then take the results as they come:
