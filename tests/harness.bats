@@ -105,6 +105,9 @@ teardown() { arkestra_teardown; }
   source_arkestra
   ARKESTRA_PRIVATE=show run worker_cmd opencode "openai/gpt-5.5" "task"
   [ "$output" = "opencode run --dangerously-skip-permissions -m 'openai/gpt-5.5' 'task'" ]
+  stub_cli opencode 'printf "  --auto      Auto-approve permissions\n  --standalone  Run with a private server\n"'      # version 2
+  ARKESTRA_PRIVATE=show run worker_cmd opencode "openai/gpt-5.5" "task"
+  [ "$output" = "opencode run --standalone --auto -m 'openai/gpt-5.5' 'task'" ]
 }
 
 # ---------------------------------------------------------------------------
