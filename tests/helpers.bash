@@ -4,6 +4,9 @@
 # throwaway HOME (fake config files), so arkestra's functions run against
 # controlled inputs instead of whatever is installed on the machine.
 
+# No test may wait forever: if the run around it is killed, nobody else would ever end it.
+export BATS_TEST_TIMEOUT="${BATS_TEST_TIMEOUT:-180}"
+
 # arkestra_setup: prepare an isolated env, then source arkestra.sh.
 # Sets: ARKESTRA, BIN_DIR (on PATH, first), FAKE_HOME (as $HOME).
 arkestra_setup() {
