@@ -243,18 +243,18 @@ def pi:
     [.messages // [] | .[] | select(.role == "assistant")] | .[-1] // {} | if failed then {k: "fatal", text: reason} else {k: "done", after: "all"} end
   else empty end;
 
-def reasonix:
-  .tool as $t
-  | if .kind == "message" then select(.text // "" | test("\\S")) | {k: "say", text: .text}
-    elif .kind == "tool_dispatch" and $t.args and ($t.partial // $t.refreshed | not) then begun($t.id; $t.name; $t.args | args)
-    elif .kind == "tool_result" then
-      ($t.execution.exitCode? // 0) as $code
-      | ended($t.id; $t.runState == "completed" and $code == 0; $code; $t.output // $t.err // "" | sub("^error: exit status [0-9]+\n"; "") | sub("^error: "; ""))
-    elif .kind == "turn_done" and .status != "completed" then {k: "fatal", text: (.err // "stopped before it was finished (\(.status))" | lines[0])}
-    elif .type == "result" then
-      {k: "usage", tokens: ((.usage.input_tokens // 0) + (.usage.output_tokens // 0)), cost: (if .currency == "USD" then .total_cost else null end)},
-      (if .is_error then {k: "note", text: "the run failed", bad: true} else {k: "done"} end)
-    else empty end;
+def dsh:
+  if .type == "text" then select(.text // "" | test("\\S")) | {k: "say", text: .text}
+  elif .type == "tool_call" then begun(.callId; .tool; .input | args)
+  elif .type == "tool_result" then
+    (.result // "" | gsub("(?<a>^|\n)\\[stderr\\]\n"; .a)) as $out
+    | ($out | capture("\\[exit code: (?<n>-?[0-9]+)\\]\\s*$") // null | if . then .n | tonumber else 0 end) as $code
+    | ended(.callId; .status == "completed" and $code == 0; $code; $out | sub("\n*\\[exit code: -?[0-9]+\\]\\s*$"; "") | sub("^Error: "; ""))
+  elif .phase == "step_end" then {k: "usage", more: true, tokens: (.usage.totalTokens // 0)}
+  elif .type == "error" then {k: "fatal", text: (.message // "the run failed" | lines[0])}
+  elif .type == "final" and .reason.kind? == "completed" then {k: "done"}
+  elif .type == "final" then {k: "fatal", text: (.reason.error.message? // "stopped before it was finished" | lines[0])}
+  else empty end;
 
 def kimi:
   if .role == "assistant" then
@@ -269,7 +269,7 @@ def kimi:
   else empty end;
 
 def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif $cli == "agy" then agy
-  elif $cli == "opencode" then opencode elif $cli == "pi" then pi elif $cli == "reasonix" then reasonix elif $cli == "kimi" then kimi else empty end;
+  elif $cli == "opencode" then opencode elif $cli == "pi" then pi elif $cli == "dsh" then dsh elif $cli == "kimi" then kimi else empty end;
 
 # What it did since its last message. Work with no word after it is an unfinished run:
 # "Now I will run the tests", the tests, the end. It must not pass for an answer. A
