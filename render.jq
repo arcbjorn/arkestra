@@ -299,7 +299,8 @@ def verdict:
     | if $s then {ok: true, sum: ($s | sub("^\\W*SUMMARY:\\W{0,3}"; "")), said: true}
       elif $after then {ok: false, sum: "UNFINISHED: nothing was said after the last step (\($after)). Before it: \($l[-1])"}
       else {ok: true, sum: $l[-1], said: false} end end
-  | .sum |= (named | flat | cut(300));
+  | .sum |= (named | flat | cut(300))
+  | if .ok and (.sum | startswith("NOT DONE")) then .ok = false else . end;
 
 def card:
   settle
@@ -309,7 +310,7 @@ def card:
       (if .commands > 0 then count(.commands; "command") + (if .failed > 0 then ", \(.failed) failed" else "" end) else empty end),
       (if .tokens > 0 then "\(.tokens | amount) tokens" else empty end),
       (if .cost then "$\(.cost * 1000 | floor | . / 1000)" else empty end) ] as $facts
-  | (if $v.ok then "DONE" else "FAILED" end) as $word | (.t | if . < 1 then "0s" else dur end) as $took
+  | (if $v.ok then "DONE" elif $v.sum | startswith("NOT DONE") then "NOT DONE" else "FAILED" end) as $word | (.t | if . < 1 then "0s" else dur end) as $took
   | ($facts | join(" · ")) as $line
   | (if ($word + $took + $line | length) + 8 <= $cols then "   " + ($line | dim) + "\n"
      else "\n" + ($line | wrap($cols - 3) | map("  " + dim + "\n") | join("")) end) as $tail
@@ -318,7 +319,7 @@ def card:
       + "  " + paint(if $v.ok then "1;38;5;2" else "1;38;5;1" end; $word) + "  " + $took
       + (if $line == "" then "\n" else $tail end)
       + $checks
-      + (if $v.ok and ($v.said | not) then "" else ($v.sum | if . == "" then "The worker stopped before it was finished." else prose end | wrap($cols - 3) | map("  " + . + "\n") | join("")) end));
+      + (if $v.ok and ($v.said | not) then "" else ($v.sum | sub("^NOT DONE\\W*"; "") | if . == "" then "The worker stopped before it was finished." else prose end | wrap($cols - 3) | map("  " + . + "\n") | join("")) end));
 
 def step($e):
   tracked($e) |
