@@ -52,6 +52,7 @@ In the workspace, one folder per team. The contract that both multiplexers share
 | `<role>.answer.md`                            | the worker's last message; for a CLI without events a copy of `.out`, made when the lead asks |
 | `<role>.check`                                | what the check printed                         |
 | `<role>.out`                                  | the worker's output as plain text: its steps and answer, or whatever its CLI prints |
+| `log/<number>/`                               | a run of its own: `task`, `who`, and copies of the files above |
 
 Working files, for debugging only:
 
@@ -73,6 +74,9 @@ Working files, for debugging only:
 | `.block-<role>`    | Rex         | the pane of the current run; a watchdog whose pane is no longer named here stops |
 | `<role>.blocked`   | Rex         | what the worker is asking, while it is asking         |
 | `.sup-<role>`      | both        | process ID of the watchdog                            |
+| `.log-<role>`      | both        | the number of the role's last run in `log/`           |
+| `.log-before`      | both        | the last number of the team before this one           |
+| `.ended-<role>`    | both        | when the last run ended                               |
 | `.procs-<role>`    | both        | the processes of the current run, each with its start time |
 | `.run-<role>.sh`   | both        | what the pane runs                                    |
 | `lead.json`, `.wake.sh` | both   | the Claude lead's settings, and the program its hooks run |
@@ -142,6 +146,16 @@ the watchdog does if a run is cut off (`facts`, `put_result`):
 `run_tools` copies these functions into the pane's program, so they can only use each other,
 and the variables it sets.
 
+## The log of all runs
+
+A role's files are overwritten by its next task. `new_run` therefore gives each run a folder,
+`log/<number>/`, and `keep_run` copies the result there before the next dispatch, or when
+somebody asks for the list. Copies, because the files at the top stay the contract with the
+lead. `mkdir` hands out the numbers, so two dispatches at once cannot get the same one.
+
+`runs` makes the list with a single `awk` over all folders. Tokens are read from the last
+line of the step view, so a CLI that shows its own output has none.
+
 ## Telling a hang from work
 
 `limits` decides how long a run may be silent, `hang_verdict` whether it is over:
@@ -155,6 +169,9 @@ and the variables it sets.
 - **Why not 90s for everybody:** a test suite prints nothing for minutes, Codex shows
   nothing while it thinks, and pi, Kimi and agy show nothing until they are done. That
   limit used to end healthy workers.
+- **It looks twice.** A long command can end right after its silence was measured. Then nothing
+  is running any more, and by the short limit a healthy worker would seem to hang. So the
+  verdict only counts if the events have not grown since.
 - **Past the cap** (`ARKESTRA_TIMEOUT`, 300s) half the limit is enough, but only where
   90s applies or `ARKESTRA_STALL` was set. `ARKESTRA_HARD_STRICT=1` makes the cap absolute.
 
@@ -287,6 +304,15 @@ the user's own settings and hooks:
   a command to an hour. By default it ends one after two minutes.
 - **When the lead quits**, Claude Code ends its hooks.
 
+`lead.json` does two more things:
+
+- **The line at the bottom of its pane** is a `statusLine` that runs `arkestra line` every 5
+  seconds. It reads only the last 64 KB of a worker's events: all of a long run would take
+  jq too long. The setting would replace one of the user's own, so it is left out if there
+  is one in the settings of the user or the project.
+- **After a compaction** a `SessionStart` hook prints `arkestra log`, and Claude Code adds
+  that to the new conversation.
+
 Tested with Claude Code 2.1.357. The documentation describes `asyncRewake`, but not for
 `Stop`.
 
@@ -301,6 +327,17 @@ Tested with Claude Code 2.1.357. The documentation describes `asyncRewake`, but 
   block in `~/.grok/sandbox.toml`. It extends `devbox`, which adds no other limits: with
   `workspace`, npm and Go cannot write their caches. On Linux this would need bubblewrap
   and was not tested, so it is macOS only. `uninstall` takes the block out again.
+- **opencode, pi, agy and Kimi** have nothing for it. `fence` puts `sandbox-exec` in front of
+  them, with a profile that allows everything but opening those paths. It holds for whatever
+  they start. Each keeps its own folder, and a Bedrock or Vertex model the login it uses.
+  - The system only knows real paths. A rule about a link is ignored, hence `real_path`.
+  - `ps` has special rights, which a sandbox refuses, so it runs outside.
+  - A sandbox does not start inside another one. In a Swift or Xcode project, or if the task
+    speaks of one, `sandbox-exec` itself may run outside, or nothing could be built. There
+    a worker could get around the block on purpose, but not by accident.
+- **reasonix** is left alone: it puts each command into a sandbox of its own, and refuses to
+  run any if that fails. Its `forbid_read` would do it, but can only be set in the user's or
+  the project's files. It takes no `~`.
 - **The git role is exempt**: it needs the keys to push.
 
 ## Stopping without losing work
