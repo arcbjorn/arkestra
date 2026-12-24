@@ -2048,7 +2048,8 @@ lead_settings() {
   {
     printf '#!/usr/bin/env bash\nout=%s\n' "$(shquote "$out")"
     # the usual case, many times an hour: nothing to do, and nothing loaded for it
-    printf 'case "$1" in line) : ;; *) [ -f "$out/.wake-$1" ] || exit 0; set -- wake "$1" ;; esac\n'
+    printf 'case "$1" in line|log) : ;; *) [ -f "$out/.wake-$1" ] || exit 0; set -- wake "$1" ;; esac\n'
+    printf '[ "$1" != log ] || echo "What this team has done so far, according to arkestra:"\n'
     printf 'cd "${out%%/*}" && ARKESTRA_INVOKE=%s exec bash %s "$@"\n' \
       "$(shquote "$INVOKE")" "$(shquote "$(self_dir)/arkestra.sh")"
   } > "$out/.wake.sh"
@@ -2067,7 +2068,10 @@ lead_settings() {
 {
   "env": {"BASH_DEFAULT_TIMEOUT_MS": "3600000", "BASH_MAX_TIMEOUT_MS": "3600000"},$line
   "hooks": {
-    "SessionStart": [{"hooks": [{"type": "command", "command": $(json_str "touch $(shquote "$out/.wakes")")}]}],
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": $(json_str "touch $(shquote "$out/.wakes")")}]},
+      {"matcher": "compact", "hooks": [{"type": "command", "command": $(json_str "bash $(shquote "$out/.wake.sh") log")}]}
+    ],
     "PostToolUse": [{"matcher": "Bash", "hooks": [$hooks]}],
     "Stop": [{"hooks": [$hooks]}]
   }
