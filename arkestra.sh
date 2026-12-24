@@ -475,6 +475,9 @@ harness_spec() {
                 BEGIN { t=m; sub(/:(off|minimal|low|medium|high|xhigh|max)$/, "", t) }
                 NR > 1 && ($2==m || $2==t || $1"/"$2==m || $1"/"$2==t) { f=1 } END { exit !f }' ;;
   pi:worker)  echo "pi --approve --model $m$(effort_flag pi "$m") -p $t" ;;
+  # for every piece of an answer or of output pi repeats all that came before it
+  pi:events)  echo "( set -o pipefail; pi --approve --mode json --model $m$(effort_flag pi "$m") -p $t \
+    | grep --line-buffered -vE '^.\"type\":\"(message_update|tool_execution_update)\"' )" ;;
   pi:effort)  echo "--thinking $m" ;;
   pi:install) echo "pi CLI  (impl/git roles)" ;;
 
