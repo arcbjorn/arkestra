@@ -471,15 +471,16 @@ else
     reduce (events | select(.k == "start" or .k == "step")) as $e (""; $e.verb + " " + ($e.label // "")) | select(. != "") | cut(60) + "\n"
   else
     def heard: if .chunks | test("\\S") then .last = .chunks | .chunks = "" | .after = null else . end;
-    reduce events as $e ({chunks: "", last: "", noted: null, after: null, fatal: null, done: false} + untested;
+    reduce events as $e ({chunks: "", last: "", noted: null, after: null, fatal: null, done: false, tokens: 0} + untested;
       tracked($e) | if $e.k == "chunk" then .chunks += $e.text
       elif $e.k == "say" then heard | .last = $e.text | .noted = null | .after = null
       elif $e.k == "note" then if $e.bad then .noted = ($e.text | flat) else . end
       elif $e.k == "fatal" then .fatal = $e.text
       elif $e.k == "done" then .done = true | if $e.after then .fatal = null else . end
       elif $e.k == "start" or $e.k == "step" then heard | .noted = null | worked($e)
+      elif $e.k == "usage" then .tokens = (if $e.more then .tokens else 0 end) + $e.tokens
       else . end)
-    | heard | verdict as $v | (if $v.ok then "ok" else "fail" end) + "\n" + $v.sum + "\n" + checks + "\n"
+    | heard | verdict as $v | (if $v.ok then "ok" else "fail" end) + "\n" + $v.sum + "\n" + checks + "\n" + (if .tokens > 0 then "\(.tokens)" else "" end) + "\n"
       + (.last | named | clean | sub("^\\s+"; "") | sub("\\s+$"; "") | if . == "" then "" else . + "\n" end)
   end
 end
