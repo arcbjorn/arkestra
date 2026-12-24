@@ -1000,6 +1000,18 @@ echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":
   refute grep -q -e claude -e "Another agent" "$HOME/asked"
 }
 
+@test "who takes over has all the time for itself" {
+  stub_cli claude 'case "$*" in *--help*) exit 0 ;; *"-p "*) : ;; *) exec sleep 600 ;; esac
+sleep 7; echo "error: connection timed out" >&2; exit 1'
+  stub_cli codex 'case "$*" in *--help*) exit 0 ;; esac; sleep 7; echo "$SAYS"; echo "$ENDS"'
+  mkdir -p "$HOME/.config/arkestra"; echo 'fallback impl codex - m2' > "$HOME/.config/arkestra/agents.conf"
+  WORKER_CLI=claude launch_team "impl"
+  ARKESTRA_STALL=12 ark_in_repo dispatch impl "task"
+  run ark_in_repo wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"switched: to codex"* ]] || { echo "$output"; false; }
+}
+
 @test "a CLI that is not installed is passed over, and what the first left running is ended" {
   # only what this test puts there, as a developer may have pi
   [ -x /usr/bin/jq ] || ln -s "$(command -v jq)" "$BIN_DIR/jq"
