@@ -2772,9 +2772,10 @@ keep_run() {
 # runs <out> <total only?> — the list, or its last line. One awk for all of it, as a long
 # day has a hundred runs.
 runs() {
-  local r n before live=" " files=""
+  local r n before live=" " files="" names=""
   before=$(cat "$1/.log-before" 2>/dev/null || echo 0)
   for r in $PRIORITY; do
+    names="$names$r=$(role_name "$r");"
     keep_run "$r" "$1"
     [ -f "$1/$r.done" ] || ! supervisor_alive "$(cat "$1/.sup-$r" 2>/dev/null || true)" || live="$live$(cat "$1/.log-$r" 2>/dev/null) "
   done
@@ -2785,7 +2786,7 @@ runs() {
   [ -n "$files" ] || return 0
   # shellcheck disable=SC2086
   # LC_ALL=C: macOS's awk gives up on a byte that is not UTF-8, and any output can have one
-  ( cd "$1/log" && LC_ALL=C awk -v now="$(date +%s)" -v live="$live" -v total="${2:-}" -v before="$before" \
+  ( cd "$1/log" && LC_ALL=C awk -v now="$(date +%s)" -v live="$live" -v total="${2:-}" -v before="$before" -v names="$names" \
       -v green="$(printf "$GREEN")" -v red="$(printf "$RED")" -v cyan="$(printf "$CYAN")" \
       -v gray="$(printf "$GRAY")" -v bold="$(printf "$B")" -v nc="$(printf "$NC")" '
     function short(t, n,   w, k, i, u) {      # by words, as some awks count bytes
@@ -2793,6 +2794,10 @@ runs() {
       k = split(t, w, " "); u = w[1]
       for (i = 2; i <= k && length(u) + length(w[i]) < n; i++) u = u " " w[i]
       return u " …"
+    }
+    function role(id,   i, k, l, p) {
+      k = split(names, l, ";"); for (i = 1; i <= k; i++) { split(l[i], p, "="); if (p[1] == id) return p[2] }
+      return id
     }
     function took(s) { return s < 60 ? s "s" : s < 3600 ? int(s / 60) "m " s % 60 "s" : int(s / 3600) "h " int(s % 3600 / 60) "m" }
     function amount(t) { return t < 1000 ? t : t < 1000000 ? int(t / 1000 + 0.5) "k" : int(t / 100000 + 0.5) / 10 "M" }
@@ -2816,9 +2821,9 @@ runs() {
         time = end - who[n, 5]; if (time < 0) time = 0
         all += time
         if (total) continue
-        printf "  %s%3d%s  %s  %s%-6s%s  %-7s  %s%s %s\n", gray, n, nc, who[n, 6], bold, who[n, 1], nc, took(time), mark, nc, short(task[n], 78)
+        printf "  %s%3d%s  %s  %s%-12s%s  %-7s  %s%s %s\n", gray, n, nc, who[n, 6], bold, role(who[n, 1]), nc, took(time), mark, nc, short(task[n], 78)
         s = short(word s, 100); if (changed[n] != "") s = s (s == "" ? "" : " · ") changed[n]
-        if (s != "") printf "%33s%s%s%s\n", "", gray, s, nc
+        if (s != "") printf "%39s%s%s%s\n", "", gray, s, nc
       }
       line = (total ? "" : "\n") "  " runs (runs == 1 ? " task: " : " tasks: ") good + 0 " done"
       if (bad) line = line ", " bad " failed"
@@ -2841,7 +2846,7 @@ cmd_log() {
   case "$n" in *[!0-9]*) die "log [<number>]" ;; esac
   d="$out/log/$n"; [ -f "$d/who" ] || die "there is no task $n here; the list: $INVOKE log"
   for f in $PRIORITY; do keep_run "$f" "$out"; done
-  printf "  ${B}%s${NC} ${GRAY}· %s · %s · %s${NC}\n\n" "$(sed -n 1p "$d/who")" "$(sed -n 2p "$d/who")" "$(sed -n 3p "$d/who")" "$(sed -n 6p "$d/who")"
+  printf "  ${B}%s${NC} ${GRAY}· %s · %s · %s${NC}\n\n" "$(role_name "$(sed -n 1p "$d/who")")" "$(sed -n 2p "$d/who")" "$(sed -n 3p "$d/who")" "$(sed -n 6p "$d/who")"
   sed 's/^/  │ /' "$d/task"; echo
   if [ -f "$d/out" ]; then cat "$d/out"; fi
   if [ -f "$d/done" ]; then
