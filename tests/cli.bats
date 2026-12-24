@@ -284,6 +284,23 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   grep -qx 'coding opencode my/preview' "$HOME/.config/arkestra/agents.conf"
 }
 
+@test "set takes the CLI and the model without the picker" {
+  local conf="$HOME/.config/arkestra/agents.conf"
+  run ark set engineer pi openai/small </dev/null
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"Engineer"*"pi"*"openai/small"* && "$output" != *"does not list"* ]] || { echo "$output"; false; }
+  grep -qx 'coding pi openai/small' "$conf"
+  ark set coding openai/large </dev/null 2>/dev/null; grep -qx 'coding pi openai/large' "$conf"      # the CLI stays
+  ark set logs agy Gemini 3 "(High)" </dev/null 2>/dev/null; grep -qx 'logs agy Gemini 3 (High)' "$conf"
+  printf '2\n' | ark set coding pi 2>/dev/null; grep -qx 'coding pi openai/small' "$conf"             # only the model is asked
+  run ark set coding pi my/preview </dev/null
+  [[ "$output" == *"does not list 'my/preview'"* ]] || { echo "$output"; false; }
+  grep -qx 'coding pi my/preview' "$conf"
+  run ark set coding pie openai/small </dev/null
+  [ "$status" -ne 0 ]; [[ "$output" == *"'pie' is not one of the CLIs"*claude* ]] || { echo "$output"; false; }
+  [ "$(grep -c '^coding' "$conf")" = 1 ]
+}
+
 @test "set refuses a role that does not exist" {
   run ark set designer </dev/null
   [ "$status" -ne 0 ]
