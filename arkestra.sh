@@ -2853,11 +2853,11 @@ cmd_log() {
 # `arkestra status` — a line per role: what it does now, or how it ended. Only looks:
 # nothing is changed or started.
 # =====================================================================
-# role_state <line of PANES.md> <out> [<bytes>] — sets S_ROLE, S_CLI, S_COLOR, S_STATE, S_MORE.
+# role_state <line of PANES.md> <out> [<bytes>] — sets S_ROLE, S_NAME, S_CLI, S_COLOR, S_STATE, S_MORE.
 # With <bytes> only the end of a long report is read, which is enough for the step.
 role_state() {
   local line="$1" out="$2" since cli model
-  S_ROLE="${line%% *}"; S_MORE=""
+  S_ROLE="${line%% *}"; S_NAME=$(role_name "$S_ROLE"); S_MORE=""
   S_CLI=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/'); model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
   S_CLI="$S_CLI · $model"
   if [ ! -f "$out/.current-$S_ROLE" ] && [ ! -f "$out/.block-$S_ROLE" ]; then S_COLOR="$GRAY"; S_STATE="idle"
@@ -2887,8 +2887,8 @@ cmd_status() {
   while IFS= read -r line; do
     [ -n "${line%% *}" ] || continue
     role_state "$line" "$out"
-    printf "  ${B}%-6s${NC}  ${S_COLOR}%-14s${NC}  ${GRAY}%s${NC}\n" "$S_ROLE" "$S_STATE" "$S_CLI"
-    [ -z "$S_MORE" ] || printf "          %s\n" "$S_MORE"
+    printf "  ${B}%-12s${NC}  ${S_COLOR}%-14s${NC}  ${GRAY}%s${NC}\n" "$S_NAME" "$S_STATE" "$S_CLI"
+    [ -z "$S_MORE" ] || printf "                %s\n" "$S_MORE"
   done < "$out/PANES.md"
 }
 
@@ -2903,9 +2903,9 @@ cmd_line() {
     role_state "$line" "$out" 65536
     [ "$S_STATE" = idle ] || began=1
     case "$S_STATE" in
-      works*) printf "${CYAN}▶${NC} ${B}%s${NC} ${GRAY}%s${NC}  %s\n" "$S_ROLE" "${S_STATE#works, }" "$S_MORE" ;;
-      "asks you"|unknown) printf "${YELLOW}! ${B}%s${NC} ${YELLOW}%s${NC}  %s\n" "$S_ROLE" "$S_STATE" "$S_MORE" ;;
-      *) rest="$rest$sep$S_COLOR$S_ROLE $S_STATE$NC"; sep=" ${GRAY}·${NC} " ;;
+      works*) printf "${CYAN}▶${NC} ${B}%s${NC} ${GRAY}%s${NC}  %s\n" "$S_NAME" "${S_STATE#works, }" "$S_MORE" ;;
+      "asks you"|unknown) printf "${YELLOW}! ${B}%s${NC} ${YELLOW}%s${NC}  %s\n" "$S_NAME" "$S_STATE" "$S_MORE" ;;
+      *) rest="$rest$sep$S_COLOR$S_NAME $S_STATE$NC"; sep=" ${GRAY}·${NC} " ;;
     esac
   done < "$out/PANES.md"
   if [ -n "$began" ] && [ -n "$rest" ]; then printf "$(printf '%s' "$rest" | sed 's/%/%%/g')\n"; fi
