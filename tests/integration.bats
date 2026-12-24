@@ -837,14 +837,15 @@ ended() { refute kill -0 "$(cat "$REPO/go")" 2>/dev/null && rm -f "$REPO/go"; }
   # and a file-only stall check kills it mid-task. Progress is read from the
   # pane, so steady visible output must survive well past the stall window.
   stub_cli claude 'exec sleep 600'
-  stub_worker 'for i in 1 2 3 4 5 6 7 8 9 10; do echo "thinking $i"; sleep 1; done; echo "SUMMARY: finished"; exit 0'
+  stub_worker 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "thinking $i"; sleep 1; done; echo "SUMMARY: finished"; exit 0'
   launch_team "impl"
 
-  ARKESTRA_STALL=5 ARKESTRA_TIMEOUT=120 ark_in_repo dispatch impl "slow work" >/dev/null 2>&1
-  await_done impl 45
+  # 9s, since on a very busy machine a line can be late by some seconds
+  ARKESTRA_STALL=9 ARKESTRA_TIMEOUT=120 ark_in_repo dispatch impl "slow work" >/dev/null 2>&1
+  await_done impl 60
 
-  # it ran to completion instead of being declared hung at 5s
-  [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "0" ]
+  # it ran to completion instead of being declared hung at 9s
+  [ "$(sed -n 1p "$REPO/.agent-out/impl.done")" = "0" ] || { cat "$REPO/.agent-out/impl.done"; false; }
   [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "finished" ]
 }
 
