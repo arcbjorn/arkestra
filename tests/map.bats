@@ -104,6 +104,30 @@ A='a: alpha | src/a.js'; B='b: beta | src/b.js | a'
   run map; has "stopped"; has "ended without a result"
 }
 
+@test "without a check, a task that changed something elsewhere has not done its part" {
+  plan "$A" "$B"
+  ran 1 coding a 0 s "changed: 1 file +1: package.json +1"
+  run map; has "0 of 2 parts done"; has "unchecked"; has "outside    package.json +1"
+  # nobody could say what it changed
+  ran 1 coding a 0 s
+  run map; has "0 of 2 parts done"; has "unchecked"
+  # a reader changes nothing
+  ran 1 arch a 0 "looks fine"
+  run map; has "1 of 2 parts done"
+}
+
+@test "of a task that changed many files, all count, not only those in its result" {
+  plan "$A" "$B"
+  ran 1 coding a 0 s "changed: 1 file +1: src/a.js +1" "check: ok, t a"
+  local few="x1 +1, x2 +1, x3 +1, x4 +1, x5 +1, x6 +1, x7 +1, x8 +1, and 2 more"
+  ran 2 impl b 0 s "changed: 10 files +10: $few" "check: ok, t b"
+  { for i in 1 2 3 4 5 6 7 8; do echo "1 0 x$i"; done; echo "1 0 src/a.js"; echo "3 2 src/b.js"; } > "$OUT/log/2/changed"
+  run map; has "1 of 2 parts done"; has "recheck"; has "changed by beta"; has "src/b.js +3 -2"
+  # the same before the run is in the log
+  mv "$OUT/log/2/changed" "$OUT/.changed-impl"; mv "$OUT/log/2/done" "$OUT/impl.done"; echo 2 > "$OUT/.log-impl"
+  run map; has "1 of 2 parts done"; has "changed by beta"
+}
+
 @test "a result counts before it is in the log" {
   plan "$A"
   works 1 coding a
@@ -116,7 +140,7 @@ A='a: alpha | src/a.js'; B='b: beta | src/b.js | a'
 
 @test "a result that arrives while the map is looking is not a worker that stopped" {
   plan "$A"; works 1 coding a; source_arkestra
-  awk() { command awk "$@"; printf '0\nmade it\n' > "$OUT/coding.done"; }
+  awk() { command awk "$@"; printf '0\nmade it\ncheck: ok, t\n' > "$OUT/coding.done"; }
   run eval 'map_facts "$OUT" | map_draw frame 100 40 0 auto'
   [ -f "$OUT/coding.done" ]; has "works 1m"; hasnt "stopped"
   run eval 'map_facts "$OUT" | map_draw frame 100 40 0 auto'
@@ -142,15 +166,15 @@ A='a: alpha | src/a.js'; B='b: beta | src/b.js | a'
 }
 
 @test "only what happened since the plan counts, and nothing of an earlier team" {
-  plan "$A"; ran 1 coding a 0 "made it"; ran 2 coding a 0 "made it"
+  plan "$A"; ran 1 coding a 0 "made it" "check: ok, t"; ran 2 coding a 0 "made it" "check: ok, t"
   run map; has "1 of 1 parts done"
   echo 2 > "$OUT/.log-before"; run map; has "0 of 1 parts done"
   echo 0 > "$OUT/.log-before"; echo 2 > "$OUT/.log-plan"; run map; has "0 of 1 parts done"
-  ran 10 coding a 0 "made it"; run map; has "1 of 1 parts done"
+  ran 10 coding a 0 "made it" "check: ok, t"; run map; has "1 of 1 parts done"
 }
 
 @test "bytes that are no text do not get in the way" {
-  plan "$A"; ran 1 coding a 0 "$(printf 'caf\351 \377')"; printf '\377\n' >> "$OUT/log/1/task"
+  plan "$A"; ran 1 coding a 0 "$(printf 'caf\351 \377')" "check: ok, t"; printf '\377\n' >> "$OUT/log/1/task"
   run map; has "1 of 1 parts done"
 }
 
@@ -186,7 +210,7 @@ A='a: alpha | src/a.js'; B='b: beta | src/b.js | a'
   ran 1 coding a 0 "for an earlier goal"
   run ark map --plan < <(printf '%s\n' "goal: g" "$A"); has "a new plan"
   run map; has "0 of 1 parts done"
-  ran 2 coding a 0 "made it"
+  ran 2 coding a 0 "made it" "check: ok, t"
   run ark map --plan < <(printf '%s\n' "goal: g" "$A" "$B"); has "what was done still counts"
   run map; has "1 of 2 parts done"
   run ark map --plan < <(printf '%s\n' "goal: another" "$A"); has "a new plan"
