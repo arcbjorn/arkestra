@@ -213,7 +213,7 @@ OUT'
   [ "$(PROVIDER=openrouter default_for dsh)" = "openrouter/deepseek-flash" ]
   run valid_for dsh "openrouter/deepseek/whatever"        # it has no list to check against
   [ "$status" -eq 0 ]
-  rm "$BIN_DIR/dsh"; run valid_for dsh "deepseek-flash"
+  rm "$BIN_DIR/dsh"; PATH="$BIN_DIR:/usr/bin:/bin"; run valid_for dsh "deepseek-flash"
   [ "$status" -ne 0 ]
 }
 
