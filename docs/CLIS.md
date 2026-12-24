@@ -30,8 +30,9 @@ models, but each keeps the key in a place of its own. `arkestra ping` shows whic
 
 ## Where a CLI's own model is read from
 
-A role without a saved model, or with a CLI you have only just chosen, starts with the one that the
-CLI itself is set to:
+Every role has a model from [arkestra's defaults](../README.md#defaults) or from you. Only a line in
+`agents.conf` that names a CLI and no model, like `coding opencode`, gets the one that the CLI itself
+is set to:
 
 | CLI        | read from                                                              |
 |------------|------------------------------------------------------------------------|
