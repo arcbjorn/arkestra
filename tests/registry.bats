@@ -57,7 +57,7 @@ FACETS="models default valid worker install"
     case "$output" in *MODEL-X*) : ;; *) echo "$h worker_cmd drops the model: $output"; return 1 ;; esac
     case "$output" in *TASK-Y*)  : ;; *) echo "$h worker_cmd drops the task: $output";  return 1 ;; esac
     # and it must invoke the harness itself, not some other binary
-    case "$output" in "$h "*) : ;; *) echo "$h worker_cmd does not invoke $h: $output"; return 1 ;; esac
+    case "$output" in "$h "*|"sandbox-exec -p '"*"' $h "*) : ;; *) echo "$h worker_cmd does not invoke $h: $output"; return 1 ;; esac
   done
 }
 
@@ -75,6 +75,7 @@ FACETS="models default valid worker install"
 
 @test "how hard to think reaches every CLI that can be told" {
   source_arkestra
+  ARKESTRA_PRIVATE=show
   local h with without
   for h in $ALL_HARNESSES; do
     without=$(worker_cmd "$h" m1 task)
@@ -92,6 +93,7 @@ FACETS="models default valid worker install"
 
 @test "agy is not asked for a model called 'agy default'" {
   source_arkestra
+  ARKESTRA_PRIVATE=show
   # it stands for "whatever agy is set to"; agy knows no such model, and fails
   [ "$(worker_cmd agy "agy default" t)" = "agy --dangerously-skip-permissions -p 't'" ]
 }
@@ -366,7 +368,11 @@ FACETS="models default valid worker install"
   run hang_verdict impl "$out" 45 1;  [[ "$output" == TIMEOUT:* ]]
   echo '{"type":"tool_call","toolCallId":"a","kind":"execute","rawInput":{"command":"make test"}}' >> "$out/impl.events.jsonl"
   run hang_verdict impl "$out" 599 1; [ "$status" -ne 0 ]
-  run hang_verdict impl "$out" 600 0; [[ "$output" == *"no result for 600s from: make test" ]]
+  run hang_verdict impl "$out" 600 0; [[ "$output" == *"no result for 600s from: make test" ]] || false
+  # it ended just after its silence was measured: that is no reason to end the worker
+  local size; size=$(size_of "$out/impl.events.jsonl")
+  run hang_verdict impl "$out" 600 0 "$size"; [ "$status" -eq 0 ]
+  run hang_verdict impl "$out" 600 0 "$((size - 1))"; [ "$status" -ne 0 ]
 }
 
 @test "a CLI with events has a translator, and the other way round" {
@@ -391,7 +397,7 @@ FACETS="models default valid worker install"
   source_arkestra
   # its shared background service would go on after the worker was stopped
   stub_cli opencode 'echo "  --auto"; echo "  --standalone   Run with a private server"'
-  [[ "$(harness_spec opencode worker m t)" == "opencode run --standalone "* ]] || false
+  [[ "$(harness_spec opencode worker m t)" == *"opencode run --standalone "* ]] || false
   [[ "$(harness_spec opencode events m t)" == *" --standalone "*"--format json"* ]] || false
   stub_cli opencode 'echo "  --auto"'
   [[ "$(harness_spec opencode worker m t)" != *standalone* ]] || false
