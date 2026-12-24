@@ -6,6 +6,7 @@
 #        result  after the run: "ok" or "fail", a one-line summary (empty if unknown), the
 #                checks it ran, and from line 4 on its answer in full
 #        state   during the run: the command in progress, or nothing
+#        now     during the run: the last thing it began to do
 # $cli   whose events these are; each CLI has a translator below
 # $ws    the workspace, cut off the front of paths
 # $cols  width of the pane      $color  1 or 0      $role $model $task  for the header
@@ -365,6 +366,8 @@ else
     reduce (events | select(.k == "start" or .k == "end")) as $e ({};
       if $e.k == "end" then del(.[$e.id]) elif $e.verb | among(["run", "tool", "web"]) then .[$e.id] = $e.label else . end)
     | [.[]] | .[0] // empty | cut(200)
+  elif $mode == "now" then
+    reduce (events | select(.k == "start" or .k == "step")) as $e (""; $e.verb + " " + ($e.label // "")) | select(. != "") | cut(60) + "\n"
   else
     def heard: if .chunks | test("\\S") then .last = .chunks | .chunks = "" | .after = null else . end;
     reduce events as $e ({chunks: "", last: "", noted: null, after: null, fatal: null, done: false} + untested;
