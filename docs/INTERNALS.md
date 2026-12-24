@@ -7,6 +7,7 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [Files in `.agent-out`](#files-in-agent-out)
 - [The step view](#the-step-view)
 - [What a result holds](#what-a-result-holds)
+- [Handing a task on](#handing-a-task-on)
 - [Telling a hang from work](#telling-a-hang-from-work)
 - [On Rex](#on-rex)
 - [On tmux](#on-tmux)
@@ -69,6 +70,9 @@ Working files, for debugging only:
 | `.tree-<role>/`    | both        | the picture of the files from before the run; gone when there is a result |
 | `.checking-<role>` | both        | the check, while it runs                              |
 | `.since-<role>`    | both        | when the current run began                            |
+| `.who-<role>`      | both        | CLI, model and effort of whoever took the task over; missing if nobody did |
+| `.switched-<role>` | both        | the lines about that for the result                   |
+| `.down`            | both        | whose service failed, when and why                    |
 | `.open-<role>`     | both        | there while the lead has not been told the result     |
 | `<role>.out.raw`   | both        | the step view or, on tmux, the `script` recording, before escapes are stripped |
 | `.current-<role>`  | tmux        | name of the current run; a watchdog whose run is no longer named here stops |
@@ -157,6 +161,25 @@ the watchdog does if a run is cut off (`facts`, `put_result`):
 
 `run_tools` copies these functions into the pane's program, so they can only use each other,
 and the variables it sets.
+
+## Handing a task on
+
+`fallbacks_for` reads a role's fallbacks, `chain_for` puts them behind the pane's own CLI, and
+whoever failed in the last 15 minutes (`.down`) at the end. The pane's program has a function
+for each of them, `worker_1`, `worker_2`, …, and runs them one after the other until one ends
+for a reason that is not its service's (`out_of_service`).
+
+- **It happens in the pane**, so it is the same for both multiplexers, and for everybody else
+  it is still one run: one picture of the files before it, one check, one result.
+- **The reason must come from the CLI**: an error event, or the last line of stderr if there
+  was no event. What the agent says never counts, or a worker that writes "the API key is
+  missing" about the project would lose its task. `tests/harness.bats` has a list of real
+  messages, and of some that must not count.
+- **`.who-<role>`** names whoever has the task now, `.view-<role>` changes with it. The watchdogs
+  see that, take over the new CLI's limits for silence, and correct the pane's title. `status`
+  and `log` read it too. `PANES.md` does not change: the role stays with its own CLI.
+- **Every fallback is one more CLI to ask about its options** before a task starts, which takes
+  a few hundredths to tenths of a second each.
 
 ## The log of all runs
 
