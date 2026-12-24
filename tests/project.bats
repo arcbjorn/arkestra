@@ -56,12 +56,30 @@ commands() {
 # ---------------------------------------------------------------------------
 
 # wake and line are for Claude Code, which runs them for the lead
+EXPERIMENTAL="map"
 @test "every command is in the help and in the README" {
   local c help; help=$(bash "$ARKESTRA" --help)
   [ "$(commands | grep -c .)" -ge 8 ]
-  for c in $(commands | grep -vE '^(help|wake|line)$'); do
+  for c in $(commands | grep -vE "^(help|wake|line|$EXPERIMENTAL)$"); do
     printf '%s\n' "$help" | grep -qE "arkestra $c( |$)" || { echo "not in the help: $c"; return 1; }
     grep -qE "arkestra $c( |$|\`)" "$ROOT/README.md" || { echo "not in the README: $c"; return 1; }
+  done
+}
+
+@test "an experimental command is in the README, marked as one, and nowhere else" {
+  local c o part
+  for c in $EXPERIMENTAL; do
+    commands | grep -qx "$c"
+    refute grep -qE "(arkestra|@) $c( |$)" <(bash "$ARKESTRA" --help)
+    # a lead would take what its brief names for a part of the job
+    refute grep -qE "\{\{INVOKE\}\} $c( |$|\`)" "$ROOT/ORCHESTRATOR.md" "$ROOT/ORCHESTRATOR-CODEX.md"
+    # one section has it all: the mark, the command, its options
+    part=$(awk '/^## /{f = /[(]experimental[)]/} f' "$ROOT/README.md")
+    printf '%s\n' "$part" | grep -qE "arkestra $c( |$|\`)" || { echo "no experimental section for: $c"; return 1; }
+    for o in $(sed -n "/^cmd_$c() {/,/^}/p" "$ROOT/arkestra.sh" | grep -oE '^ +--[a-z-]+[)]' | tr -d ' )'); do
+      printf '%s\n' "$part" | grep -qF -- "$o" || { echo "not in the README: $o"; return 1; }
+    done
+    refute grep -nE "arkestra $c( |$|\`)" <(awk '/^## /{f = /[(]experimental[)]/} !f' "$ROOT/README.md")
   done
 }
 
