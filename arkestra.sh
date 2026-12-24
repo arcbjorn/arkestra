@@ -215,11 +215,6 @@ prompt_reason() {
   esac
 }
 canonical_dir() { (cd "$1" 2>/dev/null && pwd -P) || return 1; }
-path_under_root() {
-  local path="$1" root="$2"
-  [ "$path" = "$root" ] && return 0
-  case "$path" in "$root"/*) return 0 ;; *) return 1 ;; esac
-}
 
 # auto_name -> lowest free <repo>-<N>
 auto_name() { local i=1; while session_exists "${SESSION_PREFIX}-$i"; do i=$((i+1)); done; echo "$i"; }
@@ -316,9 +311,9 @@ OTHER COMMANDS:
                                          exit 75, Rex only: the worker is asking
                                          something; answer in its pane, wait again.)
   @ stop [--all] [--current] [--keep-out] [--yes]
-                                         stop a session (picks which if several;
-                                         --all stops every arkestra team in Rex and
-                                         EVERY tmux session).
+                                         stop a team (picks which if several; --all
+                                         stops every one). Sessions that arkestra did
+                                         not launch are never touched.
                                          --current stops this repo's only matching team.
                                          prunes arkestra worktrees/branches, but ASKS
                                          first if one holds uncommitted or unmerged
@@ -1444,16 +1439,6 @@ rex_label() { rex_sessions | awk -F'\t' -v i="$1" '$1==i{print $2; exit}'; }
 # team launched in the same workspace takes it over.
 rex_owns_out() { [ -n "$2" ] && [ "$(sed -n 's/^session=//p' "$2/.agent-out/REX" 2>/dev/null)" = "$1" ]; }
 
-# rex_matches_repo <id> <root> — was this team launched for that repo or worktree?
-rex_matches_repo() {
-  local f d
-  for f in root workspace; do
-    d=$(canonical_dir "$(rex_team_field "$1" "$f")") || continue
-    if [ "$d" = "$2" ]; then return 0; fi
-  done
-  return 1
-}
-
 # rex_team_id <label> — the one team with that label; fails on none or several.
 rex_team_id() {
   local id hit=""
@@ -1500,27 +1485,6 @@ rex_stop_team() {
     rex_cli kill "$id" >/dev/null 2>&1 || { ui_err "could not stop $label"; return 1; }
   fi
   printf "  ${GREEN}✓${NC} stopped ${B}%s${NC}\n" "$label" >&2
-}
-
-# rex_cleanup_team <id> <keep_out> <assume_yes> — remove what THIS team created:
-# its scratch dir and, if it had one, its own worktree and branch. Other teams'
-# worktrees in the same repo are theirs.
-rex_cleanup_team() {
-  local id="$1" keep_out="$2" yes="$3" root ws plan=""
-  root=$(rex_team_field "$id" root); ws=$(rex_team_field "$id" workspace)
-  rm -f "${REX_STATE:?}/${id#session:}"
-  [ -n "$ws" ] && [ -d "$ws" ] || return 0
-  if [ "$ws" = "$root" ]; then
-    if [ "$keep_out" -eq 0 ] && rex_owns_out "$id" "$ws"; then
-      plan=$(printf 'OUTDIR\t%s\tpresent' "$ws/.agent-out")
-    fi
-  elif [ "$keep_out" -eq 1 ]; then
-    printf "  ${GRAY}kept %s (it holds .agent-out)${NC}\n" "$ws" >&2; return 0
-  else
-    plan=$(cleanup_plan "$root" 1 | awk -F'\t' -v w="$ws" -v b="agents/${ws##*/agents-}" \
-      '($1=="WORKTREE" && $2==w) || ($1=="BRANCH" && $2==b)')
-  fi
-  cleanup_apply "$root" "$plan" "$yes"
 }
 
 # =====================================================================
@@ -2009,54 +1973,68 @@ cmd_model() {
 }
 
 # =====================================================================
-# `arkestra stop` — list running sessions (Rex: arkestra's own teams only; tmux:
-# all of them), stop the chosen target, then prune arkestra worktrees and
-# .agent-out for any stopped arkestra session (--keep-out leaves
-# sentinels/PANES.md for inspection).
+# `arkestra stop` — end the chosen team, then prune its worktree and .agent-out
+# (--keep-out leaves sentinels/PANES.md for inspection). Only teams that arkestra
+# launched are ever offered: the same server holds whatever else the user works on.
 # =====================================================================
-session_arkestra_repos() {
-  local t="$1" panes
-  panes=$(tmux list-panes -t "=$t" -F '#{pane_id}' 2>/dev/null || true)
-  tmux list-panes -t "=$t" -F '#{pane_current_path}' 2>/dev/null | while IFS= read -r path; do
-    local repo pane
-    repo=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null || true)
-    [ -n "$repo" ] || continue
-    [ -f "$repo/.agent-out/PANES.md" ] || continue
-    for pane in $panes; do
-      awk -v p="pane=$pane" '{for (i=1; i<=NF; i++) if ($i==p) found=1} END{exit !found}' \
-        "$repo/.agent-out/PANES.md" 2>/dev/null && { printf '%s\n' "$repo"; break; }
-    done
-  done | sort -u
+# tmux_teams — tmux sessions that are teams, by the mark that launch puts on them
+tmux_teams() {
+  tmux list-sessions -F '#{session_name}:#{@arkestra_root}' 2>/dev/null | sed -n 's/^\([^:]*\):..*/\1/p' || true
 }
 
-session_matches_current_repo() {
-  local t="$1" root="$2"
-  case "$t" in session:*) rex_matches_repo "$t" "$root"; return ;; esac
-  local opt_root
-  # the colon matters: show-options wants a pane, and "=name" alone finds none
-  opt_root=$(tmux show-options -v -t "=$t:" @arkestra_root 2>/dev/null || true)
-  if [ -n "$opt_root" ]; then
-    opt_root=$(canonical_dir "$opt_root") || return 1
-    [ "$opt_root" = "$root" ]
-    return
-  fi
+# team_field <team> root|workspace — a team is session:<id> on Rex, or a tmux session's
+# name. The colon after that name matters: show-options wants a pane.
+team_field() {
+  case "$1" in
+    session:*) rex_team_field "$1" "$2" ;;
+    *) tmux show-options -qv -t "=$1:" "@arkestra_$2" 2>/dev/null || true ;;
+  esac
+}
 
-  case "$t" in "$SESSION_PREFIX"-*) : ;; *) return 1 ;; esac
-  tmux list-panes -s -t "=$t" -F '#{pane_current_path}' 2>/dev/null | while IFS= read -r path; do
-    local real
-    real=$(canonical_dir "$path") || continue
-    path_under_root "$real" "$root" && { printf '%s\n' "$t"; break; }
-  done | grep -q .
+# team_matches_repo <team> <root> — was it launched for that repo or worktree?
+team_matches_repo() {
+  local f d
+  for f in root workspace; do
+    d=$(canonical_dir "$(team_field "$1" "$f")") || continue
+    if [ "$d" = "$2" ]; then return 0; fi
+  done
+  return 1
 }
 
 current_arkestra_sessions() {
   local sessions="$1" root="$2" s
   while IFS= read -r s; do
     [ -n "$s" ] || continue
-    session_matches_current_repo "$s" "$root" && printf '%s\n' "$s"
+    if team_matches_repo "$s" "$root"; then printf '%s\n' "$s"; fi
   done <<EOF
 $sessions
 EOF
+}
+
+# tmux_stop_team <session> — end it. From inside it, that would end us before the
+# clean-up, so then only the other panes go now, and TMUX_OWN tells the caller to end
+# the session last (as rex_stop_team does with REX_OWN).
+TMUX_OWN=""
+tmux_stop_team() {
+  local t="$1" p panes
+  panes=$(tmux list-panes -s -t "=$t" -F '#{pane_id}' 2>/dev/null || true)
+  if [ -n "${TMUX:-}" ] && printf '%s\n' "$panes" | grep -qxF -- "${TMUX_PANE:-none}"; then
+    for p in $panes; do
+      [ "$p" = "$TMUX_PANE" ] || tmux kill-pane -t "$p" 2>/dev/null || true
+    done
+    TMUX_OWN="$t"
+  else
+    tmux kill-session -t "=$t" 2>/dev/null || { ui_err "could not stop $t"; return 1; }
+  fi
+  printf "  ${GREEN}✓${NC} stopped ${B}%s${NC}\n" "$t" >&2
+}
+# tmux_owns_out <session> <workspace> — is that .agent-out this team's?
+tmux_owns_out() {
+  local p
+  for p in $(tmux list-panes -s -t "=$1" -F '#{pane_id}' 2>/dev/null || true); do
+    if grep -qE "pane=$p( |\$)" "$2/.agent-out/PANES.md" 2>/dev/null; then return 0; fi
+  done
+  return 1
 }
 
 # =====================================================================
@@ -2185,12 +2163,24 @@ cleanup_execute() {
   rmdir "$repo/.worktrees" 2>/dev/null || true
 }
 
-# cleanup_arkestra_repo <repo> <keep_out> [assume_yes]
-# Plan, then (if anything is at risk and we have a tty) confirm, then execute.
-cleanup_arkestra_repo() {
-  local repo="$1" keep_out="$2" assume_yes="${3:-0}"
-  [ -n "$repo" ] || return 0
-  cleanup_apply "$repo" "$(cleanup_plan "$repo" "$keep_out")" "$assume_yes"
+# cleanup_team <root> <workspace> <owned> <keep_out> <assume_yes> — remove what THIS team
+# created: its scratch folder (owned=1: it is still the team's own) and, if it had
+# one, its worktree and branch. Other worktrees in the repo are other teams', and one
+# of those may be at work in there right now.
+cleanup_team() {
+  local root="$1" ws="$2" owned="$3" keep_out="$4" yes="$5" plan=""
+  [ -n "$ws" ] && [ -d "$ws" ] || return 0
+  if [ "$ws" = "$root" ]; then
+    if [ "$keep_out" -eq 0 ] && [ "$owned" = 1 ] && [ -d "$ws/.agent-out" ]; then
+      plan=$(printf 'OUTDIR\t%s\tpresent' "$ws/.agent-out")
+    fi
+  elif [ "$keep_out" -eq 1 ]; then
+    printf "  ${GRAY}kept %s (it holds .agent-out)${NC}\n" "$ws" >&2; return 0
+  else
+    plan=$(cleanup_plan "$root" 1 | awk -F'\t' -v w="$ws" -v b="agents/${ws##*/agents-}" \
+      '($1=="WORKTREE" && $2==w) || ($1=="BRANCH" && $2==b)')
+  fi
+  cleanup_apply "$root" "$plan" "$yes"
 }
 
 # cleanup_apply <repo> <plan> <assume_yes> — confirm if anything is at risk, then
@@ -2244,7 +2234,7 @@ EOF
   printf '%s\n' "$out" | sed '/^$/d'
 }
 
-# team_list — everything stop/sessions can act on, one per line: Rex teams as
+# team_list — what stop (teams) and sessions (all) can act on, one per line: Rex teams as
 # session:<id>, tmux sessions by name (a tmux name cannot contain a colon).
 # ARKESTRA_MUX limits it to one of the two, except that a Rex team's own lead
 # (ARKESTRA_BLOCK) always sees Rex, whatever the user's shell profile says.
@@ -2253,9 +2243,10 @@ rex_look() {
   if [ "${ARKESTRA_MUX:-auto}" = tmux ] && [ -z "${ARKESTRA_BLOCK:-}" ]; then REX_ENDPOINT=""
   else rex_detect || REX_ENDPOINT=""; fi
 }
-team_list() {
+team_list() {   # [all] — all: with the tmux sessions that are not teams
   if [ -n "$REX_ENDPOINT" ]; then rex_teams; fi
-  if [ "${ARKESTRA_MUX:-auto}" != rex ]; then list_sessions; fi
+  if [ "${ARKESTRA_MUX:-auto}" = rex ]; then return 0; fi
+  if [ "${1:-}" = all ]; then list_sessions; else tmux_teams; fi
 }
 
 # team_pick <header> <teams> — let the user choose one; echoes it as team_list does.
@@ -2280,7 +2271,7 @@ cmd_stop() {
 
   rex_look
   local sessions; sessions=$(team_list)
-  if [ -z "$sessions" ]; then printf "  ${GRAY}no running sessions.${NC}\n" >&2; return 0; fi
+  if [ -z "$sessions" ]; then printf "  ${GRAY}no running teams.${NC}\n" >&2; return 0; fi
 
   local targets
   if [ "$all" = 1 ]; then
@@ -2305,22 +2296,33 @@ cmd_stop() {
     [ -n "$targets" ] || { printf "  ${DIM}cancelled.${NC}\n" >&2; return 0; }
   fi
 
-  local repos="" stopped=""
-  local t
+  local t ws owned stopped=""
   while IFS= read -r t; do
     [ -n "$t" ] || continue
-    case "$t" in session:*) if rex_stop_team "$t"; then stopped="$stopped $t"; fi; continue ;; esac
-    repos=$(printf '%s\n%s\n' "$repos" "$(session_arkestra_repos "$t")" | sort -u)
-    tmux kill-session -t "=$t" 2>/dev/null && printf "  ${GREEN}✓${NC} stopped ${B}%s${NC}\n" "$t" >&2
+    # what belongs to the team has to be asked while it still exists
+    ws=$(team_field "$t" workspace); owned=0
+    case "$t" in
+      session:*) if rex_owns_out "$t" "$ws"; then owned=1; fi ;;
+      *)         if tmux_owns_out "$t" "$ws"; then owned=1; fi ;;
+    esac
+    stopped=$(printf '%s\n%s\t%s\t%s' "$stopped" "$owned" "$(team_field "$t" root)" "$ws")
+    case "$t" in session:*) rex_stop_team "$t" ;; *) tmux_stop_team "$t" ;; esac \
+      || { stopped="${stopped%$'\n'*}"; continue; }
+    case "$t" in session:*) rm -f "${REX_STATE:?}/${t#session:}" ;; esac
   done <<EOF
 $targets
 EOF
 
-  local repo
-  for repo in $repos; do cleanup_arkestra_repo "$repo" "$keep_out" "$assume_yes"; done
-  for t in $stopped; do rex_cleanup_team "$t" "$keep_out" "$assume_yes"; done
+  # on another file handle: a question about unsaved work is answered on stdin
+  local root
+  while IFS="$(printf '\t')" read -r owned root ws <&3; do
+    [ -z "$ws" ] || cleanup_team "$root" "$ws" "$owned" "$keep_out" "$assume_yes"
+  done 3<<EOF
+$stopped
+EOF
   # Last, because it ends this process too. From /, as our directory may be gone.
   if [ -n "$REX_OWN" ]; then cd / && rex_cli kill "$REX_OWN" >/dev/null 2>&1; fi
+  if [ -n "$TMUX_OWN" ]; then cd / && tmux kill-session -t "=$TMUX_OWN" 2>/dev/null; fi
 }
 
 # =====================================================================
@@ -2332,7 +2334,7 @@ EOF
 cmd_sessions() {
   local want="$*"
   rex_look
-  local sessions; sessions=$(team_list)
+  local sessions; sessions=$(team_list all)
   if [ -z "$sessions" ]; then printf "  ${GRAY}no running sessions.${NC}\n" >&2; return 0; fi
 
   local target=""
