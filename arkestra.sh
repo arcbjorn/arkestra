@@ -502,6 +502,7 @@ harness_spec() {
   # Any GLOBAL flag before `run` (--dangerously-skip-permissions / --yolo)
   # launches the interactive UI instead, so pass nothing but `run`.
   reasonix:worker)  echo "reasonix run --model $m$(effort_flag reasonix) $t" ;;
+  reasonix:events)  echo "reasonix run --output-format stream-json --model $m$(effort_flag reasonix) $t" ;;
   reasonix:effort)  echo "--effort $m" ;;
   reasonix:install) echo "npm i -g reasonix  |  brew install esengine/reasonix/reasonix  (any role)" ;;
 
