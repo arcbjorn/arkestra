@@ -57,7 +57,7 @@ FACETS="models default valid worker install"
     case "$output" in *MODEL-X*) : ;; *) echo "$h worker_cmd drops the model: $output"; return 1 ;; esac
     case "$output" in *TASK-Y*)  : ;; *) echo "$h worker_cmd drops the task: $output";  return 1 ;; esac
     # and it must invoke the harness itself, not some other binary
-    case "$output" in "$h "*|"sandbox-exec -p '"*"' $h "*) : ;; *) echo "$h worker_cmd does not invoke $h: $output"; return 1 ;; esac
+    case "$output" in "$h "*|"sandbox-exec -p '"*"' $h "*|ARKESTRA_*=*" $h "*) : ;; *) echo "$h worker_cmd does not invoke $h: $output"; return 1 ;; esac
   done
 }
 
@@ -383,7 +383,7 @@ FACETS="models default valid worker install"
     if [ -n "$(harness_spec "$h" events m t)" ]; then
       [ "$t" = yes ] || { echo "no translator for $h"; return 1; }
       # same command, plus the switch: it must still carry the model and the task
-      case "$(harness_spec "$h" events MODEL TASK)" in *"$h "*MODEL*TASK*|*"$h "*TASK*MODEL*) : ;; *) echo "$h"; return 1 ;; esac
+      case "$(harness_spec "$h" events MODEL TASK)" in *"$h "*MODEL*TASK*|*"$h "*TASK*MODEL*|ARKESTRA_*MODEL*" $h "*TASK*) : ;; *) echo "$h"; return 1 ;; esac
       has_view "$h"
     else [ "$t" = no ] || { echo "$h has a translator but no events"; return 1; }; fi
   done
