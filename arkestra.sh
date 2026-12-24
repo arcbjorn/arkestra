@@ -398,8 +398,8 @@ harness_spec() {
   codex:default) grep -iE '^[[:space:]]*model[[:space:]]*=' "$HOME/.codex/config.toml" 2>/dev/null \
                    | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
   codex:valid)   codex --help >/dev/null 2>&1 ;;              # trust config/-m
-  codex:worker)  echo "codex exec -s workspace-write -m $m $t" ;;  # already non-interactive in-workspace
-  codex:events)  echo "codex exec --json -s workspace-write -m $m $t" ;;
+  codex:worker)  echo "codex exec $(codex_access) -m $m $t" ;;  # already non-interactive
+  codex:events)  echo "codex exec --json $(codex_access) -m $m $t" ;;
   codex:install) echo "npm i -g @openai/codex  (arch role / alt orchestrator)" ;;
 
   # ---- opencode ----------------------------------------------------------
@@ -450,8 +450,8 @@ harness_spec() {
                   | sed -E -n 's/^Default model:[[:space:]]*(.+)$/\1/p' | head -1 ;;
   grok:valid)   harness_spec grok models | grep -qx "$m" ;;
   # -p is single-turn headless; --permission-mode auto approves tool runs.
-  grok:worker)  echo "grok -p $t -m $m --permission-mode auto" ;;
-  grok:events)  echo "grok -p $t -m $m --permission-mode auto --output-format streaming-json" ;;
+  grok:worker)  echo "grok -p $t -m $m --permission-mode auto$(grok_access)" ;;
+  grok:events)  echo "grok -p $t -m $m --permission-mode auto$(grok_access) --output-format streaming-json" ;;
   grok:thinks)  echo aloud ;;
   grok:install) echo "npm i -g @vibe-kit/grok-cli  (any role)" ;;
 
@@ -507,6 +507,83 @@ worker_cmd() {
 install_hint_for() { harness_spec "$1" install; }
 
 suggest_for() { list_models_for "$1" | head -6 | sed 's/^/      /'; }
+
+# ---- what a worker may not read ---------------------------------------
+# A worker runs unsupervised and sends what it reads to its model. One was seen
+# searching the transcripts of other agents, so keys, logins, histories and
+# transcripts are off limits. Not the agents' whole folders: Grok takes instructions
+# and skills from ~/.claude, Codex its own from ~/.codex.
+# Only for CLIs whose own sandbox can do it. ARKESTRA_PRIVATE=show turns it off.
+PRIVATE=".ssh .gnupg .aws .azure .kube .config/gcloud .netrc .git-credentials .password-store
+  .zsh_history .bash_history .local/share/fish/fish_history
+  .claude/projects .claude/file-history .claude/paste-cache .claude/uploads .claude/history.jsonl .claude/.credentials.json
+  .codex/sessions .codex/archived_sessions .codex/history.jsonl .codex/auth.json
+  .grok/sessions .grok/auth.json .gemini/oauth_creds.json .gemini/tmp .local/share/opencode
+  .pi/agent/sessions .pi/agent/auth.json .kimi-code/sessions .kimi-code/credentials .kimi-code/oauth"
+
+# codex_access — the flags for a Codex worker: write in the workspace, not outside, and
+# do not read the above. Permission profiles are new in Codex, so this one is tried
+# first (no model is called), with a file it has to hide. If it does not, or the user
+# has set up access in Codex's settings, it is the plain sandbox.
+codex_access() {
+  local plain="-s workspace-write" conf="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  local f deny="" flags probe try i=0
+  if [ "${ARKESTRA_PRIVATE:-hide}" = show ] \
+     || grep -qE '^[[:space:]]*(\[?sandbox_workspace_write|\[?permissions|default_permissions)' "$conf" 2>/dev/null
+  then echo "$plain"; return 0; fi
+  case "$HOME" in *[\"\\]*) echo "$plain"; return 0 ;; esac      # would need escaping
+  probe=$(mktemp "${TMPDIR:-/tmp}/arkestra.XXXXXX") || { echo "$plain"; return 0; }
+  echo open > "$probe"
+  for f in $PRIVATE; do deny="$deny\"$HOME/$f\"=\"deny\","; done
+  deny="${deny%,}"
+  flags="-c 'default_permissions=\"arkestra\"' -c 'permissions.arkestra.extends=\":workspace\"' -c"
+  try=$(shquote "permissions.arkestra.filesystem={$deny,\"$probe\"=\"deny\"}")
+  # shellcheck disable=SC2016  # $0 is for the sh in the sandbox
+  try="codex sandbox $flags $try sh -c $(shquote 'cat "$0" 2>/dev/null || echo hidden') $(shquote "$probe")"
+  eval "exec $try" > "$probe.out" 2>/dev/null </dev/null &
+  while kill -0 "$!" 2>/dev/null && [ "$i" -lt 50 ]; do i=$((i+1)); sleep 0.1; done     # 0.03s, if it works
+  kill "$!" 2>/dev/null || true
+  if [ "$(cat "$probe.out")" = hidden ]
+  then printf '%s %s\n' "$flags" "$(shquote "permissions.arkestra.filesystem={$deny}")"
+  else echo "$plain"; fi
+  rm -f "$probe" "$probe.out"
+}
+
+# grok_profile_drop — take our profile out of Grok's settings again (uninstall)
+grok_profile_drop() {
+  local f="${GROK_HOME:-$HOME/.grok}/sandbox.toml" rest
+  grep -q '^# arkestra: keeps' "$f" 2>/dev/null || return 1
+  rest=$(sed '/^# arkestra: keeps/,/^# arkestra: end/d' "$f")
+  if [ -n "$rest" ]; then printf '%s\n' "$rest" > "$f"; else rm -f "$f"; fi
+}
+
+# grok_access — the same for Grok, which takes a profile only from its own settings
+# folder, so ours is kept there. It changes nothing else about what Grok may do: its
+# stricter profiles also block the caches that npm or go build in.
+# macOS only: on Linux it needs bubblewrap and is untested. A sandbox the user has
+# chosen for Grok stays.
+grok_access() {
+  local dir="${GROK_HOME:-$HOME/.grok}" f have want
+  [ "${ARKESTRA_PRIVATE:-hide}" != show ] && [ -z "${GROK_SANDBOX:-}" ] \
+    && [ "$(uname -s)" = Darwin ] && [ -d "$dir" ] || return 0
+  if awk '/^[[:space:]]*\[/{s=/^[[:space:]]*\[sandbox\]/} s && /^[[:space:]]*profile[[:space:]]*=/{f=1} END{exit !f}' "$dir/config.toml" 2>/dev/null
+  then return 0; fi
+  grok --help 2>/dev/null | grep -q -- '--sandbox' || return 0
+  want=$(
+    printf '# arkestra: keeps its Grok workers out of private files. Written by arkestra; do not edit.\n'
+    printf '[profiles.arkestra]\nextends = "devbox"\ndeny = ['
+    for f in $PRIVATE; do [ "${f#.grok/}" != "$f" ] || printf '"~/%s", ' "$f"; done
+    printf ']\n# arkestra: end'
+  )
+  f="$dir/sandbox.toml"
+  have=$(sed -n '/^# arkestra: keeps/,/^# arkestra: end/p' "$f" 2>/dev/null || true)
+  if [ "$have" != "$want" ]; then
+    [ -n "$have" ] || printf "  ${GRAY}note: adding the profile 'arkestra' to %s, so that Grok workers cannot read private files${NC}\n" "$f" >&2
+    grok_profile_drop || true
+    { [ ! -s "$f" ] || echo; printf '%s\n' "$want"; } >> "$f" 2>/dev/null || return 0
+  fi
+  printf ' --sandbox arkestra'
+}
 
 # ---- multi-line default-model helpers (facets above delegate here) ----
 
@@ -1009,7 +1086,7 @@ launch_rex() {
     # REX_* is hidden from the commands some orchestrators run (Codex); `stop`
     # needs to know which pane it is in.
     echo 'export ARKESTRA_BLOCK="${REX_BLOCK:-}"'
-    for v in ARKESTRA_INVOKE ARKESTRA_STALL ARKESTRA_COMMAND ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT ARKESTRA_VIEW \
+    for v in ARKESTRA_INVOKE ARKESTRA_STALL ARKESTRA_COMMAND ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT ARKESTRA_VIEW ARKESTRA_PRIVATE \
              XDG_CONFIG_HOME XDG_STATE_HOME; do
       eval "r=\${$v:-}"
       if [ -n "$r" ]; then printf 'export %s=%s\n' "$v" "$(shquote "$r")"; fi
@@ -1603,6 +1680,8 @@ cmd_dispatch() {
   pane=$(echo "$line"    | sed -E 's/.*pane=([^ ]+).*/\1/')
   harness=$(echo "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
   model=$(echo "$line"   | sed -E 's/.*model=(.+)$/\1/')   # model is last; may contain spaces
+  # committing and pushing takes the user's keys and logins
+  if [ "$role" = git ]; then local ARKESTRA_PRIVATE=show; fi
   case "$pane" in block:*) rex_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out"; return ;; esac
   # VERIFY THE PANE IS STILL THERE before touching any state. PANES.md is written
   # once at launch, so it can outlive the pane it names (a human closed it,
