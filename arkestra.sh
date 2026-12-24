@@ -1660,9 +1660,9 @@ rex_dispatch() {
   if [ -n "$old" ] && [ -z "$P_EXIT" ]; then
     if [ "$(cat "$out/.block-$role" 2>/dev/null)" = "$old" ]; then
       # A blocked worker may be replaced: dispatching again is how the lead gives up on it.
-      [ -f "$out/$role.blocked" ] || die "role '$role' is still working — nothing dispatched; run: $INVOKE wait $role"
+      [ -f "$out/$role.blocked" ] || die "the $name is still working — nothing dispatched; run: $INVOKE wait $role"
     elif ! is_shell_name "$P_FG"; then
-      die "the $role pane is running '$P_FG' — nothing dispatched; quit it first"
+      die "the $name pane is running '$P_FG' — nothing dispatched; quit it first"
     fi
   fi
 
@@ -1873,12 +1873,12 @@ supervisor_alive() {
 # rex_wait <role> <out> — block until .done exists. Returns 75 instead if the
 # worker is waiting for a human: the lead has to say so, not sit on it.
 rex_wait() {
-  local role="$1" out="$2" pane pid why i tick=0
+  local role="$1" out="$2" pane pid why i tick=0 name; name=$(role_name "$1")
   local d="$out/$role.done" b="$out/$role.blocked"
-  [ -f "$out/.block-$role" ] || die "nothing has been dispatched to '$role' yet"
+  [ -f "$out/.block-$role" ] || die "nothing has been dispatched to the $name yet"
   rex_load_team "$out"
   while [ ! -f "$d" ]; do
-    pane=$(cat "$out/.block-$role" 2>/dev/null) || die "the team was stopped, or '$role' got another task, while waiting for it"
+    pane=$(cat "$out/.block-$role" 2>/dev/null) || die "the team was stopped, or the $name got another task, while waiting for it"
     # Nothing else would ever write .done, or notice an answered prompt, if the
     # supervisor died (a reboot, a killed process group). Make sure there is one
     # before believing what the last one left behind, then look every 5s or so.
@@ -1895,12 +1895,12 @@ rex_wait() {
       while [ "$i" -lt 15 ] && [ -f "$b" ] && [ ! -f "$d" ]; do sleep 0.2; i=$((i+1)); done
       if [ -f "$b" ] && [ ! -f "$d" ]; then
         why=$(cat "$b" 2>/dev/null || true)
-        printf "${YELLOW}? %s IS WAITING FOR A HUMAN${NC}  %s\n" "$role" "$why" >&2
+        printf "${YELLOW}? %s IS WAITING FOR A HUMAN${NC}  %s\n" "$name" "$why" >&2
         if wakes_lead "$out"; then
           printf '%s\n' "$why" > "$out/.wake-$role"       # the hook goes on from here
-          printf "  ${YELLOW}↳ It is alive, not failed. Tell the user to answer it in the %s pane, and end your turn: its result will come to you by itself.${NC}\n" "$role" >&2
+          printf "  ${YELLOW}↳ It is alive, not failed. Tell the user to answer it in the %s pane, and end your turn: its result will come to you by itself.${NC}\n" "$name" >&2
         else
-          printf "  ${YELLOW}↳ It is alive, not failed. Tell the user to answer it in the %s pane, then run: %s wait %s${NC}\n" "$role" "$INVOKE" "$role" >&2
+          printf "  ${YELLOW}↳ It is alive, not failed. Tell the user to answer it in the %s pane, then run: %s wait %s${NC}\n" "$name" "$INVOKE" "$role" >&2
         fi
         return 75
       fi
@@ -2229,7 +2229,7 @@ cmd_dispatch() {
   # free to start one too early.
   if in_lead && writes "$role"; then
     local w; w=$(writer_at_work "$role" "$out")
-    [ -z "$w" ] || die "'$w' is still working on the shared files — nothing dispatched, as '$role' would write there too; dispatch again once '$w' has its result"
+    [ -z "$w" ] || die "the $(role_name "$w") is still working on the shared files — nothing dispatched, as the $(role_name "$role") would write there too; dispatch again once that result is there"
   fi
   # committing and pushing takes the user's keys and logins
   if [ "$role" = git ]; then local ARKESTRA_PRIVATE=show; fi
@@ -2255,7 +2255,7 @@ tmux_dispatch() {
   # result — and only then fail on send-keys with a bare "can't find pane: %3",
   # leaving the role with no sentinel at all for the orchestrator to read.
   # Checking first keeps a failed dispatch side-effect-free and actionable.
-  pane_alive "$pane" || die "role '$role' pane $pane is gone (closed or killed) — nothing dispatched; $(restart_hint)"
+  pane_alive "$pane" || die "the $(role_name "$role") pane $pane is gone (closed or killed) — nothing dispatched; $(restart_hint)"
   local pane_pid; pane_pid=$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null || true)
   tmux_ready "$role" "$pane_pid" "$out"
 
@@ -2352,7 +2352,7 @@ say_dispatched() {
     next="its result will come to you by itself: end your turn, do not wait"
   fi
   limits "$1" "$3"
-  printf "${GREEN}dispatched${NC} %s -> %s  ${GRAY}(%s; hung after %ss of silence)${NC}\n" "$1" "$2" "$next" "$L_STALL"
+  printf "${GREEN}dispatched${NC} %s -> %s  ${GRAY}(%s; hung after %ss of silence)${NC}\n" "$(role_name "$1")" "$2" "$next" "$L_STALL"
 }
 
 # pane_busy <pid> — does something run in front of this shell? If ps cannot tell, no.
@@ -2366,21 +2366,21 @@ pane_busy() {
 # shell. A worker at work would get the text as input, or run the task after its own and
 # report into the new one's files; an editor the user opened there would, too.
 tmux_ready() {
-  local role="$1" i=0 run age
+  local role="$1" i=0 run age name; name=$(role_name "$1")
   run=$(cat "$3/.current-$role" 2>/dev/null || true)
   if [ -n "$run" ] && [ ! -f "$3/$role.done" ]; then
     case "$run" in
       "ended "*) ! supervisor_alive "$(cat "$3/.sup-$role" 2>/dev/null || true)" \
-                   || die "role '$role' hung and is being ended — nothing dispatched; run: $INVOKE wait $role" ;;
+                   || die "the $name hung and is being ended — nothing dispatched; run: $INVOKE wait $role" ;;
       *) age=$(( $(date +%s) - ${run##*-} ))           # typed a moment ago: not started yet
          if pane_busy "$2" || [ "$age" -lt 5 ]; then
-           die "role '$role' is still working — nothing dispatched; run: $INVOKE wait $role"
+           die "the $name is still working — nothing dispatched; run: $INVOKE wait $role"
          fi ;;
     esac
   fi
   # the result is there a moment before the pane is back at its shell
   while pane_busy "$2"; do
-    i=$((i+1)); [ "$i" -le 25 ] || die "something is running in the $role pane — nothing dispatched; quit it first"
+    i=$((i+1)); [ "$i" -le 25 ] || die "something is running in the $name pane — nothing dispatched; quit it first"
     sleep 0.2
   done
 }
@@ -2487,10 +2487,10 @@ tmux_supervise() {
 
 # tmux_wait <role> <out> — block until .done exists
 tmux_wait() {
-  local role="$1" out="$2" mark="$2/.current-$1" d="$2/$1.done" i=0 run
-  [ -f "$d" ] || [ -f "$mark" ] || die "nothing has been dispatched to '$role' yet"
+  local role="$1" out="$2" mark="$2/.current-$1" d="$2/$1.done" i=0 run name; name=$(role_name "$1")
+  [ -f "$d" ] || [ -f "$mark" ] || die "nothing has been dispatched to the $name yet"
   while [ ! -f "$d" ]; do
-    run=$(cat "$mark" 2>/dev/null) || die "the team was stopped, or '$role' got another task, while waiting for it"
+    run=$(cat "$mark" 2>/dev/null) || die "the team was stopped, or the $name got another task, while waiting for it"
     # Without a watchdog nothing would ever end a run whose worker is gone (a reboot, a
     # killed process group), so make sure there is one, now and every 5s or so.
     if [ $(( i % 10 )) -eq 0 ] && ! supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null)" && [ ! -f "$d" ]; then
@@ -2558,13 +2558,13 @@ wait_any() {
   done
   for p in $pids; do
     [ "${p%%:*}" != "$r" ] || continue
-    left="$left ${p%%:*}"
+    left="$left${left:+, }$(role_name "${p%%:*}")"
     kill "${p#*:}" 2>/dev/null || true; wait "${p#*:}" 2>/dev/null || true
   done
   cat "$tmp/$r.txt" >&2
   rm -rf "${tmp:?}"
   if [ "$rc" = 0 ]; then reported "$r" "$2"; show_result "$r" "$2" || rc=$?; fi
-  [ -z "$left" ] || printf "  ${GRAY}no result yet:%s (then: %s wait --any)${NC}\n" "$left" "$INVOKE"
+  [ -z "$left" ] || printf "  ${GRAY}no result yet: %s (then: %s wait --any)${NC}\n" "$left" "$INVOKE"
   return "$rc"
 }
 
@@ -2623,22 +2623,22 @@ read_result() {
 
 # show_result <role> <out> — tell it in a few lines, and return the worker's exit code
 show_result() {
-  local role="$1" out="$2" log=".agent-out/$1.out"
+  local role="$1" out="$2" log=".agent-out/$1.out" name; name=$(role_name "$1")
   read_result "$role" "$out"
   if [ "$R_CODE" = 0 ]; then
-    printf "${GREEN}✓ %s done${NC}  %s\n" "$role" "$R_SUM"
+    printf "${GREEN}✓ %s done${NC}  %s\n" "$name" "$R_SUM"
     sed -e 1,2d -e 's/^/  /' "$out/$role.done"
     writes "$role" || show_answer "$role" "$out"
     return 0
   fi
   {
-    printf "${RED}✗ %s %s${NC}  %s\n" "$role" "$R_WORD" "$R_SUM"
+    printf "${RED}✗ %s %s${NC}  %s\n" "$name" "$R_WORD" "$R_SUM"
     sed -e 1,2d -e 's/^/  /' "$out/$role.done"
     [ "$R_WORD" != "CHECK FAILED" ] || log=".agent-out/$role.check"
     # They need different responses from the lead: a prompt no headless worker can answer,
     # and everything else.
     if [ "$R_WORD" = "BLOCKED ON A PROMPT" ]; then
-      printf "  ${YELLOW}↳ The worker is waiting for input nobody can give. Tell the user what to approve (check the %s pane); retrying the same task will block again.${NC}\n" "$role"
+      printf "  ${YELLOW}↳ The worker is waiting for input nobody can give. Tell the user what to approve (check the %s pane); retrying the same task will block again.${NC}\n" "$name"
     elif [ "${ARKESTRA_ORCH:-}" = codex ]; then
       printf "  ${YELLOW}↳ Decide next step: inspect %s, retry narrower, swap model, or ask.${NC}\n" "$log"
     else
@@ -2658,7 +2658,7 @@ show_answer() {
   n=$(grep -c '[^[:space:]]' "$f" 2>/dev/null) || return 0
   [ "$n" -gt 1 ] || return 0
   if [ "$(size_of "$f")" -le 6000 ]; then
-    printf "\nThe answer of '%s', in full (also in .agent-out/%s.answer.md):\n\n" "$1" "$1"; cat "$f"
+    printf "\nThe %s's answer, in full (also in .agent-out/%s.answer.md):\n\n" "$(role_name "$1")" "$1"; cat "$f"
   else
     printf "  its answer, %s lines: .agent-out/%s.answer.md\n" "$n" "$1"
   fi
