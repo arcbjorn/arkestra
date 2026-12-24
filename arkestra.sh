@@ -555,7 +555,7 @@ harness_spec() {
   pi:install) echo "npm i -g @earendil-works/pi-coding-agent  (impl/git roles)" ;;
 
   # ---- agy ---------------------------------------------------------------
-  agy:models)  ask_cli agy models ;;
+  agy:models)  ask_cli agy models | sed "s/^[^$(printf '\t')]*$(printf '\t') *//" ;;      # newer ones: id, tab, name
   agy:default) agy_default ;;
   agy:valid)   command -v agy >/dev/null 2>&1 ;;              # agy takes any label
   agy:worker)  echo "$(fence .gemini "$m" "$t")agy --dangerously-skip-permissions$(agy_model "$m") -p $t" ;;
