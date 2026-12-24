@@ -336,8 +336,9 @@ OTHER COMMANDS:
       --wait                    block until the result is there, and print it
       --check "<command>"       run this afterwards; if it fails, so has the task
       --effort low|medium|high  how hard the model should think
-  @ wait <role>               (block until the role has a result; print
-                                         what came of it, a reader's answer
+  @ wait [--any] [<role>...]  (block until these roles have a result, or
+                                         all that work; --any: until the first one.
+                                         Prints what came of it, a reader's answer
                                          in full. A Claude orchestrator gets it by
                                          itself, and need not wait.
                                          exit 75, Rex only: the worker is asking
@@ -1516,6 +1517,7 @@ EOF
   # supervisor sees it was replaced and does not report its pane as closed.
   printf '%s\n' "$new" > "$out/.block-$role"
   rm -f "${out:?}/$role.done" "${out:?}/$role.out" "${out:?}/$role.blocked" "${out:?}/.waker-$role"
+  dispatched "$role" "$out"
   panes_update "$role" "$new" - - "$out/PANES.md"
   [ -z "$old" ] || rex_cli block close -s "$REX_SES" "$old" >/dev/null 2>&1 || true
   rex_start_supervisor "$role" "$new" "$out"
@@ -1777,7 +1779,7 @@ launch() {
   ignore_scratch "$repo"
   local out="$ws/.agent-out"; mkdir -p "$out"
   : > "$out/PANES.md"   # role -> pane map the orchestrator reads to dispatch
-  local r; for r in $PRIORITY; do rm -f "${out:?}/.current-$r"; done   # runs of an earlier team
+  local r; for r in $PRIORITY; do rm -f "${out:?}/.current-$r" "${out:?}/.open-$r"; done   # runs of an earlier team
 
   # ROSTER: the orchestrator must dispatch ONLY to roles actually on this team.
   # Each orchestrator gets its own brief shape; Claude keeps the original strict
@@ -2030,6 +2032,7 @@ tmux_dispatch() {
   echo "$run" > "$mark"; echo "$pane_pid" > "$out/.pid-$role"
   rm -f "$out/$role.done" "$out/$role.out" "$out/.waker-$role"
   if has_view "$harness"; then view=1; new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
+  dispatched "$role" "$out"
 
   # The run's program. The pane is sent only its name: a terminal takes in no more than
   # 1 KB of typed text at a time while the shell is still busy, and the rest of a longer
@@ -2083,6 +2086,11 @@ EOF
 
   say_dispatched "$role" "$pane" "$out"
 }
+
+# dispatched <role> <out> — a new run: nobody knows its result yet
+dispatched() { : > "$2/.open-$1"; }
+# reported <role> <out> — now the lead knows
+reported() { local f; for f in open wake waker waiter; do rm -f "${2:?}/.$f-$1"; done; }
 
 writes() { case "$1" in coding|impl|git) return 0 ;; *) return 1 ;; esac; }
 # writer_at_work <role> <out> — another role that writes and has no result yet
@@ -2265,18 +2273,57 @@ tmux_wait() {
 #   exit 75 -> (Rex) alive, but waiting for a human to answer it in its pane
 # =====================================================================
 cmd_wait() {
-  local role="${1:-}"
-  [ -n "$role" ] || die "wait <role>"
-  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  local out="$repo/.agent-out" rc=0
+  local any="" roles="" open="" r one rc=0 repo out
+  while [ "$#" -gt 0 ]; do
+    case "$1" in --any) any=1 ;; -*) die "wait [--any] [<role>...]" ;; *) roles="$roles $1" ;; esac; shift
+  done
+  repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
+  out="$repo/.agent-out"
   # PANES.md confirms the role is on this team; otherwise there's nothing to wait on.
-  awk -v r="$role" '$1==r{f=1} END{exit !f}' "$out/PANES.md" 2>/dev/null \
-    || die "role '$role' not on the running team (no $role line in PANES.md)"
-  # While the lead waits, the hook keeps quiet; what `wait` has reported is old news.
-  if wakes_lead "$out"; then echo "$$" > "$out/.waiter-$role"; fi
-  await_result "$role" "$out" || return $?
-  if wakes_lead "$out"; then rm -f "$out/.wake-$role" "$out/.waker-$role" "$out/.waiter-$role"; fi
-  show_result "$role" "$out" || rc=$?
+  for r in $roles; do
+    awk -v r="$r" '$1==r{f=1} END{exit !f}' "$out/PANES.md" 2>/dev/null \
+      || die "role '$r' not on the running team (no $r line in PANES.md)"
+  done
+  for r in ${roles:-$PRIORITY}; do [ ! -f "$out/.open-$r" ] || open="$open $r"; done
+  if [ -z "$roles" ]; then
+    [ -n "$open" ] || die "wait [--any] [<role>...] — nothing to wait for: every result has been reported"
+    roles="$open"
+  elif [ -n "$any" ] && [ -n "$open" ]; then roles="$open"; fi      # not the same one twice
+  # While the lead waits, the hooks keep quiet; what `wait` has reported is old news.
+  if wakes_lead "$out"; then for r in $roles; do echo "$$" > "$out/.waiter-$r"; done; fi
+  if [ -n "$any" ]; then wait_any "$roles" "$out"; return; fi
+  for r in $roles; do
+    one=0; await_result "$r" "$out" || one=$?
+    if [ "$one" = 0 ]; then reported "$r" "$out"; show_result "$r" "$out" || one=$?; fi
+    [ "$rc" != 0 ] || rc="$one"
+  done
+  return "$rc"
+}
+
+# wait_any <roles> <out> — the first of them that has a result, or needs a human
+wait_any() {
+  local tmp r p rc="" left="" pids=""
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/arkestra.XXXXXX")
+  for r in $1; do
+    ( rc=0; await_result "$r" "$2" > "$tmp/$r.txt" 2>&1 || rc=$?; echo "$rc" > "$tmp/$r.rc" ) &
+    pids="$pids $r:$!"
+  done
+  while [ -z "$rc" ]; do
+    for p in $pids; do
+      r="${p%%:*}"
+      kill -0 "${p#*:}" 2>/dev/null || { rc=$(cat "$tmp/$r.rc" 2>/dev/null || echo 1); break; }
+    done
+    [ -n "$rc" ] || sleep 0.2
+  done
+  for p in $pids; do
+    [ "${p%%:*}" != "$r" ] || continue
+    left="$left ${p%%:*}"
+    kill "${p#*:}" 2>/dev/null || true; wait "${p#*:}" 2>/dev/null || true
+  done
+  cat "$tmp/$r.txt" >&2
+  rm -rf "${tmp:?}"
+  if [ "$rc" = 0 ]; then reported "$r" "$2"; show_result "$r" "$2" || rc=$?; fi
+  [ -z "$left" ] || printf "  ${GRAY}no result yet:%s (then: %s wait --any)${NC}\n" "$left" "$INVOKE"
   return "$rc"
 }
 
