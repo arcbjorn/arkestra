@@ -761,6 +761,7 @@ plain() { sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" | tr -d '\000-\010\013-\
 
 # Ctrl-C is for the worker: the view lives on to show how it ended. And if the view
 # itself breaks, the worker must not notice.
+beside "$out/$role.out.raw" & clock=$!
 worker </dev/null 2>"$out/$role.err" | (
   trap '' INT
   tee "$out/$role.events.jsonl" \
@@ -768,6 +769,7 @@ worker </dev/null 2>"$out/$role.err" | (
     | tee "$out/$role.out.raw"
 )
 ec=${PIPESTATUS[0]}
+kill "$clock" 2>/dev/null; wait "$clock" 2>/dev/null
 
 result=$(render result < "$out/$role.events.jsonl" 2>/dev/null) || result=fail
 sum=$(printf '%s\n' "$result" | sed -n 2p)
@@ -880,6 +882,25 @@ facts() {
   w=$(commits_since "$1" "$2"); [ -z "$w" ] || echo "committed: $w"
 }
 
+took() { if [ "$1" -lt 60 ]; then echo "${1}s"; else echo "$(( $1 / 60 ))m $(( $1 % 60 ))s"; fi; }
+
+# beside <file> — a clock next to a step that takes long, so that a pane at work does not
+# look stuck. It is drawn in one place, where the result will be, whenever nothing has
+# been added to <file> for a while. The view wipes it before it goes on.
+# shellcheck disable=SC2154  # run_tools sets what it uses
+beside() {
+  local size="" last="" now since text
+  [ "$color" = 1 ] && [ -t 1 ] || return 0
+  since=$(date +%s)
+  while sleep 2 >/dev/null 2>&1; do
+    now=$(date +%s); text=$(took $((now - since)))
+    size=$(wc -c < "$1" 2>/dev/null)      # right before it is drawn, or it might be too late
+    if [ "$size" != "$last" ]; then last="$size"; since="$now"; continue; fi
+    [ $((now - since)) -lt 10 ] \
+      || printf '\0337\033[%sG\033[38;5;8m%s\033[0m\0338' "$((${cols:-80} - 13))" "$text"
+  done
+}
+
 # wrap_up — how every run's program ends. Finds the facts and shows them.
 # Uses $role $out $ec $ran.
 # shellcheck disable=SC2154  # run_tools sets what it uses
@@ -919,7 +940,7 @@ case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
 [ "$cols" -le 100 ] || cols=100
 if [ -n "${NO_COLOR:-}" ]; then color=0; else color=1; fi
 EOF
-  declare -f writes tree_add tree_changes commits_since facts wrap_up put_result
+  declare -f writes tree_add tree_changes commits_since facts took beside wrap_up put_result
 }
 
 # ---- telling a hang from work, for both multiplexers ------------------
@@ -1545,7 +1566,8 @@ rex_supervise() {
       rex_result "$role" "$pane" "$out" "$code" "$sum"; break
     fi
 
-    sig="$P_SIG|$(size_of "$ev")"
+    # With events, only they are progress: the pane has a clock that runs by itself.
+    if [ -f "$view" ]; then sig=$(size_of "$ev"); else sig="$P_SIG"; fi
     if [ "$sig" != "$last_sig" ]; then
       last_sig="$sig"; last_change="$now"
       if [ "$asked" = screen ]; then asked=""; rm -f "${out:?}/$role.blocked"; fi
@@ -2092,7 +2114,9 @@ tmux_supervise() {
     # cksum over capture-pane is cheap and changes on any redraw — including a
     # spinner tick, which is exactly the "still thinking" evidence a
     # size-based check misses while script buffers.
-    sig="$(size_of "$grows")|$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum 2>/dev/null)"
+    # With events, only they are progress: the pane has a clock that runs by itself.
+    sig=$(size_of "$grows")
+    [ -n "$view" ] || sig="$sig|$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum 2>/dev/null)"
     if [ "$sig" != "$last_sig" ]; then last_sig="$sig"; last_change="$now"; fi
     quiet=$(( now - last_change ))
     late=0; [ "$now" -lt "$deadline" ] || late=1
