@@ -99,7 +99,7 @@ $(cat "$ROOT/docs/MAP.md")"
 @test "every setting is in the README" {
   local v
   for v in $(code | grep -oE '\$\{ARKESTRA_[A-Z_]+' | tr -d '${' | sort -u); do
-    case "$v" in ARKESTRA_ORCH|ARKESTRA_BLOCK) continue ;; esac     # set by arkestra itself
+    case "$v" in ARKESTRA_ORCH|ARKESTRA_BLOCK|ARKESTRA_DEFAULTS) continue ;; esac     # set by arkestra itself, or by the tests
     grep -q "$v" "$ROOT/README.md" || { echo "not in the README: $v"; return 1; }
   done
 }
@@ -109,6 +109,24 @@ $(cat "$ROOT/docs/MAP.md")"
   local h
   for h in $ALL_HARNESSES; do
     grep -qE "^\| \`$h\`" "$ROOT/README.md" || { echo "not in the README: $h"; return 1; }
+  done
+}
+
+@test "the defaults are in one place, and the README shows them with their date" {
+  bash "$ROOT/docs/defaults.sh" --check
+  # anywhere else they would be out of date after the next change
+  local part='/^<!-- defaults/{f = 1} /^<!-- .defaults/{f = 0}' names='gpt-[0-9]|(opus|sonnet|haiku|fable)[- ][0-9]|grok-[0-9]|kimi-k[0-9]|deepseek-v[0-9]|mimo-v[0-9]|[Gg]emini'
+  awk "$part f" "$ROOT/README.md" | grep -qE '^[*][*]As of 20[0-9]{2}-[01][0-9]-[0-3][0-9]:[*][*]'
+  awk "$part f" "$ROOT/README.md" | grep -qE "$names"
+  # (the picture of a real run may keep its name)
+  run bash -c "{ awk '$part !f' '$ROOT/README.md' | grep -v '^╭─'; bash '$ARKESTRA' --help; } | grep -nE '$names'"
+  [ -z "$output" ] || { echo "$output"; return 1; }
+}
+
+@test "the help names the CLI that a role has by itself" {
+  local r help; help=$(bash "$ARKESTRA" --help)
+  for r in $PRIORITY; do
+    printf '%s\n' "$help" | grep -qE "^  $r +$(role_name "$r") +$(default_harness "$r") " || { echo "$r"; return 1; }
   done
 }
 
