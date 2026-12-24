@@ -1906,7 +1906,7 @@ COMMIT RULE (follow exactly; do NOT think, just apply):
   # ask the worker to end with a one-line summary so .done carries a real signal.
   ftask="$ftask
 
-When done, print a final line starting with SUMMARY: that states in <=15 words what you changed or found."
+When done, print a final line starting with SUMMARY: that states in <=15 words what you changed or found. If you could not do the task, make that line \"SUMMARY: NOT DONE: \" and the reason."
   printf '%s' "$ftask"
 }
 
@@ -2244,10 +2244,12 @@ await_result() {
 }
 
 # read_result <role> <out> — sets R_CODE and R_SUM from .done, and R_WORD, what to call it.
+# A worker that says "NOT DONE" has ended well, but its task is not done: that is a failure.
 read_result() {
   R_CODE=$(sed -n 1p "$2/$1.done" 2>/dev/null); R_CODE="${R_CODE:-1}"
   R_SUM=$(sed -n 2p "$2/$1.done" 2>/dev/null)
   case "$R_CODE:$R_SUM" in
+    [01]:"NOT DONE"*) R_CODE=1; R_WORD="NOT DONE"; R_SUM=$(printf '%s' "$R_SUM" | sed 's/^NOT DONE[: -]*//') ;;
     0:*)           R_WORD="done" ;;
     124:BLOCKED:*) R_WORD="BLOCKED ON A PROMPT" ;;
     124:*)         R_WORD="TIMED OUT/HUNG" ;;
