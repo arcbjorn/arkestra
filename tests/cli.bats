@@ -20,7 +20,7 @@ setup() {
   stub_cli tmux 'exit 1'            # no server
   stub_cli claude 'exit 0'
   stub_cli opencode 'case "$1" in models) printf "good/model\nother/model\n" ;; esac'
-  stub_cli pi 'case "$1" in --list-models) printf "provider model\nopenai small\nopenai large\n" ;; esac'
+  stub_cli pi 'case "$1" in --list-models) echo asked >> "$HOME/pi.log"; printf "provider model\nopenai small\nopenai large\n" ;; esac'
 }
 teardown() { rm -rf "${REPO:?}"; arkestra_teardown; }
 
@@ -248,6 +248,18 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [[ "$output" != *"launch this team?"* ]]
 }
 
+@test "before a launch each CLI is asked once, whatever the number of roles" {
+  export TMPDIR="$HOME/tmp"; mkdir -p "$TMPDIR"
+  run with 'OVH_coding=pi; OVH_impl=pi; OVH_git=pi; ask_ahead "coding impl git"; probe "coding impl git" <<< y'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c "openai/small" <<< "$output")" = 3 ] || { echo "$output"; false; }
+  [ "$(grep -c asked "$HOME/pi.log")" = 1 ]
+  [ -z "$(ls -A "$TMPDIR")" ]                             # and the answers are not kept
+  # without a launch around it, a question is asked anew
+  run with 'list_models_for pi; list_models_for pi'
+  [ "$(grep -c asked "$HOME/pi.log")" = 3 ]
+}
+
 @test "anything but yes at the last question cancels" {
   local a
   for a in "" n x; do
@@ -276,6 +288,20 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   run ark set designer </dev/null
   [ "$status" -ne 0 ]
   [[ "$output" == *"arch coding impl logs git"* ]]
+}
+
+@test "set --effort keeps to its role, and default takes it back" {
+  local conf="$HOME/.config/arkestra/agents.conf"
+  ( cd "$REPO" && printf '2\n2\n' | bash "$ARKESTRA" set coding 2>/dev/null )
+  ark set coding --effort low 2>/dev/null; ark set impl --effort high 2>/dev/null
+  [ "$(with 'effort_for coding; effort_for impl; effort_for arch; effort_for git')" = $'low\nhigh\nlow' ]     # git by itself
+  [ "$(with 'conf_harness coding; conf_get coding')" = $'pi\nopenai/large' ]
+  ark set coding --effort medium 2>/dev/null; ark set impl --effort default 2>/dev/null
+  [ "$(grep -c effort "$conf")" = 1 ]
+  [ "$(with 'effort_for coding; effort_for impl')" = medium ]
+  run ark set coding --effort max
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"low, medium, high or default"* ]] || { echo "$output"; false; }
 }
 
 @test "model changes one role: the model alone, or the harness with it" {
@@ -317,10 +343,46 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [[ "$output" == *"COMMIT RULE"*"SUMMARY:"* ]]
 }
 
+@test "readers are asked for all they found, writers are told the check" {
+  run with 'CHECK="npm test"; compose_task arch "review it"'
+  [[ "$output" == *"review it"*"handed on"*"npm test"*"SUMMARY:"*"NOT DONE"* ]] || { echo "$output"; false; }
+  run with 'compose_task impl "build it"'
+  [[ "$output" != *"handed on"* && "$output" != *"must succeed"* ]] || { echo "$output"; false; }
+}
+
+@test "dispatch takes its options before the task or after it, and no others" {
+  team 'impl    pane=%1  harness=pi  model=m'
+  local opts='tmux_dispatch() { echo "$1|$5|$CHECK|$EFFORT"; }'
+  run with "$opts; cmd_dispatch --effort low impl 'fix it' --check 'npm test'"
+  [ "$output" = "impl|fix it|npm test|low" ] || { echo "$output"; false; }
+  run with "$opts; cmd_dispatch impl fix the --verbose flag"
+  [ "$output" = "impl|fix the --verbose flag||" ] || { echo "$output"; false; }
+  run ark dispatch --chekc x impl "task"
+  [[ "$status" -ne 0 && "$output" == *"unknown option '--chekc'"* ]] || { echo "$output"; false; }
+  run ark dispatch impl "task" --check
+  [[ "$status" -ne 0 && "$output" == *"--check needs a command"* ]] || { echo "$output"; false; }
+  run ark dispatch impl "task" --effort max
+  [[ "$status" -ne 0 && "$output" == *"low, medium or high"* ]] || { echo "$output"; false; }
+  # a CLI without such a setting: said, not hidden
+  team 'impl    pane=%1  harness=opencode  model=m'
+  run with "$opts; cmd_dispatch --effort low impl 'fix it'"
+  [[ "$output" == *"opencode cannot be told"* ]] || { echo "$output"; false; }
+}
+
+@test "status without a team is no error" {
+  run ark status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no team is running here"* ]] || { echo "$output"; false; }
+  team 'impl    pane=%1  harness=pi  model=m'
+  run ark status
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not running any more"*"impl"*"idle"* ]] || { echo "$output"; false; }
+}
+
 @test "dispatch without a task, or without a team, says so" {
   run ark dispatch impl
   [ "$status" -ne 0 ]
-  [[ "$output" == *'dispatch <role> "<task>"'* ]]
+  [[ "$output" == *'<role> "<task>"'* ]]
   run ark dispatch impl "task"
   [ "$status" -ne 0 ]
   [[ "$output" == *"is the team running?"* ]]
