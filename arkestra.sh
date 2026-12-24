@@ -48,6 +48,10 @@ INVOKE="${ARKESTRA_INVOKE:-$(basename "$0" .sh)}"
 RED='\033[38;5;1m'; GREEN='\033[38;5;2m'; YELLOW='\033[38;5;3m'
 BLUE='\033[38;5;4m'; MAGENTA='\033[38;5;5m'; CYAN='\033[38;5;6m'
 WHITE='\033[38;5;7m'; GRAY='\033[38;5;8m'; B='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+# A lead reads all this through a pipe, where the codes only cost it tokens.
+if [ -n "${NO_COLOR:-}" ] || { [ ! -t 1 ] && [ ! -t 2 ]; }; then
+  RED="" GREEN="" YELLOW="" BLUE="" MAGENTA="" CYAN="" WHITE="" GRAY="" B="" DIM="" NC=""
+fi
 }
 die() { printf "${RED}✗${NC} %s\n" "$*" >&2; exit 1; }
 
