@@ -60,7 +60,19 @@ teardown() { arkestra_teardown; }
   stub_cli codex 'exit 0'
   source_arkestra
   run worker_cmd codex gpt-5.5-codex "do it"
-  [ "$output" = "codex exec -s workspace-write -m 'gpt-5.5-codex' 'do it'" ]
+  [ "$output" = "codex exec -s workspace-write -c 'approval_policy=\"never\"' -m 'gpt-5.5-codex' 'do it'" ]
+  # what the user has decided about approvals stays
+  mkdir -p "$HOME/.codex"; echo 'approvals_reviewer = "auto-review"' > "$HOME/.codex/config.toml"
+  run worker_cmd codex m "do it"
+  [ "$output" = "codex exec -s workspace-write -m 'm' 'do it'" ]
+}
+
+@test "codex is told how hard to think in the way its version knows" {
+  source_arkestra
+  stub_cli codex 'echo "  -c, --config <key=value>"'
+  [ "$(EFFORT=low effort_flag codex)" = " -c 'model_reasoning_effort=\"low\"'" ]
+  stub_cli codex 'echo "      --effort <LEVEL>"'
+  [ "$(EFFORT=low effort_flag codex)" = " --effort low" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -374,11 +386,11 @@ fake_codex() {
   [[ "$c" == *'extends=":workspace"'* && "$c" != *"/arkestra."* ]] || { echo "$c"; false; }
   # it is one command line that a shell takes apart as meant
   eval "set -- $c"
-  [ "$1 $2 $3 $5 $7 $9" = "codex exec -c -c -c -m" ]
+  [ "$1 $2 $3 $5 $7 $9 ${11}" = "codex exec -c -c -c -c -m" ]
 }
 
 @test "without a sandbox that does it, Codex runs as before" {
-  local want="codex exec -s workspace-write -m 'm' 'do it'"
+  local want="codex exec -s workspace-write -c 'approval_policy=\"never\"' -m 'm' 'do it'"
   source_arkestra
   fake_codex show
   [ "$(worker_cmd codex m "do it")" = "$want" ]
