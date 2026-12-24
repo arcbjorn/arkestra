@@ -2736,9 +2736,9 @@ cmd_ping() {
     [ -s "$tmp/$key/result" ] || printf 'fail\n0\nit could not be asked\n' > "$tmp/$key/result"
     sec=$(sed -n 2p "$tmp/$key/result"); why=$(sed -n 3p "$tmp/$key/result" | clip 200)
     if [ "$(head -n 1 "$tmp/$key/result")" = ok ]; then
-      printf "  ${GREEN}✓${NC} ${B}%-6s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}  answered in %ss\n" "$r" "$harness" "$model" "$sec"
+      printf "  ${GREEN}✓${NC} ${B}%-12s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}  answered in %ss\n" "$(role_name "$r")" "$harness" "$model" "$sec"
     else
-      rc=1; printf "  ${RED}✗${NC} ${B}%-6s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}\n            %s\n" "$r" "$harness" "$model" "$why"
+      rc=1; printf "  ${RED}✗${NC} ${B}%-12s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}\n                  %s\n" "$(role_name "$r")" "$harness" "$model" "$why"
     fi
   done < "$tmp/list"
   return "$rc"
