@@ -918,6 +918,8 @@ beside() {
 # shellcheck disable=SC2154  # run_tools sets what it uses
 wrap_up() {
   local f="$out/.facts-$role" line t0 rc=0 why pid
+  # after Ctrl-C, or if another signal ended the worker
+  if [ -n "${cut:-}" ] || [ "$ec" -ge 128 ]; then end_procs "$role" "$out" "$$"; fi
   facts "$role" "$out" > "$f"
   if [ -n "${ran:-}" ]; then echo "ran: $ran" >> "$f"
   elif [ -z "$check" ] && [ -f "$out/.view-$role" ] && [ "$ec" = 0 ] && grep -q '^changed: [0-9]' "$f"; then
@@ -977,7 +979,9 @@ case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
 [ "$cols" -le 100 ] || cols=100
 if [ -n "${NO_COLOR:-}" ]; then color=0; else color=1; fi
 EOF
-  declare -f writes tree_add tree_changes commits_since facts took beside wrap_up put_result
+  declare -f writes tree_add tree_changes commits_since facts took beside wrap_up put_result procs proc_line note_procs end_procs
+  # shellcheck disable=SC2016  # for the program, not for us
+  echo 'proc_line "$$" > "$out/.procs-$role"'
 }
 
 # ---- telling a hang from work, for both multiplexers ------------------
@@ -993,6 +997,63 @@ limits() {
   else L_STALL=600; L_LATE=600; fi
   [ "$L_LATE" -ge 1 ] || L_LATE=1
   L_SOON=90; [ "$L_STALL" -ge 90 ] || L_SOON="$L_STALL"
+}
+
+# =====================================================================
+# ENDING A RUN FOR GOOD
+# =====================================================================
+# A worker that was cut off must not go on: the lead may send the next one right away.
+# Closing its pane, or Ctrl-C there, is not enough. Many CLIs run their commands in a
+# process group of their own, which the terminal's signals do not reach. So while a run
+# works, its watchdog keeps a list of all that runs below the pane's program, in
+# .procs-<role>, and whatever is left of it then is ended. A run that ends by itself keeps
+# its background jobs.
+
+# procs <list> [<pid>] — what of that list still runs, and everything below it, as lines
+# "pid start-time". By the time we know them from strangers that got the same number
+# later. Leaves out <pid> and what is only below that: the one who asks.
+procs() {
+  TZ=UTC0 LC_ALL=C ps -ax -o pid= -o ppid= -o stat= -o lstart= 2>/dev/null | awk -v me="${2:-0}" '
+    NR == FNR { p = $1; $1 = ""; seed[p] = $0; next }
+    $3 !~ /^Z/ { p = $1; up[p] = $2; $1 = $2 = $3 = ""; sub(/^  /, ""); born[p] = $0 }
+    END { for (p in seed) if (p != me && (p in up) && born[p] == seed[p]) live[p]
+          do { more = 0
+               for (p in up) if (p != me && !(p in live) && (up[p] in live)) { live[p]; more = 1 }
+          } while (more)
+          for (p in live) print p born[p] }' "$1" - 2>/dev/null
+}
+# proc_line <pid> — how a process is written on such a list. A run's program begins with it.
+proc_line() { TZ=UTC0 LC_ALL=C ps -o pid= -o lstart= -p "$1" 2>/dev/null | awk '{ $1 = $1; print }'; }
+# note_procs <role> <out> — bring the list up to date
+note_procs() {
+  local f="$2/.procs-$1" now
+  now=$(procs "$f") || return 0
+  if [ -n "$now" ]; then printf '%s\n' "$now" > "$f.tmp" && mv -f "$f.tmp" "$f"; fi
+}
+# end_procs <role> <out> [<pid>] — end what is left: ask first, and two seconds later insist
+end_procs() {
+  local f="$2/.procs-$1" sig i left=""
+  [ -s "$f" ] || return 0
+  [ -n "${3:-}" ] || note_procs "$1" "$2"
+  for sig in TERM KILL; do
+    i=0
+    while [ "$i" -lt 20 ]; do
+      left=$(procs "$f" "${3:-}" | cut -d ' ' -f 1); [ -n "$left" ] || break 2
+      # shellcheck disable=SC2086
+      [ "$i" -gt 0 ] || kill "-$sig" $left 2>/dev/null || true
+      i=$((i+1)); sleep 0.1
+    done
+  done
+  rm -f "$f"
+}
+# end_team_procs <out> — the same for all roles of a team that is stopped. Its watchdogs
+# stand down first: without a current run there is nothing to report.
+end_team_procs() {
+  local role p=""
+  rm -f "${1:?}"/.block-* "${1:?}"/.current-*
+  for role in $PRIORITY; do end_procs "$role" "$1" & p="$p $!"; done
+  # shellcheck disable=SC2086
+  wait $p || true
 }
 
 # in_flight <role> <out> — the command that is running right now, if the worker says so,
@@ -1490,7 +1551,7 @@ ec=\$?"; fi
       "$(shquote "$harness")" "$(shquote "$title")" "$(shquote "$out/.runhdr-$role")"
     cat <<'EOF'
 say() { printf '\033]7501;state=%s:app=%s:msg=%s\033\\' "$1" "$app" "$(printf '%s' "$2" | base64 | tr -d '\n')"; }
-trap : INT    # Ctrl-C reaches the worker; its exit is still reported
+trap cut=1 INT    # Ctrl-C reaches the worker; its exit is still reported
 say working "$title"
 EOF
     run_tools "$role" "$out" "$CHECK"
@@ -1505,6 +1566,8 @@ EOF
 
   # The new run writes these itself, at once, so the old ones go before it starts.
   if [ -n "$view" ]; then new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
+
+  [ -n "$P_EXIT" ] || end_procs "$role" "$out"      # the lead gives up on a worker that asks
 
   # --interactive reads ~/.zshrc and friends, where API keys often live; a tmux
   # worker gets them from the interactive shell it is typed into.
@@ -1547,7 +1610,7 @@ rex_collect() {
 put_result() {
   [ -f "$3/.facts-$1" ] || facts "$1" "$3" > "$3/.facts-$1" 2>/dev/null
   { printf '%s\n%s\n' "$4" "$5"; cat "$3/.facts-$1"; } > "$3/.done-$1.tmp" && mv -f "$3/.done-$1.tmp" "$3/$1.done"
-  rm -rf "${3:?}/.tree-$1" "${3:?}/.checking-$1"
+  rm -rf "${3:?}/.tree-$1" "${3:?}/.checking-$1" "${3:?}/.procs-$1"
 }
 
 # rex_result <role> <pane> <out> <code> <summary> — the result, once, and only for the
@@ -1565,8 +1628,10 @@ rex_result() {
 rex_reclaim() {
   local idle
   rex_collect "$1" "$2" "$3"
+  note_procs "$1" "$3"
   idle=$(rex_open_idle "$1" "$3" below "$2") && panes_update "$1" "$idle" - - "$3/PANES.md"
-  rex_cli block close -s "$REX_SES" "$2" >/dev/null 2>&1
+  rex_cli block close -s "$REX_SES" "$2" >/dev/null 2>&1 || true
+  end_procs "$1" "$3"
 }
 
 # rex_supervise <role> <pane> <out> — follow one run to its result. Same limits
@@ -1586,14 +1651,17 @@ rex_supervise() {
   while [ ! -f "$d" ] && [ "$(cat "$out/.block-$role" 2>/dev/null)" = "$pane" ]; do
     rex_probe "$pane"; now=$(date +%s)
     if [ "$P_STATE" = gone ]; then
+      end_procs "$role" "$out"
       rex_result "$role" "$pane" "$out" 1 "CLOSED: the pane was closed before the worker finished"; break
     elif [ "$P_STATE" = down ]; then      # a restart or a hiccup: give it a moment
       if [ $(( now - last_ok )) -ge "$L_SOON" ]; then
+        end_procs "$role" "$out"
         rex_result "$role" "$pane" "$out" 1 "LOST: the Rex server stopped answering"; break
       fi
       sleep 2; continue
     fi
     last_ok="$now"
+    note_procs "$role" "$out"
 
     if [ -n "$P_EXIT" ]; then
       rex_collect "$role" "$pane" "$out"
@@ -1780,7 +1848,9 @@ launch() {
   ignore_scratch "$repo"
   local out="$ws/.agent-out"; mkdir -p "$out"
   : > "$out/PANES.md"   # role -> pane map the orchestrator reads to dispatch
-  local r; for r in $PRIORITY; do rm -f "${out:?}/.current-$r" "${out:?}/.open-$r"; done   # runs of an earlier team
+  local r; for r in $PRIORITY; do      # runs of an earlier team
+    rm -f "${out:?}/.current-$r" "${out:?}/.open-$r"; end_procs "$r" "$out"
+  done
 
   # ROSTER: the orchestrator must dispatch ONLY to roles actually on this team.
   # Each orchestrator gets its own brief shape; Claude keeps the original strict
@@ -2042,7 +2112,7 @@ tmux_dispatch() {
   #   <role>.done   line 1 = exit code, line 2 = the worker's SUMMARY, or its last line
   # The lead reads .done (tiny), and opens .out only when it needs detail.
   {
-    printf '#!/usr/bin/env bash\ntrap : INT\n'
+    printf '#!/usr/bin/env bash\ntrap cut=1 INT\n'
     run_tools "$role" "$out" "$CHECK"
     if [ -n "$view" ]; then
       view_script "$role" "$harness" "$model" "$task" "$out"
@@ -2054,7 +2124,7 @@ tmux_dispatch() {
       run_banner_for "$role" "$harness" "$model" "$task" > "$out/.runhdr-$role"
       # shellcheck disable=SC2016  # for the program, not for us
       printf 'empty=%s\ncat "$out/.runhdr-$role"\n%s\nec=$?\n' "$(shquote "$EMPTY_RUN")" \
-        "$(pty_wrap "$cmd 2>&1" "$(shquote "$out/$role.out.raw")")"
+        "$(pty_wrap "trap : INT; $cmd 2>&1" "$(shquote "$out/$role.out.raw")")"
       cat <<'EOF'
 # Strip, in order: color and cursor escapes; carriage returns; backspace/EOT bytes; the
 # "^D" that BSD script starts with, and the lines util-linux's puts around it all.
@@ -2193,6 +2263,7 @@ tmux_supervise() {
       code=1; verdict="CLOSED: the pane was closed before the worker finished"; break
     fi
     now=$(date +%s)
+    note_procs "$role" "$out"
     # PROGRESS SIGNATURE: the pane's visible content plus the size of the output.
     # cksum over capture-pane is cheap and changes on any redraw — including a
     # spinner tick, which is exactly the "still thinking" evidence a
@@ -2228,9 +2299,11 @@ tmux_supervise() {
   # there, and must not find a pane that is still being cleaned up.
   [ -n "$verdict" ] && [ ! -f "$d" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ] || return 0
   echo "ended $run" > "$mark"
+  note_procs "$role" "$out"
+  if same_pane; then tmux send-keys -t "$pane" C-c 2>/dev/null || true; sleep 2; fi
+  end_procs "$role" "$out"
   if same_pane; then
-    tmux send-keys -t "$pane" C-c 2>/dev/null
-    sleep 2
+    now=0; until shell_in_front "$pane_pid" || [ "$now" -ge 10 ]; do now=$((now+1)); sleep 0.1; done
     # Is the pane back at its shell? Ask the terminal which process group is in
     # front. The NAME of the front process will not do: the worker's wrapper is a
     # bash as well, so a worker that ignores Ctrl-C used to pass for an idle shell.
@@ -2911,6 +2984,7 @@ cmd_stop() {
       session:*) if rex_owns_out "$t" "$ws"; then owned=1; fi ;;
       *)         if tmux_owns_out "$t" "$ws"; then owned=1; fi ;;
     esac
+    [ "$owned" = 0 ] || end_team_procs "$ws/.agent-out"
     stopped=$(printf '%s\n%s\t%s\t%s' "$stopped" "$owned" "$(team_field "$t" root)" "$ws")
     case "$t" in session:*) rex_stop_team "$t" ;; *) tmux_stop_team "$t" ;; esac \
       || { stopped="${stopped%$'\n'*}"; continue; }
