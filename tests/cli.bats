@@ -403,7 +403,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   run ark dispatch impl "task" --check
   [[ "$status" -ne 0 && "$output" == *"--check needs a command"* ]] || { echo "$output"; false; }
   run ark dispatch impl "task" --effort max
-  [[ "$status" -ne 0 && "$output" == *"low, medium or high"* ]] || { echo "$output"; false; }
+  [[ "$status" -ne 0 && "$output" == *"low, medium, high or xhigh"* ]] || { echo "$output"; false; }
   # a CLI without such a setting: said, not hidden
   team 'impl    pane=%1  harness=opencode  model=m'
   run with "$opts; cmd_dispatch --effort low impl 'fix it'"
