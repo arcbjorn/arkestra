@@ -443,7 +443,7 @@ ask_ahead() {  # <roles>
 
 # The harnesses arkestra can run a WORKER on. claude is deliberately absent: it
 # orchestrates (pane 0) and is never dispatched to.
-ALL_HARNESSES="codex opencode pi agy reasonix grok kimi"
+ALL_HARNESSES="codex opencode pi agy dsh grok kimi"
 
 harness_spec() {
   local h="$1" facet="$2" m="${3:-}" t="${4:-}"
@@ -493,21 +493,25 @@ harness_spec() {
   agy:effort)  echo "--effort $m" ;;
   agy:install) echo "curl -fsSL https://antigravity.google/cli/install.sh | bash  (logs role)" ;;
 
-  # ---- reasonix ----------------------------------------------------------
-  # doctor --json is authoritative: it resolves flag > ./reasonix.toml >
-  # ~/.reasonix/config.toml itself. Its "name" fields are provider NAMES, which
-  # is exactly what -model takes.
-  reasonix:models)  ask_cli reasonix doctor --json \
-                      | sed -E -n 's/.*"name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' ;;
-  reasonix:default) ask_cli reasonix doctor --json \
-                      | sed -E -n 's/.*"default_model"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -1 ;;
-  reasonix:valid)   harness_spec reasonix models | grep -qx "$m" ;;
-  # Any GLOBAL flag before `run` (--dangerously-skip-permissions / --yolo)
-  # launches the interactive UI instead, so pass nothing but `run`.
-  reasonix:worker)  echo "reasonix run --model $m$(effort_flag reasonix) $t" ;;
-  reasonix:events)  echo "reasonix run --output-format stream-json --model $m$(effort_flag reasonix) $t" ;;
-  reasonix:effort)  echo "--effort $m" ;;
-  reasonix:install) echo "npm i -g reasonix  |  brew install esengine/reasonix/reasonix  (any role)" ;;
+  # ---- dsh: DeepSeek Harness ---------------------------------------------
+  # Its command line has no list of models. These two it ships with; any other id, or
+  # provider/model, can be typed. dsh.yml passes on the model and how hard it thinks. It
+  # knows no "medium", and thinks "high" by itself.
+  dsh:models)  ! command -v dsh >/dev/null 2>&1 || printf 'deepseek-flash\ndeepseek-v4-pro\n' ;;
+  dsh:default) ask_cli dsh headless --dump-config | awk '
+                 /^- id: /{f = /agent-default-model$/} f && $1=="provider:"{p=$2} f && $1=="model:"{m=$2}
+                 END{ if (m) print (p=="deepseek-official" ? "" : p "/") m }' ;;
+  dsh:valid)   command -v dsh >/dev/null 2>&1 ;;              # it takes any label
+  # its own sandbox would close the caches that npm or go build in, so it gets ours
+  dsh:worker)  dsh_run "$m" "$t" ;;
+  dsh:events)  dsh_run "$m" "$t" " --json" ;;
+  dsh:effort)  if [ "$m" = medium ]; then echo high; else echo "$m"; fi ;;
+  dsh:install) echo "npm i -g @deepseek-ai/dsh  (any role; then DEEPSEEK_API_KEY=... in ~/.dsh/.env)" ;;
+
+  # ---- reasonix: gone ----------------------------------------------------
+  # no longer maintained since 2026-11-12; for those who still have it in agents.conf
+  reasonix:models) echo "dsh, DeepSeek's own CLI, as reasonix is no longer maintained" ;;
+  reasonix:valid)  return 1 ;;
 
   # ---- grok --------------------------------------------------------------
   # `grok models` bullet lines: "  * <id> (default)" / "  - <id>". Works
@@ -602,6 +606,7 @@ PRIVATE=".ssh .gnupg .aws .azure .kube .config/gcloud .netrc .git-credentials .p
   .gemini/antigravity-cli/conversations .gemini/antigravity-cli/conversation_summaries.db
   .gemini/antigravity-cli/brain .gemini/antigravity-cli/history.jsonl .local/share/opencode
   .pi/agent/sessions .pi/agent/auth.json .reasonix/.env .reasonix/projects
+  .dsh/.credentials.yaml .dsh/.env .dsh/sessions .dsh/storages
   .kimi-code/sessions .kimi-code/credentials .kimi-code/oauth .kimi-code/user-history"
 
 # real_path <path> — without links. The system's sandbox knows files only by that name, and
@@ -740,6 +745,10 @@ opencode_flags() {
   case "$help" in *"--auto "*) printf ' --auto' ;; *) printf ' --dangerously-skip-permissions' ;; esac
 }
 
+dsh_run() {  # <model> <task> [<more options>]
+  printf 'ARKESTRA_DSH_MODEL=%s ARKESTRA_DSH_EFFORT=%s %sdsh headless --patch %s --permission-mode danger-full-access%s -- %s\n' \
+    "$1" "$(effort_flag dsh "$1" | tr -d ' ')" "$(fence .dsh "$1" "$2")" "$(shquote "$(self_dir)/dsh.yml")" "${3:-}" "$2"
+}
 
 # agy stores no user default, but logs the selected model label on each run.
 # Read the newest cli log; fall back to "agy default".
