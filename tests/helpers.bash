@@ -83,6 +83,13 @@ let_go_of_bats() {
   for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do eval "exec $fd>&-"; done
 }
 
+# when_gone <command...> — for a test that is killed, so that its teardown never runs: wait in
+# the background until its process is gone, then clean up.
+when_gone() {
+  ( let_go_of_bats; trap '' HUP INT TERM
+    while kill -0 "$$" 2>/dev/null; do sleep 2; done; "$@" ) >/dev/null 2>&1 </dev/null &
+}
+
 # within <secs> <command...> — retry until it succeeds. Waiting for the thing
 # itself is both faster and steadier than sleeping for a guess.
 within() {
