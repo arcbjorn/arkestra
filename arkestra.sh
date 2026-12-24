@@ -1611,15 +1611,18 @@ style_session() {
   tmux set -t "$s" pane-border-style "fg=colour8"
   tmux set -t "$s" automatic-rename off
   tmux set -t "$s" allow-rename off
-  # WINDOW options are per-window — set GLOBALLY (-g) so EVERY window (incl. ones
-  # created later) uses our format. Session-scope only hits the active window, so
-  # new windows fell back to the global default (#I:#W#F = the index + - and *).
-  # Safe: the user has no ~/.tmux.conf window-status customization to clobber.
-  tmux setw -g window-status-format         "#[fg=colour8] #W #[default]"
-  tmux setw -g window-status-current-format "#[fg=colour2,bold] #W #[default]"
-  tmux setw -g window-status-separator " "
-  tmux setw -g window-status-activity-style "none"
-  tmux setw -g window-status-bell-style "none"
+}
+# style_windows — how the team's windows look in that bar. Window by window, once all are
+# there: set globally, it would change the user's other sessions as well.
+style_windows() {
+  local w
+  for w in $(tmux list-windows -t "$SESSION" -F '#{window_id}'); do
+    tmux setw -t "$w" window-status-format         "#[fg=colour8] #W #[default]"
+    tmux setw -t "$w" window-status-current-format "#[fg=colour2,bold] #W #[default]"
+    tmux setw -t "$w" window-status-separator " "
+    tmux setw -t "$w" window-status-activity-style "none"
+    tmux setw -t "$w" window-status-bell-style "none"
+  done
 }
 
 # ignore_scratch <repo> — keep arkestra's folders out of git. Noted in the repo's own
@@ -2369,6 +2372,7 @@ launch() {
       win=$((win+1))
     done
   fi
+  style_windows
 
   ui_title "team launched"
   printf "  ${GREEN}✓${NC} attach   ${B}tmux attach -t %s${NC}\n" "$SESSION" >&2
