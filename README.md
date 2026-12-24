@@ -301,13 +301,14 @@ The picker lists the CLI's real models; you can also type any callable id.
 choose it per task (`--effort low` for a small, clear change), and you can set it per role:
 
 ```bash
-arkestra set coding --effort medium     # low, medium or high; saved
+arkestra set coding --effort medium     # low, medium, high or xhigh; saved
 arkestra set coding --effort default    # back to how the CLI itself is set up
 ```
 
 Without either, each CLI does as it is set up. Only the git role starts at `low`, because
-commits need no thinking. This works for Codex, Grok, pi, agy, dsh and Claude, unless the
-model's name already says how hard it thinks, as in `openai/gpt-5.5:high`.
+commits need no thinking. This works for Codex, Grok, pi, omp, agy, dsh and Claude, unless the
+model's name already says how hard it thinks, as in `openai/gpt-5.5:high`. A model that does
+not have a level gets the nearest one from omp and dsh.
 
 **Change a model mid-session** without losing orchestrator context. Workers are
 stateless between dispatches (each runs headless, then exits), so swapping a
