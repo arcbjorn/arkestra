@@ -193,11 +193,13 @@ await_done() {
   ark_in_repo dispatch arch "task"
   ark_in_repo dispatch impl "task"; await_done impl
   within 10 grep -q "npm test" "$REPO/.agent-out/arch.events.jsonl"
-  local before; before=$(ls -a "$REPO/.agent-out" | cksum)
+  # but for what a watchdog may be writing at this moment
+  files() { ls -a "$REPO/.agent-out" | grep -v '\.tmp$'; }
+  local before; before=$(files)
   run ark_in_repo status
   [ "$status" -eq 0 ]
   [[ "$output" == *"arch "*"works, "*"codex"*"run npm test"*"impl "*"FAILED (exit 2)"*"broke"*"logs "*"idle"* ]] || { echo "$output"; false; }
-  [ "$(ls -a "$REPO/.agent-out" | cksum)" = "$before" ]
+  diff <(echo "$before") <(files)
 }
 
 # ---------------------------------------------------------------------------
