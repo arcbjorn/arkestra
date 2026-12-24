@@ -332,6 +332,7 @@ OTHER COMMANDS:
                                          uses it; orchestrator keeps its context).
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
       --check "<command>"       run this afterwards; if it fails, so has the task
+      --effort low|medium|high  how hard the model should think
   @ wait <role>               (block until the role has a result; print
                                          what came of it, a reader's answer
                                          in full. A Claude orchestrator gets it by
@@ -1961,17 +1962,19 @@ When done, print a final line starting with SUMMARY: that states in <=15 words w
 # sends the headless command (which writes .agent-out/<role>.done on exit).
 # =====================================================================
 cmd_dispatch() {
-  local role="" task=""
+  local role="" task="" effort=""
   # the options count wherever they stand: leads put them before the task and after it
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --check)  shift; CHECK="${1:-}"; [ -n "$CHECK" ] || die "--check needs a command" ;;
+      --effort) shift; effort="${1:-}"
+                case "$effort" in low|medium|high) : ;; *) die "--effort is low, medium or high" ;; esac ;;
       *) if [ -n "$role" ]; then task="$task${task:+ }$1"
          else case "$1" in -*) die "dispatch: unknown option '$1'" ;; esac; role="$1"; fi ;;
     esac
     [ "$#" -eq 0 ] || shift
   done
-  [ -n "$role" ] && [ -n "$task" ] || die "dispatch [--check \"<command>\"] <role> \"<task>\""
+  [ -n "$role" ] && [ -n "$task" ] || die "dispatch [--check \"<command>\"] [--effort low|medium|high] <role> \"<task>\""
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   local out="$repo/.agent-out"
   local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$out/PANES.md" 2>/dev/null || true)
@@ -1988,7 +1991,10 @@ cmd_dispatch() {
   fi
   # committing and pushing takes the user's keys and logins
   if [ "$role" = git ]; then local ARKESTRA_PRIVATE=show; fi
-  EFFORT=$(effort_for "$role")
+  EFFORT="${effort:-$(effort_for "$role")}"
+  if [ -n "$effort" ] && [ -z "$(harness_spec "$harness" effort x)" ]; then
+    printf "  ${YELLOW}!${NC} %s cannot be told how hard to think — --effort does nothing here\n" "$harness" >&2
+  fi
   case "$pane" in block:*) rex_dispatch "$role" "$pane" "$harness" "$model" "$task" "$out"; return ;; esac
   # VERIFY THE PANE IS STILL THERE before touching any state. PANES.md is written
   # once at launch, so it can outlive the pane it names (a human closed it,
