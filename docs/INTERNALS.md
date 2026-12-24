@@ -390,8 +390,12 @@ slow command, a failing one, an edit and a long answer, and keep it in `tests/fi
 what the CLIs send differs from what they document.
 
 `tests/registry.bats` fails if one is missing. The pickers, pre-flight and `install.sh`
-read the registry, so there is nothing else to change except the README's table, and
-`tests/project.bats` reminds you of that.
+read the registry, so there is nothing else to change except its name for the panes
+(`cli_name`) and the README's table, and the tests remind you of both.
+
+Roles have two names. The short one (`arch`) is in `PRIORITY`, in the settings and in all file
+names; `role_name` gives the full one, for everything that a person reads, and `role_id` turns
+either into the short one. A command that takes a role runs it through `role_id` first.
 
 ## Tests
 
