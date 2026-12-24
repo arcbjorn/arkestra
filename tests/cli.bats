@@ -371,6 +371,21 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [ "$status" -ne 0 ]
 }
 
+@test "a task goes to the first whose service has not just failed" {
+  local conf="$HOME/.config/arkestra/agents.conf" d="$REPO/.agent-out"; mkdir -p "${conf%/*}" "$d"
+  printf 'effort logs medium\nfallback logs pi high a b\nfallback logs dsh - c\n' > "$conf"
+  [ "$(with "chain_for logs agy 'm 1' .agent-out")" = $'agy medium m 1\npi high a b\ndsh medium c' ]
+  [ "$(with "chain_for logs agy 'm 1' .agent-out low")" = $'agy low m 1\npi low a b\ndsh low c' ]
+  [ "$(with "chain_for logs pi 'a b' .agent-out")" = $'pi high a b\ndsh medium c' ]        # it was the second already
+  [ "$(with "chain_for arch codex m .agent-out")" = "codex - m" ]
+  printf '%s\tagy\tm 1\tlimit\n%s\tpi\ta b\tlimit\n' "$(( $(date +%s) - 60 ))" "$(( $(date +%s) - 1000 ))" > "$d/.down"
+  [ "$(with "chain_for logs agy 'm 1' .agent-out")" = $'pi high a b\ndsh medium c\nagy medium m 1' ]
+  # asked for by name, it gets a new chance
+  team 'logs    pane=%1  harness=pi  model=x'
+  ark model logs agy "m 1" 2>/dev/null
+  [ "$(with "chain_for logs agy 'm 1' .agent-out" | head -n 1)" = "agy medium m 1" ]
+}
+
 @test "model changes one role: the model alone, or the harness with it" {
   team 'coding  pane=%1  harness=opencode  model=good/model' 'git     pane=%2  harness=pi  model=openai/small'
   ark model coding other/model 2>/dev/null
