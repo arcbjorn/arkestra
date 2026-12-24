@@ -1,0 +1,18 @@
+# What arkestra changes about DeepSeek Harness for one run of a worker (dsh --patch), on top
+# of the user's own settings. dsh has no options for these. See "dsh" in arkestra.sh.
+
+# the model, as "model" for DeepSeek itself or "provider/model", and how hard it thinks
+- id: agent-default-model
+  config:
+    provider: !!js "process.env.ARKESTRA_DSH_MODEL.includes('/') ? process.env.ARKESTRA_DSH_MODEL.split('/')[0] : 'deepseek-official'"
+    model: !!js "process.env.ARKESTRA_DSH_MODEL.replace(/^[^/]*[/]/, '')"
+    reasoningEffort: !!js "process.env.ARKESTRA_DSH_EFFORT || undefined"
+
+# a key or login saved in its Web UI counts too; by itself, a run from the command line
+# only takes DEEPSEEK_API_KEY
+- id: credentials
+  disabled: false
+- id: authorization
+  disabled: false
+- id: deepseek-account
+  disabled: false
