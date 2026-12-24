@@ -73,6 +73,29 @@ FACETS="models default valid worker install"
   done
 }
 
+@test "how hard to think reaches every CLI that can be told" {
+  source_arkestra
+  local h with without
+  for h in $ALL_HARNESSES; do
+    without=$(worker_cmd "$h" m1 task)
+    with=$(EFFORT=low; worker_cmd "$h" m1 task)
+    if [ -n "$(harness_spec "$h" effort low)" ]; then
+      [[ "$with" == *low* && "$without" != *low* ]] || { echo "$h: $with"; return 1; }
+      [ -z "$(harness_spec "$h" events m t)" ] || [[ "$(EFFORT=low; harness_spec "$h" events m t)" == *low* ]] || { echo "$h events"; return 1; }
+    else [ "$with" = "$without" ] || { echo "$h: $with"; return 1; }; fi
+  done
+  # a model whose name says it already is left alone; agy refuses both
+  EFFORT=low
+  refute grep -q thinking <<< "$(worker_cmd pi openai/x:high t)"
+  refute grep -q effort <<< "$(worker_cmd agy 'Gemini X (High)' t)"
+}
+
+@test "agy is not asked for a model called 'agy default'" {
+  source_arkestra
+  # it stands for "whatever agy is set to"; agy knows no such model, and fails
+  [ "$(worker_cmd agy "agy default" t)" = "agy --dangerously-skip-permissions -p 't'" ]
+}
+
 @test "an empty model is never valid for any harness" {
   source_arkestra
   # probe must block rather than dispatch an empty -m, which every CLI rejects.
