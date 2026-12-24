@@ -222,8 +222,8 @@ def opencode:
     elif .type == "step_finish" then
       {k: "idle"},
       {k: "usage", more: true, cost: $p.cost, tokens: ($p.tokens // {} | (.input // 0) + (.output // 0) + (.reasoning // 0) + (.cache.read // 0) + (.cache.write // 0))},
-      (if $p.reason == "stop" then {k: "done"}
-       elif $p.reason | among(["length", "content-filter", "error"]) then {k: "fatal", text: "stopped before it was finished (\($p.reason))"} else empty end)
+      (if $p.reason | among(["length", "content-filter", "error"]) then {k: "fatal", text: "stopped before it was finished (\($p.reason))"}
+       elif $p.reason | among(["tool-calls", "unknown"]) then empty else {k: "done"} end)
     elif .type == "error" then {k: "fatal", text: (.error | .message? // .data.message? // .name? // "the run failed" | lines[0] // "the run failed")}
     else empty end;
 
