@@ -1711,12 +1711,24 @@ put_result() {
   rm -rf "${3:?}/.tree-$1" "${3:?}/.checking-$1" "${3:?}/.procs-$1"
 }
 
-# rex_result <role> <pane> <out> <code> <summary> — the result, once, and only for the
-# run that is still current
-rex_result() {
-  local d="$3/$1.done"
-  [ "$(cat "$3/.block-$1" 2>/dev/null)" = "$2" ] && [ ! -f "$d" ] || return 0
+# late_result <mark> <role> <run> <out> <code> <summary> — the same for a watchdog, whose run
+# may no longer be the role's: only if <mark> still names it, and there is no result yet.
+# Asked again after looking up the facts, which can take a second.
+late_result() {
+  local mark="$1" facts; shift
+  is_current() { [ "$(cat "$mark" 2>/dev/null)" = "$2" ] && [ ! -f "$3/$1.done" ]; }
+  is_current "$@" || return 1
+  if [ ! -f "$3/.facts-$1" ]; then
+    facts=$(facts "$1" "$3" 2>/dev/null) || true
+    is_current "$@" || return 1
+    { [ -z "$facts" ] || printf '%s\n' "$facts"; } > "$3/.facts-$1"
+  fi
   put_result "$@"
+}
+
+# rex_result <role> <pane> <out> <code> <summary>
+rex_result() {
+  late_result "$3/.block-$1" "$@" || return 0
   rm -f "${3:?}/$1.blocked"
 }
 
@@ -2336,12 +2348,8 @@ tmux_start_supervisor() {  # role  pane  run  out
   echo "$!" > "$4/.sup-$1"
 }
 
-# tmux_result <role> <run> <out> <code> <summary> — the result, once, and only for the run
-# that is still current
-tmux_result() {
-  [ "$(cat "$3/.current-$1" 2>/dev/null)" = "$2" ] && [ ! -f "$3/$1.done" ] || return 0
-  put_result "$@"
-}
+# tmux_result <role> <run> <out> <code> <summary>
+tmux_result() { late_result "$3/.current-$1" "$@" || true; }
 
 # tmux_supervise <role> <pane> <run> <out> — the watchdog: follow one run to its result.
 # Even with auto-approve flags, a worker can hang (a prompt the flag failed to suppress,
