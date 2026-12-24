@@ -828,6 +828,18 @@ probe() {
   case "$ans" in y|Y|yes) return 0 ;; *) printf "  ${DIM}cancelled.${NC}\n" >&2; return 2 ;; esac
 }
 
+# team_in <workspace> — the name of the team that is running there now, if there is one
+team_in() {
+  local ws="$1" name=""
+  if [ -f "$ws/.agent-out/REX" ]; then
+    # in a subshell: this may be another Rex server than the one chosen for the launch
+    name=$( { rex_load_team "$ws/.agent-out" && rex_label "$REX_SES"; } 2>/dev/null ) || name=""
+  fi
+  [ -n "$name" ] || name=$(tmux list-sessions -F '#{session_name}:#{@arkestra_workspace}' 2>/dev/null \
+    | awk -v w="$ws" '{i=index($0, ":")} substr($0, i+1)==w {print substr($0, 1, i-1); exit}' || true)
+  printf '%s' "$name"
+}
+
 # =====================================================================
 # WORKSPACE PICKER: all workers share ONE workspace (no per-role worktrees).
 # Default = the current checkout. Also offers other local branches and a fresh
@@ -858,7 +870,15 @@ pick_workspace() {
   done
   opts=$(printf '%s\n+ new worktree off %s' "$opts" "$label")
 
-  local pick; pick=$(ui_choose "where should the team work?" "$opts")
+  # Two teams in one checkout would share .agent-out, so the first lead's tasks would go
+  # to the second team's workers, and picking a branch would switch it under a team at work.
+  local busy pick; busy=$(team_in "$repo")
+  if [ -n "$busy" ]; then
+    printf "  ${YELLOW}!${NC} team ${B}%s${NC} works in this checkout, so this one needs a tree of its own\n" "$busy" >&2
+    opts="+ new worktree off $label"
+  fi
+  pick=$(ui_choose "where should the team work?" "$opts")
+  [ -n "$pick" ] || [ -z "$busy" ] || die "no worktree picked — nothing launched ($INVOKE stop ends '$busy')"
   [ -n "$pick" ] || { echo "$repo"; return; }                # default = current
   case "$pick" in
     *"(current)") echo "$repo" ;;
