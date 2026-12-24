@@ -219,6 +219,18 @@ echo "permission required: Execute \`sed -i s/a/b/ f\` was not run" >&2; exit 1'
 # launch
 # ---------------------------------------------------------------------------
 
+@test "the tabs of a tmux team have the full names, commands take both" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: ok"'
+  launch_team "arch coding impl logs git"
+  run tmux list-windows -t "=$SESSION_UNDER_TEST" -F '#{window_name}'
+  [ "$output" = $'Orchestrator + Architect\nEngineer + Implementer\nInvestigator + Git Operator' ] || { echo "$output"; false; }
+  run ark_in_repo dispatch "Git Operator" "commit it"
+  [[ "$output" == *"dispatched Git Operator -> "*"wait git;"* ]] || { echo "$output"; false; }
+  run ark_in_repo wait git-operator
+  [[ "$output" == *"✓ Git Operator done  ok"* ]] || { echo "$output"; false; }
+}
+
 @test "the log keeps every task, also those that were overwritten" {
   stub_worker 'case "$*" in *third*) exec sleep 60 ;; *second*) echo "SUMMARY: broke"; exit 2 ;; esac; echo x > new.txt; echo "first output"; echo "SUMMARY: made it"'
   launch_team "impl arch"
