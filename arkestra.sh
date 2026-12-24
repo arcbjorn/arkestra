@@ -457,7 +457,8 @@ harness_spec() {
   codex:valid)   codex --help >/dev/null 2>&1 ;;              # trust config/-m
   codex:worker)  echo "codex exec $(codex_access)$(effort_flag codex) -m $m $t" ;;  # already non-interactive
   codex:events)  echo "codex exec --json $(codex_access)$(effort_flag codex) -m $m $t" ;;
-  codex:effort)  echo "-c 'model_reasoning_effort=\"$m\"'" ;;
+  codex:effort)  if codex exec --help 2>/dev/null </dev/null | grep -q -e '--effort '; then echo "--effort $m"      # since 0.180
+                 else echo "-c 'model_reasoning_effort=\"$m\"'"; fi ;;
   codex:install) echo "npm i -g @openai/codex  (arch role / alt orchestrator)" ;;
 
   # ---- opencode ----------------------------------------------------------
