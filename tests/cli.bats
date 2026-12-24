@@ -270,6 +270,19 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [ "$status" -ne 0 ]; [[ "$output" == *"nothing launched"* && "$output" != *"launch this team"* ]] || { echo "$output"; false; }
 }
 
+@test "a role starts with its fallback if the first is not there" {
+  with 'conf_set coding opencode gone/model; conf_fallback coding dsh "" x; conf_fallback coding pi high openai/large; conf_fallback coding pi "" openai/small'
+  run with 'ask_ahead coding; probe coding <<< y; echo "got=$RESOLVED_H_coding $RESOLVED_coding"'
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"pi"*"openai/large"*"fallback"*"in place of opencode · gone/model"*"then pi · openai/small"*"got=pi openai/large"* ]] || { echo "$output"; false; }
+  with 'conf_set coding opencode good/model'
+  run with 'probe coding <<< y; echo "got=$RESOLVED_H_coding"'
+  [[ "$output" == *"then dsh · x (not available now), pi · openai/large, pi · openai/small"*"got=opencode"* && "$output" != *"in place of"* ]] || { echo "$output"; false; }
+  # a model that was asked for on the command line is not replaced by another
+  run with 'OVR_coding=gone/model; probe coding <<< y'
+  [ "$status" -eq 1 ]
+}
+
 @test "before a launch each CLI is asked once, whatever the number of roles" {
   export TMPDIR="$HOME/tmp"; mkdir -p "$TMPDIR"
   run with 'OVH_coding=pi; OVH_impl=pi; OVH_git=pi; ask_ahead "coding impl git"; probe "coding impl git" <<< y'
