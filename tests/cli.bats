@@ -358,6 +358,20 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [ "$(grep -c '^coding' "$conf")" = 1 ]
 }
 
+@test "set all gives every role the same" {
+  run bash "$ARKESTRA" set all good m1 --effort high
+  [ "$status" -ne 0 ] || { echo "$output"; false; }                    # no such CLI
+  stub_cli claude 'exit 0'
+  run bash "$ARKESTRA" set all claude sonnet
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c '^[a-z]* claude sonnet$' "$HOME/.config/arkestra/agents.conf")" = 5 ]
+  [ "$(grep -c 'saved to' <<< "$output")" = 1 ] || { echo "$output"; false; }
+  run bash "$ARKESTRA" set all claude                                  # would ask five times
+  [ "$status" -eq 1 ]; [[ "$output" == *"set all claude sonnet"* ]] || { echo "$output"; false; }
+  run bash "$ARKESTRA" set all
+  [ "$status" -eq 1 ]; [[ "$output" == *"set all claude sonnet"* ]] || { echo "$output"; false; }
+}
+
 @test "settings that are a link stay one" {
   mkdir -p "$HOME/dotfiles" "$HOME/.config/arkestra"; echo '# mine' > "$HOME/dotfiles/agents.conf"
   ln -s "$HOME/dotfiles/agents.conf" "$HOME/.config/arkestra/agents.conf"
