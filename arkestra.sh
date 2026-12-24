@@ -2080,7 +2080,7 @@ EOF
 
 # cleanup_plan <repo> <keep_out> — emit one tab-separated record per line:
 #
-#   WORKTREE <path>   <status>   # status: clean | dirty:<n>
+#   WORKTREE <path>   <status>   # status: clean | dirty:<n> | unknown
 #   BRANCH   <name>   <status>   # status: merged | unmerged
 #   OUTDIR   <path>   <status>   # status: present
 #
@@ -2099,10 +2099,15 @@ cleanup_plan() {
   if [ -d "$repo/.worktrees" ]; then
     for wt in "$repo"/.worktrees/agents-*; do
       [ -d "$wt" ] || continue
+      # Ask for new files explicitly: with status.showUntrackedFiles=no, which many
+      # set for speed, git would not mention the very files that cannot be restored.
+      # And if git cannot answer, that is no proof that there is nothing.
       local n
-      n=$(git -C "$wt" status --porcelain 2>/dev/null | grep -c . || true)
-      n=$(printf '%s' "${n:-0}" | tr -d ' ')
-      if [ "${n:-0}" -gt 0 ]; then
+      if ! n=$(git -C "$wt" status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null); then
+        printf 'WORKTREE\t%s\tunknown\n' "$wt"; continue
+      fi
+      n=$(printf '%s\n' "$n" | grep -c . || true)
+      if [ "$n" -gt 0 ]; then
         printf 'WORKTREE\t%s\tdirty:%s\n' "$wt" "$n"
       else
         printf 'WORKTREE\t%s\tclean\n' "$wt"
@@ -2140,7 +2145,7 @@ cleanup_plan() {
 # The tab has to be a real one: BSD grep reads \t as a tab, GNU grep as a plain
 # "t", and a check that never matches here deletes unsaved work without asking.
 plan_at_risk() {
-  printf '%s\n' "$1" | grep -qE "$(printf '\t')(dirty:[0-9]+|unmerged)\$"
+  printf '%s\n' "$1" | grep -qE "$(printf '\t')(dirty:[0-9]+|unknown|unmerged)\$"
 }
 
 # plan_render <plan> — print the plan for a human, worst first, with the
@@ -2152,6 +2157,8 @@ plan_render() {
     case "$status" in
       dirty:*) printf "    ${RED}!${NC} %-8s %s ${RED}(%s uncommitted file(s) — unrecoverable)${NC}\n" \
                  "worktree" "${path##*/}" "${status#dirty:}" >&2 ;;
+      unknown) printf "    ${RED}!${NC} %-8s %s ${RED}(git cannot tell what is in it)${NC}\n" \
+                 "worktree" "${path##*/}" >&2 ;;
       unmerged) printf "    ${RED}!${NC} %-8s %s ${RED}(commits not on any other branch)${NC}\n" \
                  "branch" "$path" >&2 ;;
     esac
@@ -2210,8 +2217,9 @@ cleanup_apply() {
 confirm_destructive() {
   [ -t 0 ] || return 1
   if [ "$HAS_GUM" = 1 ]; then
-    gum confirm "$1" --affirmative="Delete" --negative="Keep" \
-      --selected.background="1" --selected.foreground="0" && return 0
+    # gum starts on the first button unless told otherwise, and Enter would delete
+    gum confirm "$1" --affirmative="Delete" --negative="Keep" --default=false \
+      --selected.background="7" --selected.foreground="0" && return 0
     return 1
   fi
   printf "  ${B}%s${NC} ${DIM}[y/N]${NC} " "$1" >&2
