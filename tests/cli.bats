@@ -68,6 +68,15 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   [ -f "$copy/arkestra.sh" ]
 }
 
+@test "version names the commit, but not that of a repository around a copy" {
+  run bash "$ARKESTRA" version
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ^arkestra\ ([0-9a-f]{7,}\ \(20[0-9-]+\)|of\ unknown\ version) ]] || { echo "$output"; false; }
+  cp "$ARKESTRA" "$REPO/arkestra.sh"
+  run bash "$REPO/arkestra.sh" --version
+  [[ "$output" == "arkestra of unknown version: "* ]] || { echo "$output"; false; }
+}
+
 @test "a CLI in the place of a model is explained" {
   run bash -c "cd '$REPO' && bash '$ARKESTRA' --arch claude </dev/null"
   [ "$status" -eq 1 ]
