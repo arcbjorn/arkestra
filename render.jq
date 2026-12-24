@@ -243,6 +243,23 @@ def pi:
     [.messages // [] | .[] | select(.role == "assistant")] | .[-1] // {} | if failed then {k: "fatal", text: reason} else {k: "done", after: "all"} end
   else empty end;
 
+# oh my pi grew out of pi. Its events are pi's; what the tools take and give back is not.
+def omp:
+  (.result.details? // {}) as $d
+  | if .type == "agent_end" and .isTerminal == false then empty          # it tries again, or something still runs
+    elif .type == "tool_execution_start" and .toolName == "todo" then empty       # its result has the whole list
+    elif .type == "tool_execution_start" and .toolName == "edit" then
+      ([.args | args | .input // "" | scan("(?:^|\n)@@:open +([^\n]+)") | .[0] | path] | unique) as $files
+      | {k: "start", id: .toolCallId, verb: "edit", label: ($files | join(", "))}
+    elif .type == "tool_execution_end" and .toolName == "todo" then
+      [$d.phases // [] | .[].tasks // [] | .[]]
+      | plan(map(select(.status == "completed")) | length; length; map(select(.status != "completed")) | .[0].content)
+    elif .type == "tool_execution_end" then
+      (.result.content | said | sub("\n*\\[exit code -?[0-9]+\\]\\s*$"; "")) as $out | ($d.exitCode // 0) as $code
+      | ended(.toolCallId; (.isError | not) and $code == 0; $code; $out)
+        + (if .toolName == "edit" and $d.path then {file: ($d.path | path)} + changed($d.oldText; $d.newText) else {} end)
+    else pi end;
+
 def dsh:
   if .type == "text" then select(.text // "" | test("\\S")) | {k: "say", text: .text}
   elif .type == "tool_call" then begun(.callId; .tool; .input | args)
@@ -292,7 +309,7 @@ def claude:
     else empty end;
 
 def translate: if $cli == "codex" then codex elif $cli == "grok" then grok elif $cli == "agy" then agy
-  elif $cli == "opencode" then opencode elif $cli == "pi" then pi elif $cli == "dsh" then dsh elif $cli == "kimi" then kimi elif $cli == "claude" then claude else empty end;
+  elif $cli == "opencode" then opencode elif $cli == "pi" then pi elif $cli == "omp" then omp elif $cli == "dsh" then dsh elif $cli == "kimi" then kimi elif $cli == "claude" then claude else empty end;
 
 # What it did since its last message. Work with no word after it is an unfinished run:
 # "Now I will run the tests", the tests, the end. It must not pass for an answer. A
