@@ -189,6 +189,24 @@ when it is finished, so its long commands show up late.
   git     idle            pi · openai/gpt-5.5-mini
 ```
 
+A Claude lead shows a short form of that at the bottom of its own pane, renewed every five
+seconds. If you have a status line of your own in Claude Code, yours stays instead.
+
+`arkestra log` lists every task since the launch, also those whose files were overwritten
+by the role's next one, and `arkestra log 2` shows one in full:
+
+```
+    1  12:04  arch    2m 10s   ✓ Review the cache layer for leaks
+                                 Two findings: the cache is never cleared, and slug() keeps spaces.
+    2  12:08  coding  51s      ✓ Every space in a slug becomes a hyphen
+                                 Fixed slug generation to replace every space. · 1 file +1 -1
+
+  2 tasks: 2 done · 3m 1s of work · 218k tokens
+```
+
+`arkestra stop` ends with that last line. When a Claude lead runs out of room and compacts its
+conversation, it gets the list again, so that it knows what was done.
+
 ## Rex or tmux
 
 Every launch picks one, in this order:
@@ -223,12 +241,18 @@ closed to it, as far as its CLI has a sandbox that can do that:
 |------------------|--------------------------------------------------------------------------|
 | Codex            | closed, if its version has permission profiles (0.170 does; it is tried before each task) |
 | Grok             | closed on macOS. arkestra adds a profile named `arkestra` to `~/.grok/sandbox.toml` |
-| all others       | **open**: these CLIs have no such setting, or none that was tested        |
+| opencode, pi, agy, Kimi | closed on macOS. arkestra starts them inside the sandbox of the system |
+| reasonix         | **open**: its own sandbox does not allow a second one. To close them, list them with their full paths, as in `forbid_read = ["/Users/you/.ssh"]`, under `[sandbox]` in `~/.reasonix/config.toml` |
 
 Private are SSH and GPG keys, the logins of AWS, Azure, Google Cloud and Kubernetes,
 `.netrc`, stored Git passwords, shell histories, and the logins, sessions and histories
 of the agent CLIs themselves. Everything else in your home folder can still be read,
-instructions and skills included.
+instructions and skills included, and so can the CLI's own login, which it needs. With a
+model of Amazon Bedrock or Google Vertex, that is the one of AWS or Google Cloud.
+
+Nothing that brings a sandbox of its own starts inside another one. Swift and Xcode
+projects are exempt from that for the CLIs that arkestra puts into the system's sandbox;
+Chrome in a test needs `--no-sandbox`, which Playwright sets by itself.
 
 Such a worker cannot use `ssh`, `aws` or `kubectl` with your login either. The git role
 is exempt, since it has to push. `export ARKESTRA_PRIVATE=show` opens the files for all
@@ -317,6 +341,7 @@ arkestra [roles] [--<role> model] [--name <team>] [--mux rex|tmux] [--start]
 arkestra sessions [name]             # list running teams and go to one
 arkestra attach [name]               # alias for sessions
 arkestra status                      # what every worker does now, or how it ended
+arkestra log [number]                # every task so far; with a number, one in full
 arkestra ping [role...]              # ask roles for one word: do login and model work?
 arkestra set <role>                  # set harness + model for a role (saved)
 arkestra set <role> --effort low     # how hard it thinks: low, medium, high, default
@@ -401,7 +426,7 @@ tmux server that is already running does not pass on what you set for one launch
 | `ARKESTRA_TIMEOUT`     | `300`    | seconds after which less silence is enough: half of `ARKESTRA_STALL`, if you set that or the worker is Grok. Never ends a worker that shows progress |
 | `ARKESTRA_PING`        | `60`     | seconds that `arkestra ping` waits for an answer             |
 | `ARKESTRA_VIEW`        | `steps`  | `raw` shows every CLI's own output ([details](#what-a-worker-pane-shows)) |
-| `ARKESTRA_PRIVATE`     | `hide`   | `show` lets Codex and Grok workers read keys, logins and histories ([details](#what-a-worker-can-read)) |
+| `ARKESTRA_PRIVATE`     | `hide`   | `show` lets all workers read keys, logins and histories ([details](#what-a-worker-can-read)) |
 | `ARKESTRA_HARD_STRICT` | `0`      | `1` ends a worker at the cap even if it is busy or asking    |
 | `ARKESTRA_NO_GUM`      | `0`      | `1` uses plain prompts, which can be answered from a script  |
 | `ARKESTRA_INVOKE`      | its name | the command name to print in help and in the lead's instructions; for wrapper scripts |
