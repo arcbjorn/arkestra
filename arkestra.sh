@@ -1127,6 +1127,8 @@ fi
 from=$cli; n=$((n+1)); eval "cli=\$cli_$n model=\$model_$n own=\$own_$n"
 echo "switched: to $cli · $model, as $from failed: $why" >> "$out/.switched-$role"
 printf '\n  %s cannot go on. %s takes over.\n\n' "$from" "$cli" | tee -a "$out/$role.out.raw"
+# what the first one left running must not go on beside the next
+end_procs "$role" "$out" "$$"; proc_line "$$" > "$out/.procs-$role"
 printf '%s\n%s\n%s\n' "$cli" "$model" "${own#-}" > "$out/.who-$role"
 echo "$cli" > "$out/.view-$role"
 [ -z "${app:-}" ] || { say idle "$title"; app=$cli; say working "$title"; }
