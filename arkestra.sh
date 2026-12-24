@@ -3497,7 +3497,9 @@ cmd_model() {
   case "$pane" in
     block:*) rex_refresh_banner "$role" "$out" "$harness" ;;
     *) tmux_title "$pane" "$(pane_name "$role" "$harness")"
-       tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.banner-$role")" Enter 2>/dev/null || true ;;
+       # not over a run that can still be read, nor into what somebody has opened there
+       [ -f "$out/.current-$role" ] || pane_busy "$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null)" \
+         || tmux_type "$pane" "clear; cat $(shquote "$out/.banner-$role")" 2>/dev/null || true ;;
   esac
 
   printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} ${CYAN}%s${NC} ${GRAY}·${NC} %s  ${DIM}(next dispatch uses it; orchestrator context kept)${NC}\n" \
