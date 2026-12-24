@@ -64,6 +64,16 @@ self_dir() {
 
 PRIORITY="arch coding impl logs git"
 
+# in_lead — is it a team's lead that runs this command, and not a person? The lead's
+# process gets ARKESTRA_ORCH; the shell that is left when it quits does not.
+in_lead() { [ -n "${ARKESTRA_ORCH:-}" ]; }
+# restart_hint — what to do about a team that is broken. "Restart it", said to a lead,
+# makes it stop its own team, and itself with it.
+restart_hint() {
+  if in_lead; then printf 'tell the user that the team has to be restarted; do not do it yourself, it would end you too'
+  else printf 'restart the team (%s stop, then %s)' "$INVOKE" "$INVOKE"; fi
+}
+
 # ---- UI primitives (clean minimal; gum where available, ANSI fallback) ----
 # ARKESTRA_NO_GUM=1 forces the ANSI fallback (useful for testing / no-tty).
 if [ "${ARKESTRA_NO_GUM:-0}" = 1 ]; then HAS_GUM=0
@@ -1053,7 +1063,7 @@ rex_blocks() {  # session -> one block id per line
 # run commands with a trimmed PATH and no REX_* variables (Codex does).
 rex_load_team() {
   local f="$1/REX" b
-  [ -f "$f" ] || die "$f is missing — restart the team ($INVOKE stop, then $INVOKE)"
+  [ -f "$f" ] || die "$f is missing — $(restart_hint)"
   REX_SES=$(sed -n 's/^session=//p' "$f")
   REX_ENDPOINT=$(sed -n 's/^server=//p' "$f")
   b=$(sed -n 's/^bin=//p' "$f")
@@ -1214,7 +1224,7 @@ rex_dispatch() {
   case "$P_STATE" in
     down) die "the Rex server is not answering — nothing dispatched" ;;
     gone) rex_blocks "$REX_SES" | grep -q . \
-            || die "the team's Rex session is gone — nothing dispatched; restart the team ($INVOKE stop, then $INVOKE)"
+            || die "the team's Rex session is gone — nothing dispatched; $(restart_hint)"
           old="" ;;                       # only the pane was closed: open a new one
   esac
   if [ -n "$old" ] && [ -z "$P_EXIT" ]; then
@@ -1553,10 +1563,12 @@ launch() {
   # multiplexer's socket for dispatch/model/stop, and uses
   # invocation-scoped developer_instructions so the TUI stays idle for the
   # human's actual first task instead of arkestra's control brief.
+  # ARKESTRA_ORCH tells the commands it runs that a lead runs them (in_lead).
   local orch_cmd
   case "$ORCH" in
     codex)  orch_cmd="ARKESTRA_ORCH=codex codex -a never -s danger-full-access -c developer_instructions=\"\$(cat $(shquote "$brief"))\"" ;;
-    *)      orch_cmd="claude --append-system-prompt-file $(shquote "$brief")" ;;
+    *)      lead_settings "$roles" "$out"
+            orch_cmd="ARKESTRA_ORCH=claude claude --settings $(shquote "$out/lead.json") --append-system-prompt-file $(shquote "$brief")" ;;
   esac
 
   # Retire an earlier Rex team in this workspace: without these its supervisors
@@ -1620,6 +1632,15 @@ launch() {
   ui_title "team launched"
   printf "  ${GREEN}✓${NC} attach   ${B}tmux attach -t %s${NC}\n" "$SESSION" >&2
   printf "  ${GRAY}·${NC} switch   ${DIM}Option+Tab${NC}   ${GRAY}·${NC} zoom ${DIM}Ctrl-b z${NC}   ${GRAY}·${NC} stop ${DIM}%s stop${NC}\n" "$INVOKE" >&2
+}
+
+# lead_settings <roles> <out> — settings for the Claude lead, on top of the user's own.
+# Claude Code ends a command after 2 minutes unless the model asks for more, 10 at most.
+# `wait` may take as long as the worker does.
+lead_settings() {
+  cat > "$2/lead.json" <<'EOF'
+{"env": {"BASH_DEFAULT_TIMEOUT_MS": "3600000", "BASH_MAX_TIMEOUT_MS": "3600000"}}
+EOF
 }
 
 # compose_task <role> <task> — the text a worker is actually given: the task, the
@@ -2288,6 +2309,10 @@ cmd_stop() {
     --yes|-y) assume_yes=1 ;;
   esac; shift; done
   [ "$all" = 1 ] && [ "$current" = 1 ] && die "stop --current cannot be combined with --all"
+  # A lead that ran into an error has "restarted" its team, which ended it as well.
+  if in_lead && [ "$current" = 0 ]; then
+    die "you lead a team, and this would end it and you — nothing stopped. If something does not work, tell the user. Only if they asked you to end this team: $INVOKE stop --current"
+  fi
 
   rex_look
   local sessions; sessions=$(team_list)
@@ -2466,6 +2491,7 @@ main() {
     install) exec bash "$(self_dir)/install.sh" ;;
     uninstall) exec bash "$(self_dir)/install.sh" --uninstall ;;
   esac
+  if in_lead; then die "you lead a team that is running — starting another one is up to the user"; fi
   git rev-parse --git-dir >/dev/null 2>&1 || die "run inside a git repository"
   local repo; repo=$(git rev-parse --show-toplevel)
 
