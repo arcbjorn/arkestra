@@ -56,7 +56,7 @@ if [ "${1:-}" = "--uninstall" ]; then
       rm -f "$link" && ok "removed $link"
     fi
   done
-  note "agent CLIs (claude/codex/opencode/pi/agy) left untouched — uninstall those via their own tools."
+  note "the agent CLIs are left untouched — uninstall those via their own tools."
   note "the arkestra repo/submodule itself is left in place — remove it via git if you want."
   printf "${GREEN}done.${NC}\n"
   exit 0
@@ -106,7 +106,7 @@ for dep in git tmux script; do
 done
 
 if command -v jq >/dev/null 2>&1; then ok "jq ($(jq --version 2>/dev/null))"
-else note "jq not found (optional: shows what Codex and Grok workers do, step by step)"; fi
+else note "jq not found (optional, but without it there are no steps in the panes, no fallbacks and no map)"; fi
 
 # ---- agent CLIs: checked, not auto-installed (each has its own installer) ----
 # Adding a harness to the registry in arkestra.sh makes it show up here.
