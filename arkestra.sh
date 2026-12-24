@@ -26,7 +26,7 @@
 #   2 coding  opencode  complex coding
 #   3 impl    pi        direct implementation
 #   4 logs    agy       deep log / investigation
-#   5 git     pi-git    git operations (small/fast)
+#   5 git     pi        git operations (small/fast)
 #
 # bash 3.2 safe: no associative arrays, no \s in sed, no `timeout`.
 set -eu
@@ -496,12 +496,12 @@ OTHER COMMANDS:
 EOF
 }
 
-# ---- role -> DEFAULT harness (the hardwired fallback; overridable via conf/flag) ----
+# ---- role -> DEFAULT harness (the hardwired one; agents.conf overrides it) ----
 default_harness() { case "$1" in
   arch) echo codex;; coding) echo opencode;; impl) echo pi;;
   logs) echo agy;; git) echo pi;; esac; }
 
-# ---- resolve a role's harness: --flag override > agents.conf > default_harness ----
+# ---- resolve a role's harness: agents.conf > default_harness (OVH_<role> is for the tests) ----
 harness_for() {
   local role="$1" h
   eval "h=\${OVH_$role:-}"; [ -n "$h" ] && { echo "$h"; return; }
