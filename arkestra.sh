@@ -1649,6 +1649,7 @@ compose_task() {
     ftask="$task
 
 COMMIT RULE (follow exactly; do NOT think, just apply):
+- Commit ONLY the files the task names, if it names any. Leave every other change as it is: do not commit, stash, discard or reset it.
 - ONE commit per file OR per folder. NEVER lump everything into a single commit. Do NOT 'git add -A' then commit once.
 - A folder may be one commit ONLY if every file in it is the exact same change (e.g. a rename); otherwise commit file by file.
 - For each: stage just that file/folder (git add <path>) then commit it before staging the next.
