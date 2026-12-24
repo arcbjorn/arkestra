@@ -965,6 +965,17 @@ done_line() { sed -n "$1p" "$REPO/.agent-out/impl.done"; }
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
+@test "a pane that is scrolled back still gets its task" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: did it"'
+  launch_team "impl"
+  tmux copy-mode -t "$(pane_of impl)"
+  [ "$(tmux display -p -t "$(pane_of impl)" '#{pane_in_mode}')" = 1 ]
+  run ark_in_repo dispatch --wait impl "task"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"did it"* ]] || { echo "$output"; false; }
+}
+
 at_limit() {
   stub_cli claude 'case "$*" in *--help*) exit 0 ;; *"-p "*) : ;; *) exec sleep 600 ;; esac
 echo "claude $*" >> "$HOME/asked"
