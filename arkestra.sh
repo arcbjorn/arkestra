@@ -370,6 +370,7 @@ OVERRIDE a role's model for this session (else the saved/CLI default):
 
 SET a persistent per-role default (picker lists the CLI's real models):
   @ set coding        # then pick from the list; saved to agents.conf
+  @ set coding claude sonnet   # the same without the list
   @ set coding --effort low    # low, medium, high; default = as the CLI is set up
 
 Model resolution per role: --flag  >  agents.conf  >  the CLI's own default.
@@ -3561,13 +3562,21 @@ cmd_set() {
     printf "  ${GREEN}✓${NC} ${B}%s${NC} ${GRAY}→${NC} effort %s  ${DIM}(from the next task on)${NC}\n" "$name" "$3" >&2
     return 0
   fi
-  ui_title "configure role" "$name"
-
-  local current_harness current_model harness chosen
+  local current_harness current_model harness chosen=""
   current_harness=$(conf_harness "$role")
   current_model=$(conf_get "$role")
-  harness=$(pick_harness_for_role "$role" "$current_harness")
-  if [ -n "$current_harness" ] && [ "$harness" = "$current_harness" ]; then
+  # set <role> <cli> <model>, or one of the two; like `model`, but saved
+  if [ -n "${2:-}" ] && ! is_harness "$2"; then
+    [ "$#" -eq 2 ] || die "'$2' is not one of the CLIs: $ALL_HARNESSES"
+    harness="${current_harness:-$(default_harness "$role")}"; chosen="$2"
+  else
+    ui_title "configure role" "$name"
+    if [ -n "${2:-}" ]; then harness="$2"; shift 2; chosen="$*"
+    else harness=$(pick_harness_for_role "$role" "$current_harness"); fi
+  fi
+  if [ -n "$chosen" ]; then
+    valid_for "$harness" "$chosen" || printf "  ${YELLOW}!${NC} ${DIM}%s does not list '%s', or is not installed — saved anyway${NC}\n" "$harness" "$chosen" >&2
+  elif [ -n "$current_harness" ] && [ "$harness" = "$current_harness" ]; then
     chosen=$(pick_model_for_harness "$harness" "$current_model")
   else
     chosen=$(pick_model_for_harness "$harness")
