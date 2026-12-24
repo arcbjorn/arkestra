@@ -2535,11 +2535,12 @@ ping_one() {
   if has_view "$2"; then view=1; cmd=$(harness_spec "$2" events "$(shquote "$3")" "$(shquote "$text")")
   else cmd=$(worker_cmd "$2" "$3" "$text"); fi
   t0=$(date +%s)
+  [ ! -f "${d%/*}/stop" ] || return 0
   ( cd "$d/w" && exec bash -c "$cmd" ) > "$d/out" 2> "$d/err" </dev/null & p=$!
   proc_line "$p" > "$d/.procs-ping"
   while kill -0 "$p" 2>/dev/null; do
     i=$((i+1))
-    if [ "$i" -gt $(( ${ARKESTRA_PING:-60} * 5 )) ]; then
+    if [ "$i" -gt $(( ${ARKESTRA_PING:-60} * 5 )) ] || [ -f "${d%/*}/stop" ]; then
       end_procs ping "$d"; wait "$p" 2>/dev/null || true
       printf 'fail\n%s\nno answer within %ss\n' "$(( $(date +%s) - t0 ))" "${ARKESTRA_PING:-60}" > "$d/result"; return 0
     fi
@@ -2558,7 +2559,7 @@ ping_one() {
 }
 
 ping_end() {  # <folder with one folder per question>
-  local d
+  local d; : > "$1/stop"
   for d in "$1"/*/; do [ ! -f "$d/.procs-ping" ] || end_procs ping "${d%/}" & done
   wait; rm -rf "$1"
 }
