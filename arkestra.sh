@@ -332,6 +332,7 @@ OTHER COMMANDS:
                                          swap a LIVE worker's model (next dispatch
                                          prompts for omitted role / harness / model;
                                          uses it; orchestrator keeps its context).
+  @ status                    what every worker does now, or how it ended
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
       --wait                    block until the result is there, and print it
       --check "<command>"       run this afterwards; if it fails, so has the task
@@ -738,7 +739,7 @@ pty_wrap() {
 #   <role>.events.jsonl  the events as the CLI sent them    <role>.err  its stderr
 #   .view-<role>         names the CLI; only there while the last run uses this view
 
-# render <view|result|state> <cli> <workspace>   — events on stdin
+# render <view|result|state|now> <cli> <workspace>   — events on stdin
 render() {
   jq -nRj --arg mode "$1" --arg cli "$2" --arg ws "$3" --argjson cols 80 --argjson color 0 \
     --arg role "" --arg model "" --arg task "" --arg app "" -f "$(self_dir)/render.jq"
@@ -2087,8 +2088,8 @@ EOF
   say_dispatched "$role" "$pane" "$out"
 }
 
-# dispatched <role> <out> — a new run: nobody knows its result yet
-dispatched() { : > "$2/.open-$1"; }
+# dispatched <role> <out> — a new run: note when it began, and that nobody knows its result
+dispatched() { date +%s > "$2/.since-$1"; : > "$2/.open-$1"; }
 # reported <role> <out> — now the lead knows
 reported() { local f; for f in open wake waker waiter; do rm -f "${2:?}/.$f-$1"; done; }
 
@@ -2423,6 +2424,41 @@ show_answer() {
   fi
 }
 
+# =====================================================================
+# `arkestra status` — a line per role: what it does now, or how it ended. Only looks:
+# nothing is changed or started.
+# =====================================================================
+cmd_status() {
+  local repo out line role harness model color state more since cli
+  repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
+  out="$repo/.agent-out"
+  [ -s "$out/PANES.md" ] || { printf "  no team is running here. All teams: %s sessions\n" "$INVOKE"; return 0; }
+  [ -n "$(team_in "$repo")" ] || printf "  ${YELLOW}the team is not running any more. This is what it left:${NC}\n"
+  while IFS= read -r line; do
+    role="${line%% *}"; [ -n "$role" ] || continue
+    harness=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
+    model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
+    more=""
+    if [ ! -f "$out/.current-$role" ] && [ ! -f "$out/.block-$role" ]; then color="$GRAY"; state="idle"
+    elif [ -f "$out/$role.done" ]; then
+      read_result "$role" "$out"; more="$R_SUM"
+      if [ "$R_CODE" = 0 ]; then color="$GREEN"; state="done"; else color="$RED"; state="$R_WORD"; fi
+    elif [ -f "$out/$role.blocked" ]; then
+      color="$YELLOW"; state="asks you"; more="$(cat "$out/$role.blocked" 2>/dev/null) (answer in its pane)"
+    else
+      since=$(cat "$out/.since-$role" 2>/dev/null || date +%s)
+      color="$CYAN"; state="works, $(took $(( $(date +%s) - since )))"
+      if ! supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null || true)"; then
+        color="$YELLOW"; state="unknown"; more="nothing watches this run any more; $INVOKE wait $role looks after it"
+      elif [ -f "$out/.checking-$role" ]; then more="check: $(cat "$out/.checking-$role" 2>/dev/null || true)"
+      elif cli=$(cat "$out/.view-$role" 2>/dev/null); then
+        more=$(render now "$cli" "$repo" < "$out/$role.events.jsonl" 2>/dev/null || true)
+      fi
+    fi
+    printf "  ${B}%-6s${NC}  ${color}%-14s${NC}  ${GRAY}%s · %s${NC}\n" "$role" "$state" "$harness" "$model"
+    [ -z "$more" ] || printf "          %s\n" "$more"
+  done < "$out/PANES.md"
+}
 
 # =====================================================================
 # `arkestra model [<role>] [[<harness>] <model>]` — change a LIVE team's worker
@@ -3018,6 +3054,7 @@ main() {
     -h|--help|help) usage; exit 0 ;;
     set) shift; cmd_set "$@"; exit 0 ;;
     dispatch) shift; cmd_dispatch "$@"; exit "$DISPATCHED" ;;
+    status) cmd_status; exit 0 ;;
     wait) shift; cmd_wait "$@" && exit 0; exit $? ;;
     wake) shift; cmd_wake "$@" && exit 0; exit $? ;;
     model) shift; cmd_model "$@"; exit 0 ;;
