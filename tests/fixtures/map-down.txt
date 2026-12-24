@@ -1,0 +1,23 @@
+ Log in with a magic link                            2 of 5 parts done · 4m 45s
+
+ ┌─ token store ───────── recheck 1m ─┐  ┌─ mailer ───────────────── done 2m ─┐
+ │ src/token.js +85                   │  │ src/mail.js +30 -2                 │
+ │ changed by login API               │  │ npm test mail ok (try 2)           │
+ └──────────────────┬─────────────────┘  └──────────────────┬─────────────────┘
+                    └───────────────────┬───────────────────┘
+                                        ▼
+                     ┌─ login API ────────────── done 1m ─┐
+                     │ src/api/login.js +40               │
+                     │ npm test api ok                    │
+                     └──────────────────┬─────────────────┘
+                    ┌───────────────────┴───────────────────┐
+                    ▼                                       ▼
+ ┌─ login page ────────── failed <1m ─┐  ┌╌ security review ╌╌╌╌╌╌╌╌╌╌ ready ╌┐
+ │ src/pages/login.jsx +58            │  ╎ no files                           ╎
+ │ the page is empty                  │  ╎ can start                          ╎
+ └────────────────────────────────────┘  └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘
+
+ failed     login page: the page is empty
+ recheck    token store: changed by login API, and npm test token has not
+            passed since
+ outside    package.json +3: in no part, changed by login API
