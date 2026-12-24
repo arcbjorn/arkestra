@@ -1698,145 +1698,214 @@ cmd_dispatch() {
   # result — and only then fail on send-keys with a bare "can't find pane: %3",
   # leaving the role with no sentinel at all for the orchestrator to read.
   # Checking first keeps a failed dispatch side-effect-free and actionable.
-  pane_alive "$pane" || die "role '$role' pane $pane is gone (closed or killed) — nothing dispatched; restart the team ($INVOKE stop, then $INVOKE)"
-  local ftask; ftask=$(compose_task "$role" "$task")
-  local cmd; cmd=$(worker_cmd "$harness" "$model" "$ftask")
+  pane_alive "$pane" || die "role '$role' pane $pane is gone (closed or killed) — nothing dispatched; $(restart_hint)"
+  local pane_pid; pane_pid=$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null || true)
+  tmux_ready "$role" "$pane_pid" "$out"
+
   # Give this run a name, and write it down BEFORE the old result goes. The previous
   # run's watchdog may still be around, and to it a missing .done means "my worker is
   # still busy": it would report this run as hung, and interrupt it.
-  local mark="$out/.current-$role" run pane_pid
+  local mark="$out/.current-$role" run view="" cmd
   run="$$-$(date +%s)"
-  pane_pid=$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null || true)
-  echo "$run" > "$mark"
+  echo "$run" > "$mark"; echo "$pane_pid" > "$out/.pid-$role"
   rm -f "$out/$role.done" "$out/$role.out"
-  local view=""; if has_view "$harness"; then view=1; new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
-  # capture full output to <role>.out; write structured <role>.done:
-  #   line1 = exit code   line2 = SUMMARY (the worker's summary line, or last line)
-  # Orchestrator reads .done (tiny); opens .out only when it needs detail.
-  local d="$out/$role.done" o="$out/$role.out" oraw="$out/$role.out.raw" dtmp="$out/.done-$role.tmp"
-  # Show arkestra's styled header in the pane, then run the worker UNDER A PTY
-  # (pty_wrap → script) so the CLI keeps its NATIVE COLORS live in the pane. script
-  # tees a raw typescript to $oraw AND echoes it to the pane (its normal behavior).
-  # After the worker exits we de-ANSI/de-CR $oraw → $o so the orchestrator (and the
-  # SUMMARY grep) read CLEAN text, while the human keeps full color in the pane.
-  run_banner_for "$role" "$harness" "$model" "$task" > "$out/.runhdr-$role"
-  local wrapped; wrapped=$(pty_wrap "$cmd 2>&1" "$(shquote "$oraw")")
-  # run capture logic in bash explicitly (pane shell may be zsh; PIPESTATUS is bash).
-  # ESC built at runtime: BSD sed has no \x1b. Guard: once the watchdog has given up on
-  # this run (stall/cap), a late-finishing worker must NOT report over it. The result is
-  # moved into place, so `wait` never reads half of one.
-  # Strip, in order: CSI color/cursor escapes; carriage returns; backspace/EOT
-  # bytes; and BSD script's leading literal "^D" session marker. Leaves clean text.
-  local cap
-  cap="ESC=\$(printf '\\033'); $wrapped; ec=\$?; \
-sed -E -e \"s/\${ESC}\\[[0-9;]*[a-zA-Z]//g; s/\$(printf '\\r')//g; s/[\$(printf '\\010\\004')]//g; 1s/^\\^D//\" \
--e '1{/^Script started on /d;}' -e '\${/^Script done on /d;}' $(shquote "$oraw") > $(shquote "$o") 2>/dev/null; \
-[ \$ec != 0 ] || grep -q '[^[:space:]]' $(shquote "$o") || { ec=1; echo $(shquote "$EMPTY_RUN") | tee $(shquote "$o"); }; \
-[ -f $(shquote "$d") ] || [ \"\$(cat $(shquote "$mark") 2>/dev/null)\" = 'ended $run' ] || \
-{ { echo \$ec; (grep -m1 '^SUMMARY:' $(shquote "$o") || tail -n1 $(shquote "$o")) | sed 's/^SUMMARY: *//'; } > $(shquote "$dtmp") && mv -f $(shquote "$dtmp") $(shquote "$d"); }"
-  if [ -n "$view" ]; then
-    # The same program a Rex pane runs, except that here it writes the result itself,
-    # under the same guard as above.
-    {
-      printf '#!/usr/bin/env bash\ntrap : INT\n'
+  if has_view "$harness"; then view=1; new_view "$role" "$out" "$harness"; else new_view "$role" "$out"; fi
+
+  # The run's program. The pane is sent only its name: a terminal takes in no more than
+  # 1 KB of typed text at a time while the shell is still busy, and the rest of a longer
+  # command would be lost. Result:
+  #   <role>.out    everything the worker showed, as plain text
+  #   <role>.done   line 1 = exit code, line 2 = the worker's SUMMARY, or its last line
+  # The lead reads .done (tiny), and opens .out only when it needs detail.
+  {
+    printf '#!/usr/bin/env bash\ntrap : INT\n'
+    if [ -n "$view" ]; then
       view_script "$role" "$harness" "$model" "$task" "$out"
       declare -f view_collect
-      printf 'sentinel=%s mark=%s ended=%s\n' "$(shquote "$d")" "$(shquote "$mark")" "$(shquote "ended $run")"
+    else
+      # Under a PTY (pty_wrap), so the CLI keeps its colors in the pane. The typescript
+      # goes to .out.raw.
+      cmd=$(worker_cmd "$harness" "$model" "$(compose_task "$role" "$task")")
+      run_banner_for "$role" "$harness" "$model" "$task" > "$out/.runhdr-$role"
+      # shellcheck disable=SC2016  # for the program, not for us
+      printf 'role=%s out=%s empty=%s\ncat "$out/.runhdr-$role"\n%s\nec=$?\n' \
+        "$(shquote "$role")" "$(shquote "$out")" "$(shquote "$EMPTY_RUN")" \
+        "$(pty_wrap "$cmd 2>&1" "$(shquote "$out/$role.out.raw")")"
       cat <<'EOF'
-[ "$(cat "$mark" 2>/dev/null)" = "$ended" ] || view_collect "$role" "$out"
-[ -f "$sentinel" ] || [ "$(cat "$mark" 2>/dev/null)" = "$ended" ] || {
-  printf '%s\n%s\n' "$ec" "$sum" > "$out/.done-$role.tmp" && mv -f "$out/.done-$role.tmp" "$sentinel"; }
+# Strip, in order: color and cursor escapes; carriage returns; backspace/EOT bytes; the
+# "^D" that BSD script starts with, and the lines util-linux's puts around it all.
+view_collect() {
+  sed -E -e "s/$(printf '\033')\[[0-9;]*[a-zA-Z]//g; s/$(printf '\r')//g; s/[$(printf '\010\004')]//g; 1s/^\^D//" \
+    -e '1{/^Script started on /d;}' -e '${/^Script done on /d;}' "$out/$role.out.raw" > "$out/$role.out" 2>/dev/null
+  if [ "$ec" = 0 ] && ! grep -q '[^[:space:]]' "$out/$role.out"; then ec=1; echo "$empty" | tee "$out/$role.out"; fi
+  # the LAST summary line: a CLI that echoes its prompt shows our request first
+  sum=$(sed -n 's/^[[:space:]]*SUMMARY: *//p' "$out/$role.out" | tail -n 1)
+  [ -n "$sum" ] || sum=$(grep -v '^[[:space:]]*$' "$out/$role.out" | tail -n 1)
+}
 EOF
-    } > "$out/.run-$role.tmp"
-    mv -f "$out/.run-$role.tmp" "$out/.run-$role.sh"     # new inode: bash reads a running script as it goes
-    tmux send-keys -t "$pane" "clear; bash $(shquote "$out/.run-$role.sh")" Enter
-  else
-    tmux send-keys -t "$pane" "clear; cat $(shquote "$out/.runhdr-$role"); bash -c $(shquote "$cap"); echo '[$role done -> .done]'" Enter
-  fi
-
-  # WATCHDOG: even with auto-approve flags, a worker can hang (a prompt the flag
-  # failed to suppress, a deadlock, a stuck network call) — then .done never appears
-  # and the orchestrator waits forever. So silence is timed, and hang_verdict decides
-  # when it has lasted too long (see limits); past the wall-clock cap (ARKESTRA_TIMEOUT)
-  # less is enough, but a worker that keeps showing progress is never ended for being
-  # slow, unless ARKESTRA_HARD_STRICT=1 makes the cap absolute.
-  # PROGRESS IS MEASURED FROM TWO SOURCES, and either one counts:
-  #   1. the pane's visible content (tmux capture-pane), and
-  #   2. the size of the live output file: the events, or the typescript (.out.raw).
-  # For a typescript the pane is the reliable one. BSD `script` (macOS) BLOCK-buffers
-  # it: a worker printing a line a second leaves .out.raw at 0 bytes for minutes.
-  # Watching the file alone killed healthy macOS workers as "hung" — measured: 20s of
-  # visible per-second output with .out.raw still empty. Events are written at once,
-  # also those that show nothing in the pane, such as a model thinking.
-  local hard="${ARKESTRA_TIMEOUT:-300}" grows="$oraw"
-  [ -z "$view" ] || grows="$out/$role.events.jsonl"
-  limits "$role" "$out"
-  ( deadline=$(( $(date +%s) + hard ))
-    last_sig=""; last_change=$(date +%s); verdict=""; code=124
-    same_pane() { [ "$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null)" = "$pane_pid" ]; }
-    # Over when the run has its result, or is no longer the role's current one (the
-    # role got a new task, or the team was stopped).
-    while [ ! -f "$d" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ]; do
-      # A new tmux server hands out the same pane numbers again, so go by the process:
-      # what looks like our pane may be another team's.
-      if ! same_pane; then
-        code=1; verdict="CLOSED: the pane was closed before the worker finished"; break
-      fi
-      now=$(date +%s)
-      # PROGRESS SIGNATURE: the pane's visible content plus the typescript size.
-      # cksum over capture-pane is cheap and changes on any redraw — including a
-      # spinner tick, which is exactly the "still thinking" evidence a
-      # size-based check misses while script buffers.
-      sz=$(size_of "$grows")
-      pane_sig=$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum 2>/dev/null) || pane_sig=""
-      sig="$sz|$pane_sig"
-      if [ "$sig" != "$last_sig" ]; then last_sig="$sig"; last_change="$now"; fi
-      quiet=$(( now - last_change ))
-      late=0; [ "$now" -lt "$deadline" ] || late=1
-      if [ "$late" = 1 ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
-        verdict="TIMEOUT: exceeded the ${hard}s cap"; break
-      fi
-      # Look for a prompt first: a pane frozen ON A PROMPT is blocked on a human, not
-      # wedged, and that is the difference between "retry it" and "go approve
-      # something". The sentinel's line 2 is what `wait` prints to the orchestrator, so
-      # the distinction has to be carried there. (A step view cannot show one.)
-      if [ -z "$view" ] && [ "$quiet" -ge "$L_SOON" ] && reason=$(pane_blocked_reason "$pane"); then
-        verdict="BLOCKED: waiting on $reason after ${quiet}s (headless worker: no one can answer it)"; break
-      fi
-      if verdict=$(hang_verdict "$role" "$out" "$quiet" "$late"); then break; fi
-      verdict=""
-      sleep 3
-    done
-    # If WE declared the hang (not a clean finish), reclaim the pane: SIGINT the
-    # stuck process so the pane's shell survives and returns to its idle banner —
-    # otherwise a zombie worker would eat the next dispatch's keystrokes. Marking the
-    # run as ended first keeps the interrupted worker from writing a result of its own.
-    # Escalate to respawn only if C-c doesn't land the pane back at idle within a
-    # couple seconds. The result comes LAST: the lead may dispatch the moment it is
-    # there, and must not find a pane that is still being cleaned up.
-    [ -n "$verdict" ] && [ ! -f "$d" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ] || exit 0
-    echo "ended $run" > "$mark"
-    if same_pane; then
-      tmux send-keys -t "$pane" C-c 2>/dev/null || true
-      sleep 2
-      # Is the pane back at its shell? Ask the terminal which process group is in
-      # front. The NAME of the front process will not do: the worker's wrapper is a
-      # bash as well, so a worker that ignores Ctrl-C used to pass for an idle shell.
-      if same_pane && ! shell_in_front "$pane_pid"; then
-        # still wedged -> hard reclaim: respawn the pane to a fresh idle shell that
-        # re-shows the role's banner (same as launch).
-        banner="$out/.banner-$role"
-        tmux respawn-pane -k -t "$pane" \
-          "clear; cat $(shquote "$banner") 2>/dev/null; exec ${SHELL:-/bin/zsh}" 2>/dev/null || true
-      fi
     fi
-    [ "$(cat "$mark" 2>/dev/null)" = "ended $run" ] || exit 0
-    [ -z "$view" ] || [ -s "$o" ] || view_collect "$role" "$out"
-    printf '%s\n%s\n' "$code" "$verdict" > "$dtmp" && mv -f "$dtmp" "$d"
-  ) >/dev/null 2>&1 &
+    printf 'mark=%s run=%s\n' "$(shquote "$mark")" "$(shquote "$run")"
+    cat <<'EOF'
+# Once the watchdog has given up on this run, or the role has another one, a late
+# finish must not report over that. Moved into place, so `wait` never reads half.
+[ "$(cat "$mark" 2>/dev/null)" = "$run" ] || exit 0
+view_collect "$role" "$out"
+[ "$(cat "$mark" 2>/dev/null)" = "$run" ] || exit 0
+printf '%s\n%s\n' "$ec" "$sum" > "$out/.done-$role.tmp" && mv -f "$out/.done-$role.tmp" "$out/$role.done"
+EOF
+  } > "$out/.run-$role.tmp"
+  mv -f "$out/.run-$role.tmp" "$out/.run-$role.sh"     # new inode: bash reads a running script as it goes
+  tmux send-keys -t "$pane" "clear; bash $(shquote "$out/.run-$role.sh")" Enter
+  tmux_start_supervisor "$role" "$pane" "$run" "$out"
 
+  limits "$role" "$out"
   printf "${GREEN}dispatched${NC} %s -> %s  ${GRAY}(then: %s wait %s; hung after %ss of silence)${NC}\n" \
     "$role" "$pane" "$INVOKE" "$role" "$L_STALL"
+}
+
+# pane_busy <pid> — does something run in front of this shell? If ps cannot tell, no.
+pane_busy() {
+  # shellcheck disable=SC2046
+  set -- $(ps -o pgid= -o tpgid= -p "$1" 2>/dev/null)
+  [ "$#" -eq 2 ] && [ "$1" != "$2" ]
+}
+
+# tmux_ready <role> <pane pid> <out> — refuse to type into a pane that is not at its
+# shell. A worker at work would get the text as input, or run the task after its own and
+# report into the new one's files; an editor the user opened there would, too.
+tmux_ready() {
+  local role="$1" i=0 run age
+  run=$(cat "$3/.current-$role" 2>/dev/null || true)
+  if [ -n "$run" ] && [ ! -f "$3/$role.done" ]; then
+    case "$run" in
+      "ended "*) ! supervisor_alive "$(cat "$3/.sup-$role" 2>/dev/null || true)" \
+                   || die "role '$role' hung and is being ended — nothing dispatched; run: $INVOKE wait $role" ;;
+      *) age=$(( $(date +%s) - ${run##*-} ))           # typed a moment ago: not started yet
+         if pane_busy "$2" || [ "$age" -lt 5 ]; then
+           die "role '$role' is still working — nothing dispatched; run: $INVOKE wait $role"
+         fi ;;
+    esac
+  fi
+  # the result is there a moment before the pane is back at its shell
+  while pane_busy "$2"; do
+    i=$((i+1)); [ "$i" -le 25 ] || die "something is running in the $role pane — nothing dispatched; quit it first"
+    sleep 0.2
+  done
+}
+
+tmux_start_supervisor() {  # role  pane  run  out
+  ( set +e; trap '' HUP; tmux_supervise "$1" "$2" "$3" "$4" ) >/dev/null 2>&1 </dev/null &
+  echo "$!" > "$4/.sup-$1"
+}
+
+# tmux_result <role> <run> <out> <code> <summary> — write .done, once, and only for the
+# run that is still current. Moved into place so `wait` never reads half.
+tmux_result() {
+  [ "$(cat "$3/.current-$1" 2>/dev/null)" = "$2" ] && [ ! -f "$3/$1.done" ] || return 0
+  printf '%s\n%s\n' "$4" "$5" > "$3/.done-$1.tmp" && mv -f "$3/.done-$1.tmp" "$3/$1.done"
+}
+
+# tmux_supervise <role> <pane> <run> <out> — the watchdog: follow one run to its result.
+# Even with auto-approve flags, a worker can hang (a prompt the flag failed to suppress,
+# a deadlock, a stuck network call) — then .done never appears and the orchestrator
+# waits forever. So silence is timed, and hang_verdict decides when it has lasted too
+# long (see limits); past the wall-clock cap (ARKESTRA_TIMEOUT) less is enough, but a
+# worker that keeps showing progress is never ended for being slow, unless
+# ARKESTRA_HARD_STRICT=1 makes the cap absolute.
+# PROGRESS IS MEASURED FROM TWO SOURCES, and either one counts:
+#   1. the pane's visible content (tmux capture-pane), and
+#   2. the size of the live output file: the events, or the typescript (.out.raw).
+# For a typescript the pane is the reliable one. BSD `script` (macOS) BLOCK-buffers
+# it: a worker printing a line a second leaves .out.raw at 0 bytes for minutes.
+# Watching the file alone killed healthy macOS workers as "hung" — measured: 20s of
+# visible per-second output with .out.raw still empty. Events are written at once,
+# also those that show nothing in the pane, such as a model thinking.
+tmux_supervise() {
+  local role="$1" pane="$2" run="$3" out="$4"
+  local d="$out/$role.done" mark="$out/.current-$role" pane_pid
+  local hard="${ARKESTRA_TIMEOUT:-300}" view="" grows="$out/$role.out.raw"
+  local now sig last_sig="" quiet late reason verdict="" code=124
+  pane_pid=$(cat "$out/.pid-$role" 2>/dev/null)
+  if [ -f "$out/.view-$role" ]; then view=1; grows="$out/$role.events.jsonl"; fi
+  limits "$role" "$out"
+  now=$(date +%s)
+  local deadline=$(( now + hard )) last_change="$now"
+  # A new tmux server hands out the same pane numbers again, so go by the process:
+  # what looks like our pane may be another team's.
+  same_pane() { [ "$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null)" = "$pane_pid" ]; }
+
+  # Over when the run has its result, or is no longer the role's current one (the role
+  # got a new task, or the team was stopped).
+  while [ ! -f "$d" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ]; do
+    if ! same_pane; then
+      code=1; verdict="CLOSED: the pane was closed before the worker finished"; break
+    fi
+    now=$(date +%s)
+    # PROGRESS SIGNATURE: the pane's visible content plus the size of the output.
+    # cksum over capture-pane is cheap and changes on any redraw — including a
+    # spinner tick, which is exactly the "still thinking" evidence a
+    # size-based check misses while script buffers.
+    sig="$(size_of "$grows")|$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum 2>/dev/null)"
+    if [ "$sig" != "$last_sig" ]; then last_sig="$sig"; last_change="$now"; fi
+    quiet=$(( now - last_change ))
+    late=0; [ "$now" -lt "$deadline" ] || late=1
+    if [ "$late" = 1 ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
+      verdict="TIMEOUT: exceeded the ${hard}s cap"; break
+    fi
+    # Look for a prompt first: a pane frozen ON A PROMPT is blocked on a human, not
+    # wedged, and that is the difference between "retry it" and "go approve
+    # something". The sentinel's line 2 is what `wait` prints to the orchestrator, so
+    # the distinction has to be carried there. (A step view cannot show one.)
+    if [ -z "$view" ] && [ "$quiet" -ge "$L_SOON" ] && reason=$(pane_blocked_reason "$pane"); then
+      verdict="BLOCKED: waiting on $reason after ${quiet}s (headless worker: no one can answer it)"; break
+    fi
+    if verdict=$(hang_verdict "$role" "$out" "$quiet" "$late"); then break; fi
+    verdict=""
+    sleep 3
+  done
+
+  # If WE declared the hang (not a clean finish), reclaim the pane: SIGINT the
+  # stuck process so the pane's shell survives and returns to its idle banner —
+  # otherwise a zombie worker would eat the next dispatch's keystrokes. Marking the
+  # run as ended first keeps the interrupted worker from writing a result of its own.
+  # Escalate to respawn only if C-c doesn't land the pane back at idle within a
+  # couple seconds. The result comes LAST: the lead may dispatch the moment it is
+  # there, and must not find a pane that is still being cleaned up.
+  [ -n "$verdict" ] && [ ! -f "$d" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ] || return 0
+  echo "ended $run" > "$mark"
+  if same_pane; then
+    tmux send-keys -t "$pane" C-c 2>/dev/null
+    sleep 2
+    # Is the pane back at its shell? Ask the terminal which process group is in
+    # front. The NAME of the front process will not do: the worker's wrapper is a
+    # bash as well, so a worker that ignores Ctrl-C used to pass for an idle shell.
+    if same_pane && ! shell_in_front "$pane_pid"; then
+      # still wedged -> hard reclaim: respawn the pane to a fresh idle shell that
+      # re-shows the role's banner (same as launch).
+      tmux respawn-pane -k -t "$pane" \
+        "clear; cat $(shquote "$out/.banner-$role") 2>/dev/null; exec ${SHELL:-/bin/zsh}" 2>/dev/null
+    fi
+  fi
+  [ -z "$view" ] || [ -s "$out/$role.out" ] || view_collect "$role" "$out"
+  tmux_result "$role" "ended $run" "$out" "$code" "$verdict"
+}
+
+# tmux_wait <role> <out> — block until .done exists
+tmux_wait() {
+  local role="$1" out="$2" mark="$2/.current-$1" d="$2/$1.done" i=0 run
+  [ -f "$d" ] || [ -f "$mark" ] || die "nothing has been dispatched to '$role' yet"
+  while [ ! -f "$d" ]; do
+    run=$(cat "$mark" 2>/dev/null) || die "the team was stopped while waiting for '$role'"
+    # Without a watchdog nothing would ever end a run whose worker is gone (a reboot, a
+    # killed process group), so make sure there is one, now and every 5s or so.
+    if [ $(( i % 10 )) -eq 0 ] && ! supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null)" && [ ! -f "$d" ]; then
+      case "$run" in
+        "ended "*) tmux_result "$role" "$run" "$out" 124 "STALL: the worker hung and was ended" ;;
+        *) tmux_start_supervisor "$role" "$(sed -n "s/^$role .*pane=\([^ ]*\).*/\1/p" "$out/PANES.md")" "$run" "$out" ;;
+      esac
+    fi
+    i=$((i+1)); sleep 0.5
+  done
 }
 
 # =====================================================================
@@ -1858,16 +1927,11 @@ cmd_wait() {
   awk -v r="$role" '$1==r{f=1} END{exit !f}' "$repo/.agent-out/PANES.md" 2>/dev/null \
     || die "role '$role' not on the running team (no $role line in PANES.md)"
   # Block in this subprocess — NOT in the orchestrator's context. The watchdog
-  # writes a 124 sentinel if the worker hangs, so this loop is bounded.
+  # writes a 124 sentinel if the worker hangs, so this is bounded.
   if grep -q "^$role .*pane=block:" "$repo/.agent-out/PANES.md"; then
     rex_wait "$role" "$repo/.agent-out" || return $?
   else
-    local mark="$repo/.agent-out/.current-$role"
-    [ -f "$d" ] || [ -f "$mark" ] || die "nothing has been dispatched to '$role' yet"
-    while [ ! -f "$d" ]; do
-      [ -f "$mark" ] || die "the team was stopped while waiting for '$role'"
-      sleep 2
-    done
+    tmux_wait "$role" "$repo/.agent-out"
   fi
   local ec sum
   ec=$(sed -n '1p' "$d"); sum=$(sed -n '2p' "$d")
