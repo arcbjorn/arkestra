@@ -506,6 +506,66 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
 }
 
 # ---------------------------------------------------------------------------
+# ending what runs below a process
+# ---------------------------------------------------------------------------
+
+@test "the list of a run holds what is below it, and never a stranger" {
+  local out="$HOME/out" top other
+  mkdir -p "$out"; source_arkestra
+  # (…) & wait: a child of a child; the TERM that it ignores is followed by a KILL
+  bash -c "bash -c 'trap \"\" TERM; while :; do sleep 0.2; done' & wait" 3>&- 4>&- & top=$!
+  sleep 60 3>&- 4>&- & other=$!
+  sleep 0.5
+  proc_line "$top" > "$out/.procs-impl"
+  note_procs impl "$out"
+  [ "$(wc -l < "$out/.procs-impl")" -ge 2 ] || { cat "$out/.procs-impl"; false; }
+  # a number that was given to another program since
+  echo "$other Thu Jan 1 00:00:00 2020" >> "$out/.procs-impl"
+  local all; all=$(procs "$out/.procs-impl" | cut -d ' ' -f 1)
+  refute grep -qx "$other" <<< "$all"
+  end_procs impl "$out"
+  kill -0 "$other"; kill "$other"
+  local p; for p in $all; do [ "$p" = "$top" ] || refute kill -0 "$p" 2>/dev/null; done
+  [ ! -f "$out/.procs-impl" ]
+}
+
+# ---------------------------------------------------------------------------
+# ping
+# ---------------------------------------------------------------------------
+
+@test "ping tells which roles can answer, and why the others cannot" {
+  local conf="$HOME/.config/arkestra/agents.conf"; mkdir -p "${conf%/*}"
+  stub_cli codex 'echo "codex $*" >> "$HOME/asked"; echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}"; echo "$ENDS"'
+  stub_cli opencode 'case "$*" in *--help*) echo "  --standalone" ;; run*) echo "opencode $*" >> "$HOME/asked"; echo "{\"type\":\"error\",\"error\":{\"message\":\"This API key has expired.\"}}"; exit 1 ;; esac'
+  stub_cli reasonix 'echo "no such provider" >&2; exit 2'
+  stub_cli agy 'sleep 30'
+  { echo "arch codex m1"; echo "coding opencode a/b"; echo "impl codex m1"; echo "logs agy m1"; echo "git reasonix m1"; } > "$conf"
+  ARKESTRA_PING=3 run bash "$ARKESTRA" ping
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"✓ arch "*"codex"*"answered in"*"✗ coding"*"This API key has expired."*"✓ impl "*"✗ logs "*"no answer within 3s"*"✗ git "*"no such provider"* ]] \
+    || { echo "$output"; false; }
+  [ "$(grep -c codex "$HOME/asked")" = 1 ]                     # two roles, one question
+  grep -q -- '--standalone' "$HOME/asked"
+  run bash "$ARKESTRA" ping arch
+  [ "$status" -eq 0 ]
+  run bash "$ARKESTRA" ping nobody
+  [ "$status" -ne 0 ]
+  [ ! -e "$HOME/.grok/sandbox.toml" ]
+}
+
+@test "Ctrl-C during a ping leaves nothing behind" {
+  local conf="$HOME/.config/arkestra/agents.conf"; mkdir -p "${conf%/*}"
+  stub_cli codex 'echo $$ > "$HOME/worker"; exec sleep 60'
+  echo "arch codex m1" > "$conf"
+  ARKESTRA_VIEW=raw bash "$ARKESTRA" ping arch >/dev/null 2>&1 3>&- 4>&- & local p=$!
+  within 10 test -s "$HOME/worker"; sleep 0.5
+  kill -TERM "$p"                       # as Ctrl-C, which a background job of bats ignores
+  local ec=0; wait "$p" || ec=$?
+  [ "$ec" = 143 ]
+  refute kill -0 "$(cat "$HOME/worker")" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
 # reading Rex's JSON (without jq)
 # ---------------------------------------------------------------------------
 
