@@ -374,7 +374,7 @@ SET a persistent per-role default (picker lists the CLI's real models):
   @ set coding --effort low    # low, medium, high; default = as the CLI is set up
 
 Model resolution per role: --flag  >  agents.conf  >  the CLI's own default.
-Bare `@` probes DEFAULT roles (coding arch git) and confirms.
+Bare `@` starts all five, without those whose CLI cannot be used, and confirms.
 The orchestrator runs as pane 0; you attach to watch. At launch you pick who
 orchestrates (claude default, or codex). Each gets a tailored brief + roster
 through that CLI's native instruction layer.
@@ -1291,11 +1291,15 @@ order_roles() { local want=" $* " out=""; for p in $PRIORITY; do
 # =====================================================================
 # PRE-FLIGHT PROBE: resolve + validate + show + confirm. Returns nonzero
 # (and prints fixes) if any role is unavailable -> caller must not launch.
-# Populates RESOLVED_<role>=model on success.
+# Populates RESOLVED_<role>=model on success, and TEAM with the roles.
+# With ANY_TEAM=1 nobody has asked for these roles by name. Then one that is not available is
+# left out, and only a team of nobody is refused.
 # =====================================================================
+ANY_TEAM=0 TEAM=""
 probe() {
   local roles="$1"; shift
-  local blocked=0
+  local blocked=0 why
+  TEAM=""
   # shellcheck disable=SC2086
   [ -z "$ASKING" ] || wait $ASKING 2>/dev/null || true
   ui_title "pre-flight"
@@ -1310,15 +1314,25 @@ probe() {
     if valid_for "$harness" "$model"; then
       printf "  ${GREEN}●${NC} ${B}%-12s${NC}  ${CYAN}%-9s${NC}  %-26s  ${DIM}%s${NC}\n" \
         "$(role_name "$r")" "$harness" "$model" "$src" >&2
-      eval "RESOLVED_$r=\"\$model\""; eval "RESOLVED_H_$r=\"\$harness\""
+      eval "RESOLVED_$r=\"\$model\""; eval "RESOLVED_H_$r=\"\$harness\""; TEAM="$TEAM${TEAM:+ }$r"
     else
-      printf "  ${RED}●${NC} ${B}%-12s${NC}  ${CYAN}%-9s${NC}  ${RED}%-26s${NC}  ${DIM}%s${NC}\n" \
-        "$(role_name "$r")" "$harness" "$model" "$src" >&2
-      printf "    ${YELLOW}↳ not available for %s. try:${NC} %s\n" \
-        "$harness" "$(list_models_for "$harness" | head -3 | tr '\n' ' ')" >&2
-      blocked=1
+      if ! command -v "$harness" >/dev/null 2>&1; then why="$harness is not installed: ${NC}$(install_hint_for "$harness")"
+      else
+        why=$(list_models_for "$harness" | head -3 | tr '\n' ' ')
+        if [ -n "$why" ]; then why="not available for $harness. try:${NC} $why"
+        else why="$harness offers no models. Is it logged in?${NC}"; fi
+      fi
+      if [ "$ANY_TEAM" = 1 ]; then
+        printf "  ${YELLOW}○${NC} ${DIM}%-12s  %-9s  %-26s  %s${NC}\n    ${YELLOW}↳ left out: %b\n" \
+          "$(role_name "$r")" "$harness" "${model:--}" "$src" "$why" >&2
+      else
+        printf "  ${RED}●${NC} ${B}%-12s${NC}  ${CYAN}%-9s${NC}  ${RED}%-26s${NC}  ${DIM}%s${NC}\n    ${YELLOW}↳ %b\n" \
+          "$(role_name "$r")" "$harness" "$model" "$src" "$why" >&2
+        blocked=1
+      fi
     fi
   done
+  [ -n "$TEAM" ] || blocked=1
   if [ "$blocked" -eq 1 ]; then
     printf "\n  ${RED}✗ blocked${NC} ${DIM}— fix the model(s) above, then rerun. nothing launched.${NC}\n" >&2
     return 1
@@ -3625,7 +3639,7 @@ main() {
     esac
     shift
   done
-  [ -n "$want" ] || want="coding arch git"   # bare default set
+  [ -n "$want" ] || { want="$PRIORITY"; ANY_TEAM=1; }      # an idle worker costs nothing
 
   local roles; roles=$(order_roles $want)
   [ -n "$roles" ] || die "no valid roles"
@@ -3646,7 +3660,7 @@ main() {
   local ws; ws=$(pick_workspace "$repo") || exit $?
   probe "$roles" || exit $?
   rm -rf "${ANSWERS:-/nonexistent}"; ANSWERS=""
-  launch "$roles" "$repo" "$ws"
+  launch "$TEAM" "$repo" "$ws"
 
   # --start: jump straight into the team. Inside an existing tmux client we must
   # switch-client (attach refuses to nest); from a plain shell, attach.
