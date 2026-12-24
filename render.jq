@@ -128,12 +128,19 @@ def grok:
        word: (if $out.timed_out == true then "timed out" elif $code == 0 then "ok" elif $out.exit_code then "exit \($code)" else "failed" end)}
       + (if $diff then {file: ($diff.path | path)} + changed($diff.oldText; $diff.newText) else {} end)
   elif .type == "error" then {k: "fatal", text: .message}
-  elif .type == "max_turns_reached" then {k: "note", text: "stopped at the limit of turns"}
+  elif .type == "max_turns_reached" then {k: "fatal", text: "stopped at the limit of turns, before it was finished"}
   elif .type == "end" then
-    {k: "usage", tokens: ((.usage.total_tokens // 0)), cost: .total_cost_usd}, {k: "done"}
+    {k: "usage", tokens: ((.usage.total_tokens // 0)), cost: .total_cost_usd},
+    (if .stopReason // "" | among(["max_tokens", "max_turn_requests", "refusal", "cancelled"])
+     then {k: "fatal", text: "stopped before it was finished (\(.stopReason))"} else {k: "done"} end)
   else empty end;
 
 def translate: if $cli == "codex" then codex elif $cli == "grok" then grok else empty end;
+
+# What it did since its last message. Work with no word after it is an unfinished run:
+# "Now I will run the tests", the tests, the end. It must not pass for an answer. A
+# plan or a tool is no such work: some tick off their list after the answer.
+def worked($e): if $e.verb | among(["tool", "plan"]) then . else .after = ($e.verb + " " + ($e.label // "" | flat | cut(60))) end;
 
 # ---- the view ------------------------------------------------------------------
 def narrow: $cols < 56;                               # no space for the clock
@@ -168,12 +175,12 @@ def paragraph($all):
             + (if ($l | length) > $all then "  … \(($l | length) - $all) more lines\n" | dim else "" end)) end;
 def release: if .held then .text = (.held | body | clean) | .held = null | paragraph(4) else . end;
 def message($text):
-  release | .last = $text | .noted = null | .text = ($text | body | clean)
+  release | .last = $text | .noted = null | .after = null | .text = ($text | body | clean)
   | if (.text | split("\n") | map(wrap($cols - 3) | length) | add // 0) <= 6 then paragraph(6) else .held = $text end;
 def settle: if (.chunks | test("\\S")) then .chunks as $c | .chunks = "" | message($c) else . end;
 
 def begin($e):
-  settle | release | .noted = null
+  settle | release | .noted = null | worked($e)
   | ($e.label // "" | cut((if $e.verb == "read" then $cols - gutter - 1 else room end); $e.verb)) as $label
   | if $e.verb == "read" and .open.verb? == "read" and .open.used + 2 + ($label | length) < $cols
     then put(", " + $label) | .open.used += 2 + ($label | length)
@@ -205,9 +212,11 @@ def verdict:
   if .fatal then {ok: false, sum: .fatal}
   elif .done | not then {ok: false, sum: (.noted // "")}
   elif .last | test("\\S") | not then {ok: false, sum: "EMPTY: the worker ended without an answer"}
-  else {ok: true, sum: ((.last | clean | lines) as $l
+  else .after as $after | (.last | clean | lines) as $l
     | ($l | map(select(test("^\\W*SUMMARY:"))) | .[-1] // null) as $s
-    | if $s then $s | sub("^\\W*SUMMARY:\\W{0,3}"; "") else $l[-1] end), said: (.last | test("(^|\n)\\W*SUMMARY:"))} end
+    | if $s then {ok: true, sum: ($s | sub("^\\W*SUMMARY:\\W{0,3}"; "")), said: true}
+      elif $after then {ok: false, sum: "UNFINISHED: nothing was said after the last step (\($after)). Before it: \($l[-1])"}
+      else {ok: true, sum: $l[-1], said: false} end end
   | .sum |= (flat | cut(300));
 
 def card:
@@ -242,7 +251,7 @@ def step($e):
   else . end;
 
 def fresh: {out: "", t: 0, t0: now, open: null, running: {}, chunks: "", text: "", last: "", held: null, said: false, commands: 0, failed: 0,
-  files: {}, add: 0, del: 0, tokens: 0, cost: null, noted: null, fatal: null, done: false};
+  files: {}, add: 0, del: 0, tokens: 0, cost: null, noted: null, after: null, fatal: null, done: false};
 # One odd event must not end the view, so whatever goes wrong in it is skipped.
 def feed($raw):
   .out = "" | .t = now - .t0 | . as $before
@@ -259,14 +268,14 @@ else
       if $e.k == "end" then del(.[$e.id]) elif $e.verb | among(["run", "tool", "web"]) then .[$e.id] = $e.label else . end)
     | [.[]] | .[0] // empty | cut(200)
   else
-    def heard: if .chunks | test("\\S") then .last = .chunks | .chunks = "" else . end;
-    reduce events as $e ({chunks: "", last: "", noted: null, fatal: null, done: false};
+    def heard: if .chunks | test("\\S") then .last = .chunks | .chunks = "" | .after = null else . end;
+    reduce events as $e ({chunks: "", last: "", noted: null, after: null, fatal: null, done: false};
       if $e.k == "chunk" then .chunks += $e.text
-      elif $e.k == "say" then heard | .last = $e.text | .noted = null
+      elif $e.k == "say" then heard | .last = $e.text | .noted = null | .after = null
       elif $e.k == "note" then if $e.bad then .noted = ($e.text | flat) else . end
       elif $e.k == "fatal" then .fatal = $e.text
       elif $e.k == "done" then .done = true
-      elif $e.k == "start" or $e.k == "step" then heard | .noted = null
+      elif $e.k == "start" or $e.k == "step" then heard | .noted = null | worked($e)
       else . end)
     | heard | verdict | (if .ok then "ok" else "fail" end) + "\n" + .sum + "\n"
   end
