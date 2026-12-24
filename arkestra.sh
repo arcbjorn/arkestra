@@ -521,7 +521,7 @@ harness_spec() {
   grok:events)  echo "grok -p $t -m $m --permission-mode auto$(effort_flag grok)$(grok_access) --output-format streaming-json" ;;
   grok:effort)  echo "--reasoning-effort $m" ;;
   grok:thinks)  echo aloud ;;
-  grok:install) echo "npm i -g @vibe-kit/grok-cli  (any role)" ;;
+  grok:install) echo "curl -fsSL https://x.ai/cli/unified/install.sh | bash  (any role; xAI's own Grok Build)" ;;
 
   # ---- kimi --------------------------------------------------------------
   # kimi REFUSES any model absent from config.toml's [models.*], even a real
