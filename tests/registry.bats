@@ -57,7 +57,7 @@ FACETS="models default valid worker install"
     case "$output" in *MODEL-X*) : ;; *) echo "$h worker_cmd drops the model: $output"; return 1 ;; esac
     case "$output" in *TASK-Y*)  : ;; *) echo "$h worker_cmd drops the task: $output";  return 1 ;; esac
     # and it must invoke the harness itself, not some other binary
-    case "$output" in "$h "*|"sandbox-exec -p '"*"' $h "*|ARKESTRA_*=*" $h "*) : ;; *) echo "$h worker_cmd does not invoke $h: $output"; return 1 ;; esac
+    case "$output" in "$h "*|"sandbox-exec -p '"*"' $h "*|ARKESTRA_*=*" $h "*|CLAUDE_CODE_*=*" $h "*) : ;; *) echo "$h worker_cmd does not invoke $h: $output"; return 1 ;; esac
   done
 }
 
@@ -149,7 +149,7 @@ FACETS="models default valid worker install"
     run is_harness "$h"
     [ "$status" -eq 0 ] || { echo "$h is in ALL_HARNESSES but is_harness rejects it"; return 1; }
   done
-  run is_harness claude
+  run is_harness bash
   [ "$status" -ne 0 ]
 }
 
