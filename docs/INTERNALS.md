@@ -8,8 +8,10 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [The step view](#the-step-view)
 - [What a result holds](#what-a-result-holds)
 - [Handing a task on](#handing-a-task-on)
+- [The log of all runs](#the-log-of-all-runs)
 - [The map (experimental)](#the-map-experimental)
 - [Telling a hang from work](#telling-a-hang-from-work)
+- [Ending a run](#ending-a-run)
 - [On Rex](#on-rex)
 - [On tmux](#on-tmux)
 - [The lead](#the-lead)
@@ -45,6 +47,11 @@ Names in `code font` below are functions.
    `show_result` turns it into the lines that the lead gets, and `reported` notes that it
    knows, so that `wait` without a role takes only results that are still due.
 
+**One dispatch at a time.** A dispatch looks whether the pane and the files are free, and marks
+them as taken up to a second later. Two at once would both find them free: the second one then
+cleared away the files of the first, or two writers were at work together. So `one_dispatch` waits
+for its turn, with a link that names the process which has it. If that one is gone, the next goes on.
+
 ## Files in `.agent-out`
 
 In the workspace, one folder per team. The contract that both multiplexers share:
@@ -70,7 +77,9 @@ Working files, for debugging only:
 | `.sum-<role>`      | both        | the summary that goes into `.done` (only with the step view) |
 | `.facts-<role>`    | both        | the facts that go into `.done`                        |
 | `.tree-<role>/`    | both        | the picture of the files from before the run; gone when there is a result |
+| `.changed-<role>`  | both        | all files that the run changed, with line counts (up to 2000), for the map |
 | `.checking-<role>` | both        | the check, while it runs                              |
+| `.dispatching`     | both        | a link that names the process of the dispatch under way |
 | `.since-<role>`    | both        | when the current run began                            |
 | `.who-<role>`      | both        | CLI, model and effort of whoever took the task over; missing if nobody did |
 | `.switched-<role>` | both        | the lines about that for the result                   |
@@ -178,9 +187,14 @@ for a reason that is not its service's (`out_of_service`).
   was no event. What the agent says never counts, or a worker that writes "the API key is
   missing" about the project would lose its task. `tests/harness.bats` has a list of real
   messages, and of some that must not count.
+- **A refusal is not a failing service.** Grok names the command that it did not run, and that can
+  contain "login" or "billing". Another CLI might simply run it.
+- **A CLI that is not there** is passed over too. What starts it, a sandbox or a pipe, has exit
+  codes of its own, so the pane's program looks for the CLI by itself.
+- **What the first one left running is ended** before the next starts, or both would edit.
 - **`.who-<role>`** names whoever has the task now, `.view-<role>` changes with it. The watchdogs
-  see that, take over the new CLI's limits for silence, and correct the pane's title. `status`
-  and `log` read it too. `PANES.md` does not change: the role stays with its own CLI.
+  see that, start counting anew, with the new CLI's limits for silence, and correct the pane's
+  title. `status` and `log` read it too. `PANES.md` does not change: the role stays with its own CLI.
 - **Every fallback is one more CLI to ask about its options** before a task starts, which takes
   a few hundredths to tenths of a second each.
 
@@ -211,7 +225,9 @@ the runs leave anyway. `project.bats` checks the first two. To drop it, delete `
 - **`map_facts` collects, `map.jq` judges and draws.** Every line of the files that count goes
   in as `<file> <line number> <text>`, the whole picture comes out. Nothing is kept in between.
 - **No state is anybody's word** (`judge`). A part is done if its check has passed in the last
-  run that changed one of its files, or in a later one, whoever's task that was.
+  run that changed one of its files, or in a later one, whoever's task that was. Without a check
+  it is done only if its tasks changed nothing. The result names 8 files at most, so the map takes
+  the full list, `.changed-<role>`.
 - **Where a box stands depends on the plan and the pane only**, never on what happens, so that
   nothing jumps while somebody looks.
 - **An arrow that could be misread is worse than none.** `tracks` counts what makes the arrows
@@ -279,8 +295,8 @@ A process that starts and loses its parent between two looks of the watchdog can
 - **The watchdog** (`rex_supervise`) asks for the current state every 2 seconds instead
   of subscribing to events. A worker can exit before anyone subscribes, and that event
   is not sent again. `rex wait` ends the pause early when the worker exits.
-- **Prompts.** CLIs that report their status to Rex are recognized at once, others from
-  the screen after 90s. The worker is not ended: `wait` returns 75, no
+- **Prompts**, which only a CLI without the step view can show. If it reports its status to Rex,
+  that is seen at once, otherwise on the screen after 90s. The worker is not ended: `wait` returns 75, no
   limit applies (except a strict cap), and the run goes on once somebody answers.
 - **A hung worker's pane is closed** and replaced, and what the worker started is
   [ended](#ending-a-run).
@@ -306,7 +322,10 @@ this machine, with API revision 18 or newer.
   and writes `.done`. The task itself is never typed: a terminal takes in 1 KB while the
   shell is busy, and drops the rest.
 - **Nothing is typed into a pane that is not at its shell** (`tmux_ready`). A worker at
-  work would take the text as input; so would an editor that you opened there.
+  work would take the text as input; so would an editor that you opened there. A pane that is
+  scrolled back takes the keys for itself, so `tmux_type` leaves that mode first.
+- **The look of the windows is set for each of them** (`style_windows`), not globally: the same
+  server has your other sessions.
 - **The watchdog** (`tmux_supervise`) looks every 3 seconds at the size of the events, or
   else at the pane (`capture-pane`) and the size of the recording.
 - **A hung worker gets Ctrl-C.** After 2 seconds what is left of it is
@@ -320,7 +339,8 @@ this machine, with API revision 18 or newer.
 - **If the watchdog dies**, `wait` starts a new one.
 - **Ownership.** `launch` marks its sessions with `@arkestra_root` and
   `@arkestra_workspace`. `stop` only sees sessions with that mark.
-- **A worker at a prompt is ended too**, since no one could answer it in time. Its
+- **A worker at a prompt is ended too** (again only without the step view), since no one could
+  answer it in time. Its
   summary starts with `BLOCKED:`.
 - **Settings** reach the lead through the tmux server's environment, which is the one it
   was started with.
@@ -489,6 +509,9 @@ are always stubs.
   `sleep`. A sleep is either too short on a busy machine or too long everywhere else.
 - **Start arkestra through the file's helper** (`ark_in_repo`, `ark`). `dispatch` leaves
   a watchdog behind, and bats waits for any process that still holds its file handles.
+- **A test ends after 3 minutes** (`BATS_TEST_TIMEOUT`), and `when_gone` ends its server if the
+  run is killed and its teardown never comes. Such leftovers once ran for hours.
+- **Nothing personal in fixtures.** A recorded run has home folders in it; `project.bats` looks.
 
 | variable                | effect                                                       |
 |-------------------------|--------------------------------------------------------------|
