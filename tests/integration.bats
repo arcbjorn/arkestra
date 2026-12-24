@@ -231,6 +231,30 @@ echo "permission required: Execute \`sed -i s/a/b/ f\` was not run" >&2; exit 1'
   [[ "$output" == *"✓ Git Operator done  ok"* ]] || { echo "$output"; false; }
 }
 
+@test "every tmux pane has its role and CLI on top, and the folder on the right" {
+  stub_cli claude 'exec sleep 600'; stub_cli codex 'exit 0'
+  stub_worker 'exit 0'
+  launch_team "arch coding impl"
+  local at p; at=$(source_arkestra; short_path "$REPO"); [ -n "$at" ]
+  tops() { tmux list-panes -s -t "=$SESSION_UNDER_TEST" -F '#{pane-border-status} #{@arkestra_name} | #{@arkestra_path}'; }
+  run tops
+  [ "$output" = "top Arkestra Orchestrator · Claude | $at"$'\n'"top Architect · fakecli | $at"$'\n'"top Engineer · fakecli | $at"$'\n'"top Implementer · fakecli | $at" ] || { echo "$output"; false; }
+  # the whole path if there is room for it, else the folder's name, else only the pane's
+  tmux new-session -d -s "$SESSION_UNDER_TEST-w" -x 60 "exec sleep 600"
+  p=$(tmux display -p -t "=$SESSION_UNDER_TEST-w:" '#{pane_id}')
+  ( source_arkestra; tmux_title "$p" "Architect · Codex" )
+  tmux set -t "$SESSION_UNDER_TEST-w" @arkestra_path "~/projects/a,b/app"
+  top() { tmux resize-window -t "=$SESSION_UNDER_TEST-w:" -x "$1"; tmux display -p -t "$p" "$(tmux show -wv -t "$p" pane-border-format)" | sed 's/#\[[^]]*\]//g'; }
+  [ "$(top 44)" = " Architect · Codex  ~/projects/a,b/app " ] || { top 44; echo "44"; false; }
+  [ "$(top 43)" = " Architect · Codex  app " ] || { top 43; false; }
+  [ "$(top 29)" = " Architect · Codex  app " ] || { top 29; false; }
+  [ "$(top 28)" = " Architect · Codex " ] || { top 28; false; }
+  tmux kill-session -t "=$SESSION_UNDER_TEST-w"
+  ark_in_repo model arch codex m2
+  run tops
+  [[ "$output" == *"top Architect · Codex | $at"* ]] || { echo "$output"; false; }
+}
+
 @test "the log keeps every task, also those that were overwritten" {
   stub_worker 'case "$*" in *third*) exec sleep 60 ;; *second*) echo "SUMMARY: broke"; exit 2 ;; esac; echo x > new.txt; echo "first output"; echo "SUMMARY: made it"'
   launch_team "impl arch"
