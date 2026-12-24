@@ -2029,7 +2029,7 @@ launch() {
     local rr rm rh
     for rr in $roles; do
       eval "rm=\${RESOLVED_$rr}"; eval "rh=\${RESOLVED_H_$rr}"
-      printf '  - %s (%s · %s)\n' "$rr" "$rh" "$rm"
+      printf '  - %s: the %s (%s · %s)\n' "$rr" "$(role_name "$rr")" "$rh" "$rm"
     done
     printf 'If a task needs a role not listed above, tell the user it is not on this team (do NOT dispatch it).\n'
   } >> "$brief"
