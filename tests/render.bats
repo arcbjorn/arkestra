@@ -270,6 +270,14 @@ EOF
   [[ "$output" != *"words of"* && "$output" != *"long task"* && "$output" != *Handback* && "$output" != *"its report"* ]] || { echo "$output"; false; }
 }
 
+@test "a check that was refused did not run" {
+  run ran claude < <(echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"npm test"}}]}}'
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"Permission for this tool use was denied. It requires approval"}]}}')
+  [ -z "$output" ] || { echo "$output"; false; }
+  local declined='{"type":"item.completed","item":{"id":"c","type":"command_execution","command":"npm test","aggregated_output":"","exit_code":-1,"status":"declined"}}'
+  [ -z "$( (echo "$RUNS"; echo "$declined") | ran codex)" ]
+}
+
 @test "a step that opencode has not named yet counts as work" {
   local begins='{"type":"step_start","part":{"type":"step-start"}}' ends='{"type":"step_finish","part":{"reason":"tool-calls","tokens":{}}}'
   [[ "$(echo "$begins" | state opencode)" == *opencode* ]] || false
