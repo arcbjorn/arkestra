@@ -16,11 +16,11 @@ Teams launch in **Rex** when it is running, and in **tmux** otherwise. Both work
 the same way; Rex adds a few things tmux cannot do ([compare](#rex-or-tmux)).
 
 ```
-┌─ orchestrator ──────────┬─ arch    (codex)    ┐
-│  delegates · reviews ·  │  coding  (opencode) │  each worker = a pane,
-│  integrates             │  impl    (pi)       │  runs headless, signals
-│                         │  logs    (agy)      │  done via a sentinel file
-└─────────────────────────┴─ git     (pi)       ┘
+┌─ Arkestra Orchestrator ─┬─ Architect     (codex)    ┐
+│  delegates · reviews ·  │  Engineer      (opencode) │  each worker = a pane,
+│  integrates             │  Implementer   (pi)       │  runs headless, signals
+│                         │  Investigator  (agy)      │  done via a sentinel file
+└─────────────────────────┴─ Git Operator  (pi)       ┘
 ```
 
 <details>
@@ -28,14 +28,14 @@ the same way; Rex adds a few things tmux cannot do ([compare](#rex-or-tmux)).
 
 <br>
 
-**Window 1** — orchestrator + arch
-<img width="1728" alt="orchestrator and arch" src="https://github.com/user-attachments/assets/d6b70a9c-c18b-4b22-9321-84c66fb09cc8" />
+**Window 1** — Orchestrator + Architect
+<img width="1728" alt="Orchestrator and Architect" src="https://github.com/user-attachments/assets/d6b70a9c-c18b-4b22-9321-84c66fb09cc8" />
 
-**Window 2** — coding + impl
-<img width="1728" alt="coding and impl" src="https://github.com/user-attachments/assets/1fece8e8-b351-4a76-ac79-18c3b6f91fc6" />
+**Window 2** — Engineer + Implementer
+<img width="1728" alt="Engineer and Implementer" src="https://github.com/user-attachments/assets/1fece8e8-b351-4a76-ac79-18c3b6f91fc6" />
 
-**Window 3** — logs + git
-<img width="1725" alt="logs and git" src="https://github.com/user-attachments/assets/706fecc9-73c9-4e53-8c3e-9aa5ea544e0d" />
+**Window 3** — Investigator + Git Operator
+<img width="1725" alt="Investigator and Git Operator" src="https://github.com/user-attachments/assets/706fecc9-73c9-4e53-8c3e-9aa5ea544e0d" />
 
 </details>
 
@@ -127,9 +127,10 @@ How one task flows — the orchestrator never touches the work, only the result:
   you can watch them ([what you see](#what-a-worker-pane-shows)). They keep no memory
   between tasks.
 - **Everyone shares one workspace**: the current checkout, another branch, or a
-  fresh worktree. Roles that write (coding, impl, git) take turns, and a lead that tries
-  to start a second one is refused; roles that read (arch, logs) run in parallel. A
-  second team needs a checkout of its own, so it gets a fresh worktree.
+  fresh worktree. Roles that write (Engineer, Implementer, Git Operator) take turns, and
+  a lead that tries to start a second one is refused; roles that read (Architect,
+  Investigator) run in parallel. A second team needs a checkout of its own, so it gets a
+  fresh worktree.
 - **Nothing hangs forever.** A worker that shows no progress is ended and reported.
   One that keeps showing progress is left alone, however long it takes, and a command
   that prints nothing, like a long test run, gets 10 minutes.
@@ -155,7 +156,7 @@ per step: when, what, and how it went. A step appears when it starts, so you can
 a quiet worker is busy with, and after ten seconds a clock runs beside it.
 
 ```
-╭─ ▶ coding · codex · gpt-6.3-astra
+╭─ ▶ Engineer · codex · gpt-6.3-astra
 │  The tests fail. Find out why and fix src/slug.js.
 ╰─
   0:04 I'll run the tests to reproduce the failure, then check src/slug.js.
@@ -182,11 +183,11 @@ when it is finished, so its long commands show up late.
 `arkestra status` tells the same in one line per role, wherever you are in the repo:
 
 ```
-  arch    done            codex · gpt-6.3-astra
-          Two findings: the cache is never cleared, and slug() keeps spaces.
-  coding  works, 1m 12s   grok · grok-4.5
-          run npm test
-  git     idle            pi · openai/gpt-5.5-mini
+  Architect     done            codex · gpt-6.3-astra
+                Two findings: the cache is never cleared, and slug() keeps spaces.
+  Engineer      works, 1m 12s   grok · grok-4.5
+                run npm test
+  Git Operator  idle            pi · openai/gpt-5.5-mini
 ```
 
 A Claude lead shows a short form of that at the bottom of its own pane, renewed every five
@@ -196,10 +197,10 @@ seconds. If you have a status line of your own in Claude Code, yours stays inste
 by the role's next one, and `arkestra log 2` shows one in full:
 
 ```
-    1  12:04  arch    2m 10s   ✓ Review the cache layer for leaks
-                                 Two findings: the cache is never cleared, and slug() keeps spaces.
-    2  12:08  coding  51s      ✓ Every space in a slug becomes a hyphen
-                                 Fixed slug generation to replace every space. · 1 file +1 -1
+    1  12:04  Architect     2m 10s   ✓ Review the cache layer for leaks
+                                       Two findings: the cache is never cleared, and slug() keeps spaces.
+    2  12:08  Engineer      51s      ✓ Every space in a slug becomes a hyphen
+                                       Fixed slug generation to replace every space. · 1 file +1 -1
 
   2 tasks: 2 done · 3m 1s of work · 218k tokens
 ```
@@ -396,7 +397,7 @@ A Claude lead gets the result by itself. `arkestra wait <role>` prints the same 
 with the worker's code, for a Codex lead and for scripts:
 
 ```
-✓ coding done  Fixed slug generation to replace every space. All tests pass.
+✓ Engineer done  Fixed slug generation to replace every space. All tests pass.
   changed: 2 files +9 -1: src/slug.js +1 -1, test/slug.test.js +8
   ran: npm test ok
   check: ok, npm run lint
