@@ -193,6 +193,7 @@ await_done() {
   ark_in_repo dispatch arch "task"
   ark_in_repo dispatch impl "task"; await_done impl
   within 10 grep -q "npm test" "$REPO/.agent-out/arch.events.jsonl"
+  within 10 test ! -e "$REPO/.agent-out/.procs-impl"      # a run clears up after its result
   # but for what a watchdog may be writing at this moment
   files() { ls -a "$REPO/.agent-out" | grep -v '\.tmp$'; }
   local before; before=$(files)
