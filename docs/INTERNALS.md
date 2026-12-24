@@ -6,6 +6,7 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [One task, step by step](#one-task-step-by-step)
 - [Files in `.agent-out`](#files-in-agent-out)
 - [The step view](#the-step-view)
+- [What a result holds](#what-a-result-holds)
 - [Telling a hang from work](#telling-a-hang-from-work)
 - [On Rex](#on-rex)
 - [On tmux](#on-tmux)
@@ -23,17 +24,21 @@ Names in `code font` below are functions.
 ## One task, step by step
 
 1. The lead runs `arkestra dispatch <role> "<task>"`. `compose_task` adds a request to
-   end with a `SUMMARY:` line, and for the git role the commit rule.
+   end with a `SUMMARY:` line, for the git role the commit rule, for readers that their
+   last message is handed on in full, and the command that will check the work.
 2. The role's line in `PANES.md` says which pane, CLI and model to use. The pane ID
    also says which multiplexer the team is in: `block:…` is Rex, `%N` is tmux. That is
    why `dispatch`, `wait` and `model` need no setting to find it.
 3. The worker starts in its pane, without supervision. A background process, the
    watchdog, follows it. `dispatch` returns at once.
 4. A Claude lead ends its turn, and a hook [wakes it](#waking-the-lead) with the result. A
-   Codex lead runs `arkestra wait <role>`, one call that blocks until `<role>.done`
+   Codex lead uses `dispatch --wait` or `wait`, one call that blocks until `<role>.done`
    exists. Checking in a loop would cost the lead tokens each time.
-5. `.done` is written once, by whoever gets there first: the finished worker or the
-   watchdog. `show_result` turns it into the line that the lead gets.
+5. When the worker has ended, its pane's program looks at what came of it and runs the check
+   (`wrap_up`, see [below](#what-a-result-holds)).
+6. `.done` is written once, by whoever gets there first: the finished run or the watchdog.
+   `show_result` turns it into the lines that the lead gets, and `reported` notes that it
+   knows, so that `wait` without a role takes only results that are still due.
 
 ## Files in `.agent-out`
 
@@ -43,7 +48,9 @@ In the workspace, one folder per team. The contract that both multiplexers share
 |-----------------------------------------------|------------------------------------------------|
 | `PANES.md`                                    | the team: one line per role with pane, CLI, model |
 | `ORCHESTRATOR.md` or `ORCHESTRATOR-CODEX.md`  | the lead's instructions, with this team's roster |
-| `<role>.done`                                 | the result: exit code, then a one-line summary |
+| `<role>.done`                                 | the result: exit code, a one-line summary, then the facts |
+| `<role>.answer.md`                            | the worker's last message; for a CLI without events a copy of `.out`, made when the lead asks |
+| `<role>.check`                                | what the check printed                         |
 | `<role>.out`                                  | the worker's output as plain text: its steps and answer, or whatever its CLI prints |
 
 Working files, for debugging only:
@@ -54,6 +61,11 @@ Working files, for debugging only:
 | `<role>.err`       | both        | what such a CLI wrote to stderr                       |
 | `.view-<role>`     | both        | the CLI whose steps the current run shows; missing if it shows its own output |
 | `.sum-<role>`      | both        | the summary that goes into `.done` (only with the step view) |
+| `.facts-<role>`    | both        | the facts that go into `.done`                        |
+| `.tree-<role>/`    | both        | the picture of the files from before the run; gone when there is a result |
+| `.checking-<role>` | both        | the check, while it runs                              |
+| `.since-<role>`    | both        | when the current run began                            |
+| `.open-<role>`     | both        | there while the lead has not been told the result     |
 | `<role>.out.raw`   | both        | the step view or, on tmux, the `script` recording, before escapes are stripped |
 | `.current-<role>`  | tmux        | name of the current run; a watchdog whose run is no longer named here stops |
 | `.pid-<role>`      | tmux        | process ID of the shell in the role's pane, which tells it from a later pane of the same number |
@@ -78,15 +90,45 @@ writes and both multiplexers run:
 
 - **`render.jq` has one translator per CLI**, which turns its events into a few common
   ones (a step starts, a step ends, a message, …). The rest only knows those.
-- **It only appends.** No line is ever redrawn, so nothing flickers or jumps.
+- **It only appends.** No line is ever redrawn, so nothing flickers or jumps. The one
+  exception is the clock (`beside`): a second process draws it into the empty end of the
+  line, where the result will be, once nothing was printed for ten seconds. After such a
+  pause the view clears the rest of the line before it goes on.
 - **It decides how the run ended.** Exit codes are not enough: a CLI can exit with 0
-  after an error, or without having answered. `render result` says `ok` or `fail` and
-  gives the summary; if the events hold no reason, the last line of stderr is it.
+  after an error, or without having answered. `render result` says `ok` or `fail`, gives
+  the summary, the checks that it saw, and the answer; if the events hold no reason for a
+  failure, the last line of stderr is it.
+- **What it says about checks is a guess** from the look of a command (`check`): `npm test`
+  is one, `rg "npm test"` is not. It only informs. "Result not known" means that the exit
+  code is not the check's own, as in `npm test | tail`.
+- **A Rex tab gets the current step** (`tell`), as the message of the pane's status.
 - **Words before work are no answer.** "I will run the tests now", the tests, and then the
   end is reported as `UNFINISHED`, unless there was a `SUMMARY:` line.
 - **It must not matter.** `has_view` tries it before every task and falls back to the
   CLI's own output, for example without `jq`. If it dies during a run, the worker goes on.
 - **There can be no prompts**, since the worker's input is empty.
+
+## What a result holds
+
+A summary is the worker's own word. The pane's program adds what can be known for sure, and
+the watchdog does if a run is cut off (`facts`, `put_result`):
+
+- **`changed`** comes from two pictures of the working tree, taken by `tree_before` and
+  `tree_changes`: `git add -A` into an index and an object folder of arkestra's own, then a
+  diff of the two trees. The repository, its index and its hooks are not touched. That also
+  covers edits through the shell, new files and binary ones, but not what `.gitignore`
+  covers. It takes some hundredths of a second. If it takes more than 5 seconds, before a run,
+  because there are gigabytes of new files, there is no such line.
+- **`check`** runs in the pane, with a clock beside it, only if the worker succeeded.
+  `in_flight` names it, so the watchdog treats it like a command of the worker. A failure
+  turns the exit code into 1. The reason is the first line of its output that looks like
+  one, without the code and call stacks that some tools print around it.
+- **`NOT DONE`** in a summary makes a run a failure (`read_result`), whatever its exit code.
+- **Readers' answers** go to the lead word for word, in the result itself up to 6000
+  characters: opening a file would cost it one more request. Longer ones stay in the file.
+
+`run_tools` copies these functions into the pane's program, so they can only use each other,
+and the variables it sets.
 
 ## Telling a hang from work
 
@@ -104,8 +146,9 @@ writes and both multiplexers run:
 - **Past the cap** (`ARKESTRA_TIMEOUT`, 300s) half the limit is enough, but only where
   90s applies or `ARKESTRA_STALL` was set. `ARKESTRA_HARD_STRICT=1` makes the cap absolute.
 
-**Progress means that the pane's visible content changed, or that the file behind it
-grew.** For a `script` recording the file alone will not do: macOS buffers it, so a
+**Progress means that the events grew or, for a CLI without them, that the pane's visible
+content or the recording behind it changed.** With events the pane does not count: the clock
+in it runs by itself. For a `script` recording the file alone will not do: macOS buffers it, so a
 worker printing a line a second can leave it empty for minutes. Events are written at once.
 
 **A frozen pane is not always a hang.** After 90s `prompt_reason` looks at its last
@@ -147,8 +190,8 @@ this machine, with API revision 18 or newer.
   shell is busy, and drops the rest.
 - **Nothing is typed into a pane that is not at its shell** (`tmux_ready`). A worker at
   work would take the text as input; so would an editor that you opened there.
-- **The watchdog** (`tmux_supervise`) looks every 3 seconds at the pane (`capture-pane`) and at the size of
-  the recording or the events. Either one changing counts as progress.
+- **The watchdog** (`tmux_supervise`) looks every 3 seconds at the size of the events, or
+  else at the pane (`capture-pane`) and the size of the recording.
 - **A hung worker gets Ctrl-C**, and if the pane is not back at its shell 2 seconds
   later, the pane is restarted. The result is written after that, so the lead cannot
   send the next task into a pane that is still being cleaned up.
@@ -175,6 +218,10 @@ At launch, `{{INVOKE}}` becomes the command name in use and the roster is append
   dispatch. Codex as a worker stays sandboxed.
 
 Neither gets a first message, so the pane waits for your goal.
+
+**Before a launch the CLIs are asked for their models**, which takes each one or two
+seconds. `ask_ahead` does that for all of them at once, while the person still answers the
+other questions, and `ask_cli` keeps the answers until the pre-flight table is done.
 
 **`ARKESTRA_ORCH` marks what a lead runs** (`in_lead`). It is set for the lead's process
 only, not for the shell that is left when it quits. Some things are refused then, because
@@ -250,14 +297,15 @@ Add one block to `harness_spec` and the name to `ALL_HARNESSES`:
 | `worker`  | the command that runs one task without asking anything      |
 | `install` | where to get it                                             |
 
-Two more are optional, and give the CLI the [step view](#the-step-view):
+Three more are optional. `events` gives the CLI the [step view](#the-step-view):
 
 | facet     | answers                                                     |
 |-----------|-------------------------------------------------------------|
+| `effort`  | the flag for `low`, `medium` or `high`; `worker` and `events` put it in with `effort_flag` |
 | `events`  | the `worker` command, reporting its work as JSON lines      |
 | `thinks`  | `aloud`, if those lines also stream the model's thinking    |
 
-They need a function of the CLI's name in `render.jq`. Record a real run first, one with a
+Events need a function of the CLI's name in `render.jq`. Record a real run first, one with a
 slow command, a failing one, an edit and a long answer, and keep it in `tests/fixtures`:
 what the CLIs send differs from what they document.
 
