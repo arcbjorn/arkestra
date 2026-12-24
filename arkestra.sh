@@ -583,10 +583,10 @@ harness_spec() {
   agy:install) echo "curl -fsSL https://antigravity.google/cli/install.sh | bash  (logs role)" ;;
 
   # ---- dsh: DeepSeek Harness ---------------------------------------------
-  # Its command line has no list of models. These two it ships with; any other id, or
-  # provider/model, can be typed. dsh.yml passes on the model and how hard it thinks. It
-  # knows no "medium", and thinks "high" by itself.
-  dsh:models)  ! command -v dsh >/dev/null 2>&1 || printf 'deepseek-flash\ndeepseek-v4-pro\n' ;;
+  # Its command line has no list of models. The first two it ships with, the third is the same
+  # with a key for OpenCode Go; any other id, or provider/model, can be typed. dsh.yml passes on
+  # the model and how hard it thinks. It knows no "medium", and thinks "high" by itself.
+  dsh:models)  ! command -v dsh >/dev/null 2>&1 || printf 'deepseek-flash\ndeepseek-v4-pro\nopencode-go/deepseek-v4.1-flash\n' ;;
   dsh:default) ask_cli dsh headless --dump-config | awk '
                  /^- id: /{f = /agent-default-model$/} f && $1=="provider:"{p=$2} f && $1=="model:"{m=$2}
                  END{ if (m) print (p=="deepseek-official" ? "" : p "/") m }' ;;
@@ -851,8 +851,11 @@ omp_run() {  # <model> <task> [<more options>]
 }
 
 dsh_run() {  # <model> <task> [<more options>]
-  printf 'ARKESTRA_DSH_MODEL=%s ARKESTRA_DSH_EFFORT=%s %sdsh headless --patch %s --permission-mode danger-full-access%s -- %s\n' \
-    "$1" "$(effort_flag dsh "$1" | tr -d ' ')" "$(fence .dsh "$1" "$2")" "$(shquote "$(self_dir)/dsh.yml")" "${3:-}" "$2"
+  local go=""
+  # dsh knows OpenCode Go, but not that it should use it. What the user has set up goes first.
+  case "$1" in "'opencode-go/"*) grep -qs 'opencode-go' "${DSH_HOME:-$HOME/.dsh}/profiles/headless/cordis.patch.yml" || go="ARKESTRA_DSH_GO=1 " ;; esac
+  printf '%sARKESTRA_DSH_MODEL=%s ARKESTRA_DSH_EFFORT=%s %sdsh headless --patch %s --permission-mode danger-full-access%s -- %s\n' \
+    "$go" "$1" "$(effort_flag dsh "$1" | tr -d ' ')" "$(fence .dsh "$1" "$2")" "$(shquote "$(self_dir)/dsh.yml")" "${3:-}" "$2"
 }
 
 # claude_run <model> <task> [<more options>] — with "auto" a second model judges what is safe
