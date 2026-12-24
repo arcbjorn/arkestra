@@ -3,8 +3,8 @@
 #   cli --json ... | jq -nRj --unbuffered ARGS -f render.jq        (see render() in arkestra.sh)
 #
 # $mode  view    the pane: header, one line per step, a closing card
-#        result  after the run: "ok" or "fail", a one-line summary (empty if unknown), and
-#                the checks it ran
+#        result  after the run: "ok" or "fail", a one-line summary (empty if unknown), the
+#                checks it ran, and from line 4 on its answer in full
 #        state   during the run: the command in progress, or nothing
 # $cli   whose events these are; each CLI has a translator below
 # $ws    the workspace, cut off the front of paths
@@ -223,7 +223,8 @@ def close: if .open then put("\n") | .open = null else . end;
 def lead($verb; $code): (if narrow then " " else .t | clock | lpad(6) | dim end) + " " + paint($code; $verb | rpad(5)) + (if narrow then " " else "  " end);
 def shade($verb): {run: "38;5;6", edit: "38;5;3", write: "38;5;3", del: "38;5;3"}[$verb] // "38;5;8";
 def body: split("\n") | map(select(test("^\\W*SUMMARY:") | not)) | join("\n") | sub("^\\s+"; "") | sub("\\s+$"; "");
-def prose: gsub("\\*\\*|`"; "");
+def named: gsub("\\[(?<name>[^\\]]+)\\]\\(file://[^)]*\\)"; .name);     # [a.js](file:///long/path/a.js) -> a.js
+def prose: named | gsub("\\*\\*|`"; "");
 
 # The answer in full: text wrapped, list items hanging, code left exactly as it is.
 def answer:
@@ -298,7 +299,7 @@ def verdict:
     | if $s then {ok: true, sum: ($s | sub("^\\W*SUMMARY:\\W{0,3}"; "")), said: true}
       elif $after then {ok: false, sum: "UNFINISHED: nothing was said after the last step (\($after)). Before it: \($l[-1])"}
       else {ok: true, sum: $l[-1], said: false} end end
-  | .sum |= (flat | cut(300));
+  | .sum |= (named | flat | cut(300));
 
 def card:
   settle
@@ -362,5 +363,6 @@ else
       elif $e.k == "start" or $e.k == "step" then heard | .noted = null | worked($e)
       else . end)
     | heard | verdict as $v | (if $v.ok then "ok" else "fail" end) + "\n" + $v.sum + "\n" + checks + "\n"
+      + (.last | named | clean | sub("^\\s+"; "") | sub("\\s+$"; "") | if . == "" then "" else . + "\n" end)
   end
 end
