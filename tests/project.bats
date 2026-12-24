@@ -73,8 +73,11 @@ EXPERIMENTAL="map"
     refute grep -qE "(arkestra|@) $c( |$)" <(bash "$ARKESTRA" --help)
     # a lead would take what its brief names for a part of the job
     refute grep -qE "\{\{INVOKE\}\} $c( |$|\`)" "$ROOT/ORCHESTRATOR.md" "$ROOT/ORCHESTRATOR-CODEX.md"
-    # one section has it all: the mark, the command, its options
+    # one section and the page it leads to have it all: the mark, the command, its options
     part=$(awk '/^## /{f = /[(]experimental[)]/} f' "$ROOT/README.md")
+    head -1 "$ROOT/docs/MAP.md" | grep -qF '(experimental)'
+    part="$part
+$(cat "$ROOT/docs/MAP.md")"
     printf '%s\n' "$part" | grep -qE "arkestra $c( |$|\`)" || { echo "no experimental section for: $c"; return 1; }
     for o in $(sed -n "/^cmd_$c() {/,/^}/p" "$ROOT/arkestra.sh" | grep -oE '^ +--[a-z-]+[)]' | tr -d ' )'); do
       printf '%s\n' "$part" | grep -qF -- "$o" || { echo "not in the README: $o"; return 1; }
@@ -111,7 +114,7 @@ EXPERIMENTAL="map"
 
 @test "links in the docs lead somewhere" {
   local f l to anchors
-  for f in README.md docs/INTERNALS.md; do
+  for f in README.md docs/INTERNALS.md docs/CLIS.md docs/MAP.md docs/PRIVACY.md; do
     for l in $(grep -oE '\]\([^)]+\)' "$ROOT/$f" | sed -e 's/^](//' -e 's/)$//'); do
       case "$l" in http*) continue ;; '#'*) to="$ROOT/$f" ;; *) to="$(dirname "$ROOT/$f")/${l%%#*}" ;; esac
       [ -e "$to" ] || { echo "$f: no such file: $l"; return 1; }
