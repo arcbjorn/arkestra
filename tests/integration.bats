@@ -1000,6 +1000,24 @@ echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":
   refute grep -q -e claude -e "Another agent" "$HOME/asked"
 }
 
+@test "a CLI that is not installed is passed over, and what the first left running is ended" {
+  # only what this test puts there, as a developer may have pi
+  [ -x /usr/bin/jq ] || ln -s "$(command -v jq)" "$BIN_DIR/jq"
+  PATH="$BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin"
+  ! command -v pi >/dev/null 2>&1 || skip "pi is a part of this system"
+  stub_cli claude 'case "$*" in *--help*) exit 0 ;; *"-p "*) : ;; *) exec sleep 600 ;; esac
+( trap "" HUP; while :; do echo x >> late.txt; sleep 0.2; done ) >/dev/null 2>&1 </dev/null & echo "$!" > late.pid
+sleep 5; echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"You have hit your session limit\"}"; exit 1'
+  stub_cli codex 'case "$*" in *--help*) exit 0 ;; esac; wc -l < late.txt > seen; sleep 1; wc -l < late.txt >> seen; echo "$SAYS"; echo "$ENDS"'
+  mkdir -p "$HOME/.config/arkestra"; printf 'fallback impl pi - x/y\nfallback impl codex - m2\n' > "$HOME/.config/arkestra/agents.conf"
+  WORKER_CLI=claude launch_team "impl"
+  run ark_in_repo dispatch --wait impl "task"
+  [ "$status" -eq 0 ] || { kill "$(cat "$REPO/late.pid")"; echo "$output"; false; }
+  [[ "$output" == *"to pi · x/y, as claude failed"*"to codex · m2, as pi failed: pi is not installed"* ]] || { echo "$output"; false; }
+  [ "$(sort -u "$REPO/seen" | wc -l)" -eq 1 ] || { kill "$(cat "$REPO/late.pid")"; cat "$REPO/seen"; false; }
+  refute kill -0 "$(cat "$REPO/late.pid")" 2>/dev/null
+}
+
 @test "the Git Operator hands over only what it has not begun, a failed task nobody" {
   at_limit
   stub_cli codex 'case "$*" in *--help*) exit 0 ;; esac; echo "codex $*" >> "$HOME/asked"; case "$*" in *GIVEUP*) echo "$SAYS" | sed "s/SUMMARY: tests pass/SUMMARY: NOT DONE: no api key/" ;; *) echo "$SAYS" ;; esac; echo "$ENDS"'
