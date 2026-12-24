@@ -946,6 +946,25 @@ done_line() { sed -n "$1p" "$REPO/.agent-out/impl.done"; }
 }
 
 # Claude at its limit: at once, or after it has begun (HALFWAY)
+@test "of two tasks for one role at the same moment one is done, and the other is refused" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'sleep 2; echo x >> ran.txt; echo "SUMMARY: did it"'
+  launch_team "impl"
+  local a b; ark_in_repo dispatch impl "one" > "$HOME/a" 2>&1 & a=$!
+  ark_in_repo dispatch impl "two" > "$HOME/b" 2>&1 & b=$!
+  local ok=0; if wait "$a"; then ok=$((ok+1)); fi; if wait "$b"; then ok=$((ok+1)); fi
+  [ "$ok" = 1 ] || { cat "$HOME/a" "$HOME/b"; false; }
+  cat "$HOME/a" "$HOME/b" | grep -q "still working — nothing dispatched" || { cat "$HOME/a" "$HOME/b"; false; }
+  run ark_in_repo wait impl
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c x "$REPO/ran.txt")" = 1 ]
+  [ ! -L "$REPO/.agent-out/.dispatching" ]
+  # one that was killed in the middle does not keep the others out
+  ( exit 0 ) & wait "$!"; ln -s "$!" "$REPO/.agent-out/.dispatching"
+  run ark_in_repo dispatch --wait impl "three"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 at_limit() {
   stub_cli claude 'case "$*" in *--help*) exit 0 ;; *"-p "*) : ;; *) exec sleep 600 ;; esac
 echo "claude $*" >> "$HOME/asked"
