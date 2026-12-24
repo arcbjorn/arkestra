@@ -694,12 +694,15 @@ esac'
 }
 
 @test "a new tmux team in the same workspace retires the old Rex run" {
-  stub_worker 'sleep 3; echo "SUMMARY: from the old team"'
+  # something it started does not listen, so ending it takes longer than noticing its end
+  stub_worker "perl -MPOSIX=setsid -e 'setsid(); exec qw(sh -c), q(trap : TERM; echo \$\$ > go; while :; do sleep 1; done)' & sleep 40"
   launch_team "impl"
   ark dispatch impl "task"
+  began impl
   # launch() for tmux, up to the point where it needs a tmux server
   run bash -c "source '$ARKESTRA'; MUX=tmux; ORCH=claude; SESSION=x; RESOLVED_impl=m1; RESOLVED_H_impl=fakecli; launch impl '$REPO' '$WS'"
-  sleep 5
+  ended
+  sleep 3
   [ ! -f "$WS/.agent-out/impl.done" ]
 }
 
