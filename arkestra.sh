@@ -72,6 +72,7 @@ PRIORITY="arch coding impl logs git"
 # process gets ARKESTRA_ORCH; the shell that is left when it quits does not.
 in_lead() { [ -n "${ARKESTRA_ORCH:-}" ]; }
 EFFORT=""      # how hard the worker should think, for this dispatch (see effort_for)
+CHECK=""       # a command that must succeed after the run, for this dispatch
 # restart_hint — what to do about a team that is broken. "Restart it", said to a lead,
 # makes it stop its own team, and itself with it.
 restart_hint() {
@@ -330,6 +331,7 @@ OTHER COMMANDS:
                                          prompts for omitted role / harness / model;
                                          uses it; orchestrator keeps its context).
   @ dispatch <role> "<task>"  (the orchestrator delegates a task)
+      --check "<command>"       run this afterwards; if it fails, so has the task
   @ wait <role>               (block until the role has a result; print
                                          what came of it, a reader's answer
                                          in full. A Claude orchestrator gets it by
@@ -796,7 +798,7 @@ EOF
 # once it is certain that there will be a next one.)
 new_view() {
   local f
-  for f in "$1".out.raw "$1".err "$1".events.jsonl "$1".answer.md ".sum-$1" ".view-$1" ".facts-$1"
+  for f in "$1".out.raw "$1".err "$1".events.jsonl "$1".answer.md "$1".check ".sum-$1" ".view-$1" ".facts-$1" ".checking-$1"
   do rm -f "${2:?}/$f"; done
   [ -z "${3:-}" ] || printf '%s\n' "$3" > "$2/.view-$1"
 }
@@ -809,7 +811,7 @@ view_collect() {
 }
 
 # =====================================================================
-# WHAT REALLY HAPPENED: files, commits
+# WHAT REALLY HAPPENED: files, commits, the check
 # =====================================================================
 # A worker's summary is its own word. What the script can find out itself is added to the
 # result, a line each, for the lead and for whoever looks at the pane:
@@ -817,9 +819,11 @@ view_collect() {
 #   changed    the files that are different now, with line counts. From two pictures of
 #              the working tree, so edits made through the shell count as well
 #   committed  the commits made since (git role)
+#   check      how `dispatch --check "<command>"` went. If it fails, so has the run
 #   ran        the tests and builds that the worker ran by itself, if its events tell
 #
 #   .facts-<role>     these lines          .tree-<role>/  the picture from before
+#   .checking-<role>  the check, while it runs            <role>.check  what it printed
 #
 # From tree_add to wrap_up the functions are also copied into the pane's program.
 
@@ -903,14 +907,14 @@ beside() {
   done
 }
 
-# wrap_up — how every run's program ends. Finds the facts and shows them.
-# Uses $role $out $ec $ran.
+# wrap_up — how every run's program ends. Finds the facts and shows them, and runs the
+# check. Uses $role $out $ws $check $ec $ran; a failed check makes $ec 1.
 # shellcheck disable=SC2154  # run_tools sets what it uses
 wrap_up() {
-  local f="$out/.facts-$role" line
+  local f="$out/.facts-$role" line t0 rc=0 why pid
   facts "$role" "$out" > "$f"
   if [ -n "${ran:-}" ]; then echo "ran: $ran" >> "$f"
-  elif [ -f "$out/.view-$role" ] && [ "$ec" = 0 ] && grep -q '^changed: [0-9]' "$f"; then
+  elif [ -z "$check" ] && [ -f "$out/.view-$role" ] && [ "$ec" = 0 ] && grep -q '^changed: [0-9]' "$f"; then
     echo "ran: no test, build or lint that arkestra could see" >> "$f"
   fi
   show() {  # <what> <text> <color>
@@ -923,17 +927,42 @@ wrap_up() {
   }
   keep() { if [ -f "$out/.view-$role" ]; then tee -a "$out/$role.out.raw"; else cat; fi; }
   # where only the pane has the worker's output, rex_collect cuts it off here
-  if [ ! -f "$out/.view-$role" ] && [ -s "$f" ]; then echo "  ── after the run"; fi
+  if [ ! -f "$out/.view-$role" ] && { [ -s "$f" ] || [ -n "$check" ]; }; then echo "  ── after the run"; fi
   while IFS= read -r line; do
     case "$line" in ran:*) continue ;; esac                      # the card has it already
     show "${line%%: *}" "${line#*: }" 0
   done < "$f"
+  [ -n "$check" ] && [ "$ec" = 0 ] || return 0
+
+  if [ -n "${app:-}" ]; then say working "$role: $check"; fi
+  printf '%s\n' "$check" > "$out/.checking-$role"
+  : > "$out/$role.check"
+  t0=$(date +%s); pid=""
+  if [ "$color" = 1 ]; then printf '  \033[38;5;8mcheck\033[0m     %s' "$(printf '%s' "$check" | tr '\n' ' ' | cut -c "1-$((cols - 30))")"
+                            beside "$out/.checking-$role" & pid=$!; fi
+  ( cd "$ws" && exec bash -c "$check" ) > "$out/$role.check" 2>&1 </dev/null || rc=$?
+  [ -z "$pid" ] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; printf '\r\033[K'; }
+  t0=$(took $(( $(date +%s) - t0 )))
+  if [ "$rc" = 0 ]; then
+    show check "$check: ok, $t0" "38;5;2"; echo "check: ok, $check" >> "$f"
+  else
+    ec=1
+    show check "$check: exit $rc, $t0" "38;5;1"
+    # what it printed, without the code and the call stack that some tools show around an error
+    line=$(sed "s/$(printf '\033')\[[0-9;?]*[a-zA-Z]//g" "$out/$role.check" | tr -d '\000-\010\013-\037\177' \
+      | grep -vE '^[[:space:]]*($|(at|throw|import|export|const|let|var|function|return|if|//|#)[ (]|[]^~{}();|]+[[:space:]]*$)')
+    printf '%s\n' "$line" | tail -n 6 | cut -c "1-$((cols - 12))" | sed 's/^/            /' | keep
+    why=$(printf '%s\n' "$line" | grep -iE 'error|fail|assert|not ok|cannot|not found|no such|panic|undefined' | head -n 1)
+    [ -n "$why" ] || why=$(printf '%s\n' "$line" | tail -n 1)
+    echo "check: FAILED, $check: exit $rc${why:+: $(printf '%s' "$why" | sed 's/^[[:space:]]*//' | cut -c 1-160)}" >> "$f"
+  fi
+  rm -f "$out/.checking-$role"
 }
 
-# run_tools <role> <out> — the first part of a pane's program: its settings, and
+# run_tools <role> <out> <check> — the first part of a pane's program: its settings, and
 # the functions above
 run_tools() {
-  printf 'role=%s out=%s\nws=%s\n' "$(shquote "$1")" "$(shquote "$2")" "$(shquote "${2%/.agent-out}")"
+  printf 'role=%s out=%s\nws=%s\ncheck=%s\n' "$(shquote "$1")" "$(shquote "$2")" "$(shquote "${2%/.agent-out}")" "$(shquote "$3")"
   cat <<'EOF'
 size=$(stty size 2>/dev/null) || size=80
 cols=${size#* }
@@ -960,8 +989,10 @@ limits() {
   L_SOON=90; [ "$L_STALL" -ge 90 ] || L_SOON="$L_STALL"
 }
 
-# in_flight <role> <out> — the command the worker is running right now, if it says so
+# in_flight <role> <out> — the command that is running right now, if the worker says so,
+# or the check after it
 in_flight() {
+  if [ -f "$2/.checking-$1" ]; then cat "$2/.checking-$1" 2>/dev/null || true; return 0; fi
   local cli; cli=$(cat "$2/.view-$1" 2>/dev/null) || return 0
   render state "$cli" "${2%/.agent-out}" < "$2/$1.events.jsonl" 2>/dev/null || true
 }
@@ -1456,7 +1487,7 @@ say() { printf '\033]7501;state=%s:app=%s:msg=%s\033\\' "$1" "$app" "$(printf '%
 trap : INT    # Ctrl-C reaches the worker; its exit is still reported
 say working "$title"
 EOF
-    run_tools "$role" "$out"
+    run_tools "$role" "$out" "$CHECK"
     printf '%s\n' "$cmd"
     cat <<'EOF'
 wrap_up
@@ -1509,7 +1540,7 @@ rex_collect() {
 put_result() {
   [ -f "$3/.facts-$1" ] || facts "$1" "$3" > "$3/.facts-$1" 2>/dev/null
   { printf '%s\n%s\n' "$4" "$5"; cat "$3/.facts-$1"; } > "$3/.done-$1.tmp" && mv -f "$3/.done-$1.tmp" "$3/$1.done"
-  rm -rf "${3:?}/.tree-$1"
+  rm -rf "${3:?}/.tree-$1" "${3:?}/.checking-$1"
 }
 
 # rex_result <role> <pane> <out> <code> <summary> — the result, once, and only for the
@@ -1570,6 +1601,7 @@ rex_supervise() {
 
     # With events, only they are progress: the pane has a clock that runs by itself.
     if [ -f "$view" ]; then sig=$(size_of "$ev"); else sig="$P_SIG"; fi
+    if [ -f "$out/.checking-$role" ]; then sig="$sig|check"; fi
     if [ "$sig" != "$last_sig" ]; then
       last_sig="$sig"; last_change="$now"
       if [ "$asked" = screen ]; then asked=""; rm -f "${out:?}/$role.blocked"; fi
@@ -1911,6 +1943,11 @@ COMMIT RULE (follow exactly; do NOT think, just apply):
 
 Your last message is handed on as it is, so put everything you found into it: the most important first, with file:line, no more than about 60 lines."
   fi
+  if [ -n "$CHECK" ]; then
+    ftask="$ftask
+
+When you are finished, this command is run to check your work, and it must succeed: $CHECK"
+  fi
   # ask the worker to end with a one-line summary so .done carries a real signal.
   ftask="$ftask
 
@@ -1924,9 +1961,17 @@ When done, print a final line starting with SUMMARY: that states in <=15 words w
 # sends the headless command (which writes .agent-out/<role>.done on exit).
 # =====================================================================
 cmd_dispatch() {
-  local role="${1:-}"; shift || true
-  local task="$*"
-  [ -n "$role" ] && [ -n "$task" ] || die "dispatch <role> \"<task>\""
+  local role="" task=""
+  # the options count wherever they stand: leads put them before the task and after it
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --check)  shift; CHECK="${1:-}"; [ -n "$CHECK" ] || die "--check needs a command" ;;
+      *) if [ -n "$role" ]; then task="$task${task:+ }$1"
+         else case "$1" in -*) die "dispatch: unknown option '$1'" ;; esac; role="$1"; fi ;;
+    esac
+    [ "$#" -eq 0 ] || shift
+  done
+  [ -n "$role" ] && [ -n "$task" ] || die "dispatch [--check \"<command>\"] <role> \"<task>\""
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   local out="$repo/.agent-out"
   local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$out/PANES.md" 2>/dev/null || true)
@@ -1974,7 +2019,7 @@ cmd_dispatch() {
   # The lead reads .done (tiny), and opens .out only when it needs detail.
   {
     printf '#!/usr/bin/env bash\ntrap : INT\n'
-    run_tools "$role" "$out"
+    run_tools "$role" "$out" "$CHECK"
     if [ -n "$view" ]; then
       view_script "$role" "$harness" "$model" "$task" "$out"
       declare -f view_collect
@@ -2125,6 +2170,7 @@ tmux_supervise() {
     # With events, only they are progress: the pane has a clock that runs by itself.
     sig=$(size_of "$grows")
     [ -n "$view" ] || sig="$sig|$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum 2>/dev/null)"
+    if [ -f "$out/.checking-$role" ]; then sig="$sig|check"; fi
     if [ "$sig" != "$last_sig" ]; then last_sig="$sig"; last_change="$now"; fi
     quiet=$(( now - last_change ))
     late=0; [ "$now" -lt "$deadline" ] || late=1
@@ -2261,7 +2307,8 @@ read_result() {
     0:*)           R_WORD="done" ;;
     124:BLOCKED:*) R_WORD="BLOCKED ON A PROMPT" ;;
     124:*)         R_WORD="TIMED OUT/HUNG" ;;
-    *)             R_WORD="FAILED (exit $R_CODE)" ;;
+    *) if sed 1,2d "$2/$1.done" 2>/dev/null | grep -q '^check: FAILED'; then R_WORD="CHECK FAILED"
+       else R_WORD="FAILED (exit $R_CODE)"; fi ;;
   esac
 }
 
@@ -2278,6 +2325,7 @@ show_result() {
   {
     printf "${RED}✗ %s %s${NC}  %s\n" "$role" "$R_WORD" "$R_SUM"
     sed -e 1,2d -e 's/^/  /' "$out/$role.done"
+    [ "$R_WORD" != "CHECK FAILED" ] || log=".agent-out/$role.check"
     # They need different responses from the lead: a prompt no headless worker can answer,
     # and everything else.
     if [ "$R_WORD" = "BLOCKED ON A PROMPT" ]; then
