@@ -282,6 +282,15 @@ danger-full-access
   [ "$(EFFORT=xhigh; harness_spec dsh effort xhigh)" = max ]
 }
 
+@test "dsh gets OpenCode Go from arkestra, unless the user has set it up" {
+  source_arkestra
+  ARKESTRA_PRIVATE=show
+  [[ "$(worker_cmd dsh opencode-go/m t)" == "ARKESTRA_DSH_GO=1 "* ]] || false
+  [[ "$(worker_cmd dsh deepseek-flash t)" != *DSH_GO* ]] || false
+  mkdir -p "$HOME/.dsh/profiles/headless"; echo '      opencode-go: {apiKeyEnv: MY_KEY}' > "$HOME/.dsh/profiles/headless/cordis.patch.yml"
+  [[ "$(worker_cmd dsh opencode-go/m t)" != *DSH_GO* ]] || false
+}
+
 @test "a role that is still on reasonix is told what to use instead" {
   stub_cli reasonix ':'
   source_arkestra
