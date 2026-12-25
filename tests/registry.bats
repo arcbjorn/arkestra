@@ -2,7 +2,7 @@
 #
 # HARNESS REGISTRY CONTRACT
 #
-# arkestra.sh keeps everything it knows about one agent CLI in a single
+# lib/harness.sh keeps everything arkestra knows about one agent CLI in a single
 # harness_spec block (models / default / valid / worker / install). These tests
 # are the contract that block must satisfy: every harness in ALL_HARNESSES
 # answers every facet, and no facet silently falls through to the unknown-harness
