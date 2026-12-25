@@ -5,14 +5,15 @@
 # the pre-commit hook runs `make syntax lint`, so "it passed locally" and "it
 # passed in CI" mean the same commands ran.
 #
-# make (not just/task/etc) on purpose: arkestra is a single bash script with no
-# build step, and make ships with macOS and every Linux distro. A fresh clone can
+# make (not just/task/etc) on purpose: arkestra is plain bash with no build step,
+# and make ships with macOS and every Linux distro. A fresh clone can
 # run `make ci` with nothing installed but the test tools themselves.
 #
 # Kept to GNU Make 3.81 syntax — that is what macOS ships.
 
 SHELL := /bin/bash
-SCRIPTS := arkestra.sh install.sh tests/run.sh docs/defaults.sh
+SCRIPTS := install.sh tests/run.sh docs/defaults.sh
+PARTS := $(wildcard lib/*.sh)
 
 .PHONY: help ci lint syntax test test-one readme install-hooks
 
@@ -32,15 +33,18 @@ ci: syntax lint test
 # Parse every script without executing it. The cheapest possible gate, and it
 # catches syntax errors shellcheck may not reach.
 syntax:
-	@for f in $(SCRIPTS); do bash -n "$$f" || exit 1; done; echo "syntax: ok"
+	@for f in arkestra.sh $(PARTS) $(SCRIPTS); do bash -n "$$f" || exit 1; done; echo "syntax: ok"
 
 # Shell-lint. shellcheck is the one gate that catches the whole class of bugs a
-# 4000-line bash script is prone to: unquoted expansions, masked exit codes,
-# bash-3.2 incompatibilities. Skipped (not failed) when absent locally, because
-# CI enforces it — a missing linter must not block a commit on someone's laptop.
+# large bash script is prone to: unquoted expansions, masked exit codes,
+# bash-3.2 incompatibilities. It reads lib/ through arkestra.sh, all parts at once: one by one,
+# every variable that another part sets would look like a mistake. Skipped (not failed) when
+# absent locally, because CI enforces it — a missing linter must not block a commit on someone's
+# laptop.
 lint:
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck --severity=warning $(SCRIPTS) && echo "shellcheck: clean"; \
+		shellcheck --severity=warning $(SCRIPTS) \
+		&& shellcheck -x -a -P SCRIPTDIR/lib --severity=warning arkestra.sh && echo "shellcheck: clean"; \
 	else \
 		echo "shellcheck not installed — skipping (CI enforces it)."; \
 		echo "  install: brew install shellcheck | pacman -S shellcheck"; \
