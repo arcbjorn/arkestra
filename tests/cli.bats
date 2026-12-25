@@ -47,7 +47,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   # The code is copied: install.sh may offer to install packages, and links it.
   stub_cli tmux '[ "$1" = -V ] && echo "tmux 3"'
   local copy="$FAKE_HOME/src"; mkdir -p "$copy"
-  cp "$ARKESTRA" "$(dirname "$ARKESTRA")"/install.sh "$(dirname "$ARKESTRA")"/ORCHESTRATOR*.md "$copy/"
+  ( cd "$(dirname "$ARKESTRA")" && cp -R arkestra.sh lib install.sh ORCHESTRATOR*.md "$copy/" )
   run bash "$copy/install.sh" </dev/null
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ -L "$HOME/.local/bin/ark" ]
@@ -72,7 +72,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   run bash "$ARKESTRA" version
   [ "$status" -eq 0 ]
   [[ "$output" =~ ^arkestra\ ([0-9a-f]{7,}\ \(20[0-9-]+\)|of\ unknown\ version) ]] || { echo "$output"; false; }
-  cp "$ARKESTRA" "$REPO/arkestra.sh"
+  cp -R "$ARKESTRA" "$(dirname "$ARKESTRA")/lib" "$REPO/"
   run bash "$REPO/arkestra.sh" --version
   [[ "$output" == "arkestra of unknown version: "* ]] || { echo "$output"; false; }
 }
