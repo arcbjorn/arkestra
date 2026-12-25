@@ -29,19 +29,13 @@ ORCH="claude"        # orchestrator CLI for pane 0; claude (default) or codex (s
 # text, runtime hints, and the orchestrator brief render with this so
 # self-references (e.g. `<INVOKE> dispatch ...`) match how this install is driven.
 INVOKE="${ARKESTRA_INVOKE:-$(basename "$0" .sh)}"
-# The full terminal palette (colour1..8 + attrs). MAGENTA/WHITE are currently
-# unreferenced but kept so the set stays complete and a new call site can pick a
-# colour without re-deriving the escape — hence the SC2034 waiver.
-# shellcheck disable=SC2034
-{
+# colors of the terminal's own palette, so that they fit its theme
 RED='\033[38;5;1m'; GREEN='\033[38;5;2m'; YELLOW='\033[38;5;3m'
-BLUE='\033[38;5;4m'; MAGENTA='\033[38;5;5m'; CYAN='\033[38;5;6m'
-WHITE='\033[38;5;7m'; GRAY='\033[38;5;8m'; B='\033[1m'; DIM='\033[2m'; NC='\033[0m'
+BLUE='\033[38;5;4m'; CYAN='\033[38;5;6m'; GRAY='\033[38;5;8m'; B='\033[1m'; DIM='\033[2m'; NC='\033[0m'
 # A lead reads all this through a pipe, where the codes only cost it tokens.
 if [ -n "${NO_COLOR:-}" ] || { [ ! -t 1 ] && [ ! -t 2 ] && [ "${1:-}" != line ]; }; then
-  RED="" GREEN="" YELLOW="" BLUE="" MAGENTA="" CYAN="" WHITE="" GRAY="" B="" DIM="" NC=""
+  RED="" GREEN="" YELLOW="" BLUE="" CYAN="" GRAY="" B="" DIM="" NC=""
 fi
-}
 die() { printf "${RED}✗${NC} %s\n" "$*" >&2; exit 1; }
 
 # self_dir — the folder this script really lives in. install.sh puts LINKS to it
