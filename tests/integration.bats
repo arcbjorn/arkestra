@@ -1481,6 +1481,42 @@ answer() {
   [ -f "$REPO/made.txt" ]; [ ! -e "$ws" ]
 }
 
+@test "stop does not end the only team if it is that of another project" {
+  # whoever types it in the wrong folder would lose a team at work somewhere else
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'exit 0'
+  launch_team "impl"
+  local first="$REPO" args
+  make_repo
+  for args in "stop" "stop --yes"; do      # nobody can answer
+    # shellcheck disable=SC2086
+    run ark_in_repo $args
+    [[ "$status" -ne 0 && "$output" == *"$SESSION_UNDER_TEST, works in"*"${first##*/}"*"nothing stopped"* ]] || { echo "$args: $output"; false; }
+  done
+  for args in '\n' '1\n' 'what\n'; do
+    run answer "$args" cmd_stop --yes
+    [[ "$status" -eq 0 && "$output" == *"Stop that one?"*"nothing has changed"* ]] || { echo "$args: $output"; false; }
+  done
+  # nor from a folder without a repository
+  run bash -c "cd '$FAKE_HOME' && bash '$ARKESTRA' stop </dev/null"
+  [[ "$status" -ne 0 && "$output" == *"nothing stopped"* ]] || { echo "$output"; false; }
+  live "$SESSION_UNDER_TEST"; [ -f "$first/.agent-out/PANES.md" ]
+  run answer '2\n' cmd_stop
+  [[ "$status" -eq 0 && "$output" == *"stopped"* ]] || { echo "$output"; false; }
+  refute live "$SESSION_UNDER_TEST"
+  rm -rf "${first:?}"
+}
+
+@test "stop asks nothing in another worktree of the same project" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'exit 0'
+  launch_team "impl"
+  git -C "$REPO" worktree add -q -b mine "$FAKE_HOME/mine" master
+  run bash -c "cd '$FAKE_HOME/mine' && bash '$ARKESTRA' stop </dev/null"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  refute live "$SESSION_UNDER_TEST"
+}
+
 @test "a team that was kept at the end goes on after restore, from the main checkout" {
   stub_lead 'exec sleep 600'
   stub_worker 'echo wip > wip.txt; echo "SUMMARY: half of it"'
