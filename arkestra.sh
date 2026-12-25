@@ -2489,6 +2489,42 @@ lead_runs() {
   esac
 }
 
+# lead_conversation <out> — the id of the one it had, if that can be continued. There is none
+# before the user has said something.
+lead_conversation() {
+  local id="" f team
+  case "$ORCH" in
+    codex)
+      # Codex tells nobody its id, but what it was told is in the file: the mark of this team
+      team=$(lead_field "$1" team); [ -n "$team" ] || return 0
+      f=$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name 'rollout-*.jsonl' -newer "$1/.log-before" \
+            -exec grep -lF -- "THIS TEAM ($team)" {} + 2>/dev/null | while read -r f; do
+              # the lead's own, not one of the helpers that it starts
+              ! head -n 1 "$f" | grep -qE '"source": ?"cli"' || printf '%s\n' "$f"
+            done | tr '\n' '\0' | xargs -0 ls -t 2>/dev/null | head -n 1) || true
+      id=$(printf '%s' "${f##*/}" | sed -n -E 's/^rollout-.*-([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/\1/p') ;;
+    *)
+      id=$(json_field session_id < "$1/.lead-session" 2>/dev/null) || id=""
+      case "$id" in ""|*[!0-9a-zA-Z-]*) return 0 ;; esac
+      ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$id.jsonl" >/dev/null 2>&1 || id="" ;;
+  esac
+  printf '%s' "$id"
+}
+
+# tell_lead <out> <text> — what has changed, unless it has just done that itself. It gets to
+# know with the user's next message (Claude, by a hook) or with the next command it runs.
+tell_lead() { in_lead || printf '%s\n' "$2" >> "$1/.news"; }
+lead_news() {
+  # whoever gets to rename the file is the one to tell it
+  mv "$1/.news" "$1/.news.$$" 2>/dev/null || return 0
+  echo "News from arkestra about your team:"; sed 's/^/- /' "$1/.news.$$"; rm -f "$1/.news.$$"
+}
+
+hear_news() {  # <command> — in front of what a lead gets to read anyway
+  in_lead || return 0
+  case "$1" in dispatch|wait|status|log) lead_news "$(git rev-parse --show-toplevel 2>/dev/null)/.agent-out" ;; esac
+}
+
 # lead_settings <out> — settings for the Claude lead, on top of the user's own:
 #   env     Claude Code ends a command after 2 minutes unless the model asks for more, 10
 #           at most. `wait` may take as long as the worker does.
@@ -2498,13 +2534,18 @@ lead_runs() {
 #           the hook's stderr to Claude, and wakes it if it is idle. See cmd_wake.
 #           There is one for every role, as one can join the team later.
 #           SessionStart leaves a mark, because hooks can be switched off: without it
-#           `dispatch` tells the lead to call `wait`.
+#           `dispatch` tells the lead to call `wait`. It also notes which conversation this
+#           is (.lead-session), so that `restore` can go on with it.
+#           UserPromptSubmit brings what the user has changed about the team (lead_news).
 lead_settings() {
   local out="$1" r hooks="" cmd line=""
   {
     printf '#!/usr/bin/env bash\nout=%s\n' "$(shquote "$out")"
     # the usual case, many times an hour: nothing to do, and nothing loaded for it
-    printf 'case "$1" in line|log) : ;; *) [ -f "$out/.wake-$1" ] || exit 0; set -- wake "$1" ;; esac\n'
+    declare -f lead_news
+    printf 'case "$1" in line|log) : ;; news) lead_news "$out"; exit 0 ;;\n'
+    printf 'start) touch "$out/.wakes"; cat > "$out/.lead-session"; exit 0 ;;\n'
+    printf '*) [ -f "$out/.wake-$1" ] || exit 0; set -- wake "$1" ;; esac\n'
     printf '[ "$1" != log ] || echo "What this team has done so far, according to arkestra:"\n'
     printf 'cd "${out%%/*}" && ARKESTRA_INVOKE=%s exec bash %s "$@"\n' \
       "$(shquote "$INVOKE")" "$(shquote "$(self_dir)/arkestra.sh")"
@@ -2525,9 +2566,10 @@ lead_settings() {
   "env": {"BASH_DEFAULT_TIMEOUT_MS": "3600000", "BASH_MAX_TIMEOUT_MS": "3600000"},$line
   "hooks": {
     "SessionStart": [
-      {"hooks": [{"type": "command", "command": $(json_str "touch $(shquote "$out/.wakes")")}]},
+      {"hooks": [{"type": "command", "command": $(json_str "bash $(shquote "$out/.wake.sh") start")}]},
       {"matcher": "compact", "hooks": [{"type": "command", "command": $(json_str "bash $(shquote "$out/.wake.sh") log")}]}
     ],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": $(json_str "bash $(shquote "$out/.wake.sh") news")}]}],
     "PostToolUse": [{"matcher": "Bash", "hooks": [$hooks]}],
     "Stop": [{"hooks": [$hooks]}]
   }
@@ -3015,6 +3057,7 @@ cmd_wake() {
   if [ "$(cat "$out/.waker-$role" 2>/dev/null)" != "$$" ]; then return 0; fi     # already known, or replaced
   if supervisor_alive "$(cat "$out/.waiter-$role" 2>/dev/null || true)"; then return 0; fi
   rm -f "$out/.waker-$role"
+  lead_runs "$out" || return 0      # it is gone, and `restore` lets the next one know
   if [ "$rc" = 0 ]; then rm -f "$out/.open-$role"; text=$(show_result "$role" "$out" 2>&1) || true; fi
   printf '%s\n' "$text" | sed "s/$(printf '\033')\[[0-9;]*m//g" >&2
   return 2
@@ -4220,6 +4263,7 @@ cmd_version() {
 
 main() {
   set_prefix   # scope session names to the current repo (before any subcommand)
+  hear_news "${1:-}"
   case "${1:-}" in
     -h|--help|help) usage; exit 0 ;;
     version|--version) cmd_version; exit 0 ;;
