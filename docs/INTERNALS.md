@@ -12,6 +12,7 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [The map (experimental)](#the-map-experimental)
 - [Telling a hang from work](#telling-a-hang-from-work)
 - [Ending a run](#ending-a-run)
+- [Where a pane belongs](#where-a-pane-belongs)
 - [On Rex](#on-rex)
 - [On tmux](#on-tmux)
 - [The lead](#the-lead)
@@ -51,7 +52,8 @@ Names in `code font` below are functions.
 **One dispatch at a time.** A dispatch looks whether the pane and the files are free, and marks
 them as taken up to a second later. Two at once would both find them free: the second one then
 cleared away the files of the first, or two writers were at work together. So `one_dispatch` waits
-for its turn, with a link that names the process which has it. If that one is gone, the next goes on.
+for its turn, with a link that names the process which has it. `add`, `remove` and `restore` take the
+same turns, as they change `PANES.md`. If that one is gone, the next goes on.
 
 ## Files in `.agent-out`
 
@@ -80,7 +82,8 @@ Working files, for debugging only:
 | `.tree-<role>/`    | both        | the picture of the files from before the run; gone when there is a result |
 | `.changed-<role>`  | both        | all files that the run changed, with line counts (up to 2000), for the map |
 | `.checking-<role>` | both        | the check, while it runs                              |
-| `.dispatching`     | both        | a link that names the process of the dispatch under way |
+| `.dispatching`     | both        | a link that names the process which dispatches, or changes the team |
+| `.layout`          | both        | which panes [share a tab](#where-a-pane-belongs), a line per tab |
 | `.since-<role>`    | both        | when the current run began                            |
 | `.who-<role>`      | both        | CLI, model and effort of whoever took the task over; missing if nobody did |
 | `.switched-<role>` | both        | the lines about that for the result                   |
@@ -287,6 +290,22 @@ do not reach those: a worker reported as timed out could go on editing files. So
   `opencode run` is gone. `--standalone` gives a worker a server of its own (`opencode_own`).
 
 A process that starts and loses its parent between two looks of the watchdog can be missed.
+
+## Where a pane belongs
+
+The order is fixed: the lead, then the roles as in `PRIORITY`. `.layout` has a line for each tab, such
+as `coding impl`. The first one in a line has the left half of the tab, all others stand below each
+other in the right one.
+
+- **A new role** (`layout_add`) goes beside its neighbor in the order if that one's tab has only one
+  pane, or else into a tab of its own between the two. If both neighbors share a tab, it goes there,
+  between them: nothing else would keep the order. No other pane ever changes its tab.
+- **A closed pane** keeps its place in `.layout`. `place_for` finds the open pane next to that place,
+  or the tab, and `open_pane` splits it. The next dispatch does this, and `restore` for all of them.
+- **What is open** is asked each time (`team_load`), in one call. `PANES.md` only says which pane a
+  role had.
+- **Rex can split a pane, but not a whole tab.** If the lead returns to a tab where two workers stand
+  below each other, it gets half of the upper one, and then the lower one is moved below that again.
 
 ## On Rex
 
