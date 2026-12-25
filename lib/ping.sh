@@ -40,16 +40,14 @@ ping_end() {  # <folder with one folder per question>
   wait; rm -rf "$1"
 }
 
+# A CLI that is not installed is only named. That is no failure, as a launch takes the role's next
+# one instead, unless somebody asks for a role and none of its CLIs is there.
 cmd_ping() {
-  local roles="" r harness model tmp key pids="" rc=0 sec why name last=""
+  local roles="" r harness model tmp key pids="" rc=0 sec why name last="" asked=" "
   for r in "$@"; do
     r=$(role_id "$r"); is_role "$r" || die "ping [<role>...] — roles: $PRIORITY"
     roles="$roles $r"
   done
-  if [ -z "$roles" ]; then
-    for r in $PRIORITY; do if command -v "$(harness_for "$r")" >/dev/null 2>&1; then roles="$roles $r"; fi; done
-  fi
-  [ -n "$roles" ] || die "none of the CLIs is installed; run: $INVOKE install"
   # Hiding private files can mean adding a profile to a CLI's settings, and there is
   # nothing to hide here: a question changes nobody's settings.
   export ARKESTRA_PRIVATE=show
@@ -58,27 +56,34 @@ cmd_ping() {
   # shellcheck disable=SC2064
   trap "ping_end '${tmp:?}'" EXIT
   trap 'exit 130' INT; trap 'exit 143' TERM
-  for r in $roles; do
+  for r in ${roles:-$PRIORITY}; do
     harness=$(harness_for "$r"); model=$(conf_get "$r"); [ -n "$model" ] || model=$(default_for "$harness")
     chain_for "$r" "$harness" "$model" /nonexistent | sed "s/^/$r /"
   done > "$tmp/all"
   while read -r r harness EFFORT model <&3; do      # those with the same CLI and settings share an answer
     EFFORT="${EFFORT#-}"; key=$(printf '%s' "$harness $model $EFFORT" | tr -c 'a-zA-Z0-9' _)
     printf '%s\t%s\t%s\t%s\n' "$r" "$key" "$harness" "$model" >> "$tmp/list"
+    command -v "$harness" >/dev/null 2>&1 || continue
+    asked="$asked$r "
     [ ! -d "$tmp/$key" ] || continue
     mkdir "$tmp/$key"; ping_one "$tmp/$key" "$harness" "$model" 3<&- & pids="$pids $!"
   done 3< "$tmp/all"
+  [ -n "$roles" ] || [ "$asked" != " " ] || die "none of the CLIs is installed; run: $INVOKE install"
   while IFS="$(printf '\t')" read -r r key harness model; do
+    name=$(role_name "$r"); if [ "$r" = "$last" ]; then name="  or"; fi; last="$r"
+    if ! command -v "$harness" >/dev/null 2>&1; then
+      printf "  ${GRAY}–${NC} ${B}%-12s${NC}  ${GRAY}%s · %s  not installed${NC}\n" "$name" "$harness" "$model"; continue
+    fi
     # shellcheck disable=SC2086
     while [ ! -s "$tmp/$key/result" ] && kill -0 $pids 2>/dev/null; do sleep 0.2; done
     [ -s "$tmp/$key/result" ] || printf 'fail\n0\nit could not be asked\n' > "$tmp/$key/result"
     sec=$(sed -n 2p "$tmp/$key/result"); why=$(sed -n 3p "$tmp/$key/result" | clip 200)
-    name=$(role_name "$r"); if [ "$r" = "$last" ]; then name="  or"; fi; last="$r"
     if [ "$(head -n 1 "$tmp/$key/result")" = ok ]; then
       printf "  ${GREEN}✓${NC} ${B}%-12s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}  answered in %ss\n" "$name" "$harness" "$model" "$sec"
     else
       rc=1; printf "  ${RED}✗${NC} ${B}%-12s${NC}  ${CYAN}%s${NC} ${GRAY}· %s${NC}\n                  %s\n" "$name" "$harness" "$model" "$why"
     fi
   done < "$tmp/list"
+  for r in $roles; do case "$asked" in *" $r "*) : ;; *) rc=1 ;; esac; done
   return "$rc"
 }
