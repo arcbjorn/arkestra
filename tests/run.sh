@@ -107,8 +107,18 @@ sed -nE 's/^(not )?ok [0-9]+ (.*) in ([0-9]+)ms.*$/\3 \2/p' "$work/all" | sort -
   | awk '{ms=$1; sub(/^[0-9]+ /, ""); printf "  %5.1fs  %s\n", ms/1000, $0}'
 printf '\n%s passed (%s skipped), %s failed, in %ss\n' "$passed" "$skipped" "$failed" "$(( $(date +%s) - start ))"
 
-# A piece that crashed, or a filter that missed a test, must not look like success.
+# A piece that crashed, or a filter that missed a test, must not look like success. Neither must
+# a test that hangs while it is torn down: bats ends it without a word.
 if [ $((passed + failed)) -ne "$expected" ]; then
-  printf 'only %s of %s tests ran\n' "$((passed + failed))" "$expected"; exit 1
+  printf 'only %s of %s tests have a result. Without one:\n' "$((passed + failed))" "$expected"
+  for tap in "$work"/*.tap; do
+    piece="${tap%.tap}"; file=$(cat "$piece.file")
+    test_names "$file" | { if [ -f "$piece.filter" ]; then grep -E -- "$(cat "$piece.filter")"; else cat; fi; } \
+      | while IFS= read -r name; do
+          sed -nE 's/^(not )?ok [0-9]+ //p' "$tap" | awk -v n="$name" 'index($0, n)==1 {f=1} END {exit !f}' \
+            || printf '  %s: %s\n' "$(basename "$file" .bats)" "$name"
+        done
+  done
+  exit 1
 fi
 [ "$failed" -eq 0 ]
