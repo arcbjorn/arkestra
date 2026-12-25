@@ -511,6 +511,8 @@ are always stubs.
 `tests/run.sh` runs the files in parallel, and splits those that contain
 `# shards: N` into N pieces, because the end-to-end tests mostly wait. So:
 
+- **CI covers Linux only**, so the macOS half is `make ci` on a Mac before a push. There
+  `run.sh` puts the system's bash 3.2 first, even if a newer one is installed.
 - **A test must not rely on another one** having run before it.
 - **Wait for the thing itself** with `within <seconds> <command>`, not with a fixed
   `sleep`. A sleep is either too short on a busy machine or too long everywhere else.
