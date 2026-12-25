@@ -80,9 +80,10 @@ another team works where that branch is open.
 asks before it deletes [unsaved work](TEAMS.md#stopping-a-team).
 
 Without options, it considers the running teams of all repositories. If there are several, you
-choose one. **If only one team runs, it stops that team, whichever repository it belongs to.** Use
-`--current` to limit the command to the current repository. It also offers what teams have left
-behind that no longer run.
+choose one. If the only running team belongs to another repository, arkestra asks before it stops
+that team. Without a terminal, it stops nothing in this case, even with `--yes`. Use `--current` to
+limit the command to the current repository. `arkestra stop` also offers what teams have left behind
+that no longer run.
 
 | Option       | Effect                                                                              |
 |--------------|-------------------------------------------------------------------------------------|
