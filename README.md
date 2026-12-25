@@ -500,6 +500,17 @@ team to wherever it runs, and teams of both kinds can run at once. `sessions` an
 
 - **≤2 workers**: one window — orchestrator left, workers stacked right.
 - **>2 workers**: orchestrator + first worker in window 0, the rest 2-per-window.
+- **The order is always the same**: Orchestrator, Architect, Engineer, Implementer, Investigator,
+  Git Operator. A pane that was closed comes back to its place. One that is
+  [added](#changing-the-team-while-it-works) goes beside its neighbor if there is room, or else
+  into a tab of its own between the two. The panes that are there never move for it.
+
+  ```
+  at launch             Orchestrator + Architect | Engineer + Implementer | Git Operator
+  Engineer closed       Orchestrator + Architect | Implementer | Git Operator
+  its next task         Orchestrator + Architect | Engineer + Implementer | Git Operator
+  Investigator added    Orchestrator + Architect | Engineer + Implementer | Investigator + Git Operator
+  ```
 - Tabs are named after who is in them, as in `Engineer + Implementer`.
 - Every pane has its role, its CLI and the team's folder on top, as in
   `Architect · Codex · ~/projects/app`; the lead's is called `Arkestra Orchestrator`. In tmux
