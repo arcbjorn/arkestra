@@ -651,6 +651,55 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
 }
 
 # ---------------------------------------------------------------------------
+# a team that changes, and panes that were closed
+# ---------------------------------------------------------------------------
+
+T() { command tmux -L "$TMUX_SOCK" "$@"; }
+# tabs — what is really there: "Orchestrator + Architect | Engineer", from left to right and
+# from top to bottom
+tabs() {
+  T list-panes -s -t "=$SESSION_UNDER_TEST" -F '#{window_index} #{pane_left} #{pane_top} #{@arkestra_name}' \
+    | sort -n -k1,1 -k2,2 -k3,3 | sed -e 's/ · .*//' -e 's/Arkestra //' \
+    | awk '{ w = $1; $1 = $2 = $3 = ""; sub(/^ +/, ""); printf "%s%s", (NR == 1 ? "" : w == last ? " + " : " | "), $0; last = w } END { print "" }'
+}
+tab_names() { T list-windows -t "=$SESSION_UNDER_TEST" -F '#{window_name}' | tr '\n' '|'; }
+close_pane() { local r; for r in "$@"; do T kill-pane -t "$(pane_of "$r")"; done; }
+lead_pane() { sed -n 's/^pane=//p' "$REPO/.agent-out/.lead"; }
+ALL="Orchestrator + Architect | Engineer + Implementer | Investigator + Git Operator"
+# stub_lead <what> — a stand-in for Claude that writes down how it was started
+stub_lead() { stub_cli claude "printf '%s\n' \"\$*\" | tr '\n' ' ' >> '$FAKE_HOME/lead.log'; echo >> '$FAKE_HOME/lead.log'; $1"; }
+lead_start() { tail -n 1 "$FAKE_HOME/lead.log"; }
+starts() { [ "$(grep -c . "$FAKE_HOME/lead.log")" = "$1" ]; }
+
+@test "a closed pane comes back in its place with the next task" {
+  stub_lead 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: made it"'
+  launch_team "arch coding impl logs git"
+  [ "$(tabs)" = "$ALL" ] || { tabs; false; }
+  close_pane coding
+  run ark_in_repo status
+  [[ "$output" == *"Engineer "*"closed"*"Implementer "*"idle"*"arkestra restore"* ]] || { echo "$output"; false; }
+  local active; active=$(T display -p -t "=$SESSION_UNDER_TEST:" '#{window_index}')
+  run ark_in_repo dispatch --wait coding "task"
+  [[ "$status" -eq 0 && "$output" == *"Engineer done"*"made it"* ]] || { echo "$output"; false; }
+  [ "$(tabs)" = "$ALL" ] || { tabs; false; }
+  [ "$(T display -p -t "=$SESSION_UNDER_TEST:" '#{window_index}')" = "$active" ]      # nobody is taken elsewhere
+  run ark_in_repo status
+  [[ "$output" != *closed* ]] || { echo "$output"; false; }
+}
+
+@test "without room beside its neighbor a pane gets a tab of its own" {
+  stub_lead 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: made it"'
+  launch_team "arch coding impl git"
+  close_pane coding
+  T resize-window -t "$(T display -p -t "$(pane_of impl)" '#{window_id}')" -x 2 -y 2
+  run ark_in_repo dispatch --wait coding "task"
+  [[ "$status" -eq 0 && "$output" == *"made it"* ]] || { echo "$output"; false; }
+  [ "$(tabs)" = "Orchestrator + Architect | Engineer | Implementer | Git Operator" ] || { tabs; false; }
+}
+
+# ---------------------------------------------------------------------------
 # watchdog: hang detection and pane recovery
 # ---------------------------------------------------------------------------
 #
