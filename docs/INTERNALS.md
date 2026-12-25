@@ -285,7 +285,12 @@ the runs leave anyway. `project.bats` checks the first two. To drop it, delete `
 
 ## Telling a hang from work
 
-`limits` decides how long a run may be silent, `hang_verdict` whether it is over:
+Each half has a watchdog (`rex_supervise`, `tmux_supervise`) that looks at the pane every few
+seconds. It only says what it saw. `watch_judge` decides what follows from that: go on, end the run,
+or tell somebody that it waits at a prompt. That is the same for both, and needs no pane, so
+`watch.bats` goes through the cases with a clock of its own.
+
+`limits` says how long a run may be silent, `hang_verdict` whether that is over:
 
 | the worker                                        | limit                        |
 |---------------------------------------------------|------------------------------|
