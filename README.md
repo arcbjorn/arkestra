@@ -471,12 +471,14 @@ arkestra version                     # the commit it is at
 tmux; `--all` means all of those. `arkestra stop --current` stops the only team of the
 current repo, and nothing if more than one matches. With a team go its worktree and
 branch, if it had its own, and its `.agent-out`, unless `--keep-out` is set. Those of
-other teams stay. A lead can only use `stop --current`, so that it does not end its own
+other teams stay. What teams have left that no longer run is offered as well. A lead can only use `stop --current`, so that it does not end its own
 team while trying to repair it.
 
-**Stopping never silently discards agent work.** If a worktree has uncommitted files, or a branch
-commits that exist nowhere else, arkestra shows what is at risk and asks. With no terminal to
-ask (a script, a hook, CI) it keeps the work and says so. `--yes` deletes it without asking.
+**Stopping never silently discards agent work.** That is: files that are not committed, commits that
+are on no other branch and no remote, and files that git ignores, except what an install or a build
+makes again (`node_modules`, `dist`) and what is the same in your main folder. Arkestra shows them and
+[asks](#where-a-team-works). With no terminal to ask (a script, a hook, CI) it keeps the work and says
+so. `--yes` deletes it without asking.
 
 ## Results
 
