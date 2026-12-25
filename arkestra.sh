@@ -1782,6 +1782,39 @@ bring_along() {
   rm -f "$list"
 }
 
+# go_to_team <command> — status, log, add and so on are about the team of the folder they run in.
+# In one without a team they are about the one that has a worktree of its own in this repository.
+# Not for a lead: it only ever means its own team.
+go_to_team() {
+  local top d some="" up="" pick opts="" n
+  case "$1" in status|log|wait|dispatch|model|map|add|remove|restore|merge) : ;; *) return 0 ;; esac
+  if in_lead; then return 0; fi
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+  [ ! -s "$top/.agent-out/PANES.md" ] || return 0
+  while IFS= read -r d; do
+    [ -s "$d/.agent-out/PANES.md" ] || continue
+    some=$(printf '%s\n%s' "$some" "$d")
+    if [ -n "$(team_in "$d")" ]; then up=$(printf '%s\n%s' "$up" "$d"); opts=$(printf '%s\n%s' "$opts" ".worktrees/${d##*/}")
+    else opts=$(printf '%s\n%s' "$opts" ".worktrees/${d##*/}  (not running)"); fi
+  done <<EOF
+$(own_trees "$top")
+EOF
+  some="${some#?}" up="${up#?}" opts="${opts#?}"
+  [ -n "$some" ] || return 0
+  # what is left of a team that was stopped does not get in the way of one that runs
+  if [ "$1" != restore ] && [ "$(printf '%s\n' "$up" | grep -c .)" = 1 ]; then some="$up"; fi
+  n=$(printf '%s\n' "$some" | grep -c .)
+  if [ "$n" -gt 1 ]; then
+    can_ask || die "$n teams have a worktree of their own here. Go to the folder of the one you mean: $(printf '%s\n' "$opts" | awk '{printf "%s%s", s, $1; s=", "}')"
+    pick=$(ui_choose "which team?" "$opts"); pick="${pick%% *}"
+    [ -n "$pick" ] || die "no team chosen"
+    some=$(printf '%s\n' "$some" | grep "/$pick\$" || true)
+    [ -d "$some" ] || die "there is no team in '$pick'"
+  fi
+  cd "$some" || return 0
+  printf "  ${GRAY}the team in %s:${NC}\n" ".worktrees/${some##*/}" >&2
+}
+
 # =====================================================================
 # style_session — modern status bar + pane borders for the arkestra session.
 # Uses omarchy terminal palette slots (colour1..8) so it tracks the theme.
@@ -4995,6 +5028,7 @@ cmd_version() {
 
 main() {
   set_prefix   # scope session names to the current repo (before any subcommand)
+  go_to_team "${1:-}"
   hear_news "${1:-}"
   case "${1:-}" in
     -h|--help|help) usage; exit 0 ;;
