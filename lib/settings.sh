@@ -116,10 +116,9 @@ default_harness() {
   echo "${h:-claude}"      # a copy of the script alone has no such file
 }
 
-# ---- resolve a role's harness: agents.conf > defaults.conf (OVH_<role> is for the tests) ----
+# ---- resolve a role's harness: agents.conf > defaults.conf ----
 harness_for() {
   local role="$1" h
-  eval "h=\${OVH_$role:-}"; [ -n "$h" ] && { echo "$h"; return; }
   h=$(conf_harness "$role"); [ -n "$h" ] && { echo "$h"; return; }
   default_harness "$role"
 }
