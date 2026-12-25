@@ -621,12 +621,16 @@ either into the short one. A command that takes a role runs it through `role_id`
 | `integration.bats` | whole runs on a real tmux server                                   |
 | `rex.bats`         | whole runs on a real Rex server                                    |
 | `map.bats`         | the experimental map: states, plans, pictures; `arrows.jq` follows the arrows in made-up plans |
-| `project.bats`     | portability, docs that match the code, the commit hook             |
+| `team.bats`        | `PANES.md`: its one reader and its one writer                      |
+| `watch.bats`       | does a worker work, hang, or wait at a prompt? Without panes, with a clock of its own |
+| `refusals.bats`    | what arkestra refuses to do, and that nothing has changed then     |
+| `project.bats`     | portability, docs that match the code, the commit hook, the parts in `lib/` |
 
-Git, tmux and Rex are the real ones, because the mistakes that matter are invisible with
-stand-ins: a pane ID that must reach `PANES.md`, quoting on the way into a pane, an exit
-code on its way out. The servers are private, on sockets of their own. The agent CLIs
-are always stubs.
+Whole runs use the real git, tmux and Rex, because some mistakes are invisible with stand-ins:
+a pane ID that must reach `PANES.md`, quoting on the way into a pane, an exit code on its way
+out. The servers are private, on sockets of their own. The agent CLIs are always stubs. What can
+be decided without a pane is tested without one, as that takes no time: every case then gets a
+test, and the whole runs only have to show that the parts fit together.
 
 `tests/run.sh` runs the files in parallel, and splits those that contain
 `# shards: N` into N pieces, because the end-to-end tests mostly wait. So:
