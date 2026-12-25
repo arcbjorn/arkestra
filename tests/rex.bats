@@ -275,6 +275,70 @@ starts() { [ "$(grep -c . "$FAKE_HOME/lead.log")" = "$1" ]; }
   [ "$(tabs)" = "$ALL" ] || { tabs; false; }
   [ "$(tab_names)" = "Orchestrator + Architect|Engineer + Implementer|Investigator + Git Operator" ] || { tab_names; false; }
 }
+
+@test "restore opens again whatever was closed, and the lead goes on" {
+  stub_lead 'exec sleep 600'
+  stub_worker 'sleep 600'
+  launch_team "arch coding impl logs git"; within 10 starts 1
+  had_conversation "$WS" abc-1
+  local impl; impl=$(pane_of impl)
+  ark dispatch coding "task"
+  within 10 test -s "$WS/.agent-out/.procs-coding"
+  close_pane arch coding logs git; lab block close -s "$(team)" "$(lead_pane)"
+  [ "$(tabs)" = Implementer ] || { tabs; false; }
+  run ark restore
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(tabs)" = "$ALL" ] || { tabs; echo "$output"; false; }
+  [ "$(tab_names)" = "Orchestrator + Architect|Engineer + Implementer|Investigator + Git Operator" ] || { tab_names; false; }
+  [ "$(pane_of impl)" = "$impl" ]
+  within 10 starts 2
+  [[ "$(lead_start)" == *"--resume abc-1 "*"the Engineer (finished)"* ]] || { lead_start; false; }
+  run ark wait coding
+  [[ "$status" -ne 0 && "$output" == *CLOSED* ]] || { echo "$output"; false; }
+  run ark restore
+  [[ "$output" == *"nothing was closed"* ]] || { echo "$output"; false; }
+}
+
+@test "a lead that has quit starts again in its own pane" {
+  stub_lead "[ \"\$(grep -c . '$FAKE_HOME/lead.log')\" = 1 ] || exec sleep 600"
+  launch_team "coding impl"
+  within 10 test ! -e "$WS/.agent-out/.lead-up"
+  local pane; pane=$(lead_pane)
+  within 5 eval 'lab capture -s "$(team)" -b "$pane" | grep -q "The orchestrator has ended"'
+  run ark restore
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  within 10 starts 2
+  [ "$(lead_pane)" = "$pane" ]
+  # and in its own half, if the pane is gone: two workers stand below each other beside it
+  lab block close -s "$(team)" "$pane"
+  ark restore
+  within 10 starts 3
+  [ "$(tabs)" = "Orchestrator + Engineer + Implementer" ] || { tabs; false; }
+  lab window ls -s "$(team)" --json | jq -e --arg p "$(lead_pane)" '.windows[0].layers[0].layout.split | .direction == "horizontal" and .before.block_id == $p'
+}
+
+@test "the whole team comes back when nothing is left of it" {
+  stub_lead 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: made it"'
+  launch_team "arch impl git"; within 10 starts 1
+  had_conversation "$WS" abc-1
+  ark dispatch --wait impl "the first task"
+  local old; old=$(team); lab kill "$old"
+  run ark status
+  [[ "$output" == *"not running any more"*"arkestra restore"* ]] || { echo "$output"; false; }
+  run ark restore
+  [[ "$status" -eq 0 && "$output" == *"the team is back"* ]] || { echo "$output"; false; }
+  [ "$(team)" != "$old" ]
+  [ "$(tabs)" = "Orchestrator + Architect | Implementer + Git Operator" ] || { tabs; false; }
+  within 10 starts 2
+  [[ "$(lead_start)" == *"--resume abc-1"* ]] || { lead_start; false; }
+  run ark log
+  [[ "$output" == *"the first task"*"made it"* ]] || { echo "$output"; false; }
+  run ark dispatch --wait impl "the second task"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ark stop --current
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
 }
 
 @test "when the session is gone, dispatch fails and keeps the last result" {
