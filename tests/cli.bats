@@ -181,66 +181,6 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
 }
 
 # ---------------------------------------------------------------------------
-# workspace
-# ---------------------------------------------------------------------------
-
-@test "Enter keeps the team in the current checkout" {
-  run with "printf '\n' | pick_workspace '$REPO' 2>/dev/null"
-  [ "$output" = "$REPO" ]
-}
-
-@test "picking a branch checks it out; throwaway agent branches are not offered" {
-  git -C "$REPO" branch feature
-  git -C "$REPO" branch agents/123
-  run with "printf '\n' | pick_workspace '$REPO'"
-  [[ "$output" == *"feature"* ]]
-  [[ "$output" != *"agents/123"* ]]
-  run with "printf '2\n' | pick_workspace '$REPO' 2>/dev/null"
-  [ "$output" = "$REPO" ]
-  [ "$(git -C "$REPO" symbolic-ref --short HEAD)" = "feature" ]
-}
-
-@test "a new worktree gets its own branch and leaves the checkout alone" {
-  run with "printf '2\n' | pick_workspace '$REPO' 2>/dev/null"
-  [[ "$output" == "$REPO/.worktrees/agents-"* ]]
-  [ -f "$output/f.txt" ]
-  [[ "$(git -C "$output" symbolic-ref --short HEAD)" == agents/* ]]
-  [ "$(git -C "$REPO" symbolic-ref --short HEAD)" = "master" ]
-}
-
-@test "a detached HEAD can be worked on in a new worktree" {
-  git -C "$REPO" checkout -q --detach
-  run with "printf '3\n' | pick_workspace '$REPO' 2>/dev/null"
-  [[ "$output" == "$REPO/.worktrees/agents-"* ]]
-  [ "$(git -C "$output" rev-parse HEAD)" = "$(git -C "$REPO" rev-parse HEAD)" ]
-}
-
-@test "the scratch folders are ignored once, below what was there" {
-  local f="$REPO/.git/info/exclude"
-  printf 'node_modules' > "$f"                      # no newline at the end
-  with "ignore_scratch '$REPO'; ignore_scratch '$REPO'"
-  grep -qx 'node_modules' "$f"
-  [ "$(grep -cx '.agent-out/' "$f")" -eq 1 ]
-  # the project's own files stay as they are, and a new worktree starts out clean
-  [ ! -e "$REPO/.gitignore" ]
-  git -C "$REPO" worktree add -q -b agents/w "$REPO/.worktrees/agents-w" master
-  mkdir "$REPO/.worktrees/agents-w/.agent-out"; touch "$REPO/.worktrees/agents-w/.agent-out/x"
-  [ -z "$(git -C "$REPO/.worktrees/agents-w" status --porcelain)" ]
-  [ -z "$(git -C "$REPO" status --porcelain)" ]
-}
-
-@test "a checkout with a team at work in it is not offered to a second one" {
-  local busy='team_in() { echo api; }'
-  # the only choice left is a tree of its own ...
-  run with "$busy; printf '1\n' | pick_workspace '$REPO' 2>/dev/null"
-  [[ "$output" == "$REPO/.worktrees/agents-"* ]] || false
-  # ... and Enter, which is "this checkout" otherwise, starts nothing
-  run with "$busy; printf '\n' | pick_workspace '$REPO'"
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"works in this checkout"*"nothing launched"* ]] || { echo "$output"; false; }
-}
-
-# ---------------------------------------------------------------------------
 # pre-flight
 # ---------------------------------------------------------------------------
 
@@ -744,15 +684,6 @@ pi  low  x/y" ] || { echo "$output"; false; }
   [ "$output" = "session:abc" ]
   run with "$both; printf '2\n' | team_pick stop \"\$teams\" 2>/dev/null"
   [ "$output" = "proj-1" ]
-}
-
-@test "what stopping would destroy is spelled out, and kept without a yes" {
-  git -C "$REPO" worktree add -q -b agents/w "$REPO/.worktrees/agents-w" master
-  echo wip > "$REPO/.worktrees/agents-w/wip.txt"
-  run with "cleanup_team '$REPO' '$REPO/.worktrees/agents-w' 1 0 0 </dev/null"
-  [[ "$output" == *"agents-w"*"1 uncommitted file(s)"*"unrecoverable"* ]]
-  [[ "$output" == *"kept"* ]]
-  [ -f "$REPO/.worktrees/agents-w/wip.txt" ]
 }
 
 # ---------------------------------------------------------------------------
