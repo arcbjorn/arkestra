@@ -237,6 +237,30 @@ arkestra model git pi <model>           # switch harness + model
 The orchestrator is not touched, and its conversation goes on. `set` saves a default for future
 launches; `model` changes the team that is running, and is not saved.
 
+### Changing the team while it works
+
+```bash
+arkestra add arch                       # the Architect joins; or its closed pane is opened again
+arkestra remove git                     # the Git Operator leaves, unless it has a task right now
+arkestra restore                        # open again all that was closed, the orchestrator too
+```
+
+Run them in any terminal in the project's folder, also in one of the team's own panes. Or ask the
+orchestrator: "bring in the Architect". It does so only if you ask. What you change yourself it
+hears with your next message, or from the next arkestra command that it runs.
+
+**You closed a worker's pane?** Its next task opens it again, or `restore` does. If it was at work,
+that task counts as failed (`CLOSED`): its changes stay, but it has to be given again.
+
+**You closed the orchestrator's pane, or it quit?** The workers go on. `arkestra restore` starts it
+again with its conversation, and it gets the results that came in meanwhile. If there is no
+conversation yet, it starts with an empty one.
+
+**Everything is gone**, because you closed the last pane or restarted the computer? `arkestra restore`
+builds the same team again. Only after `arkestra stop` there is nothing left to restore.
+
+Each pane has [its place](#layout--navigation), and comes back to it.
+
 ## How it works
 
 How one task flows:
@@ -379,6 +403,9 @@ arkestra set <role> default          # back to the defaults (or: set all default
 arkestra set <role> --effort low     # how hard it thinks: low, medium, high, xhigh, default
 arkestra set <role> --fallback <cli> <model>   # who takes over if its CLI cannot work
 arkestra model [role] [[harness] model]   # hot-swap a LIVE worker's model
+arkestra add <role>...               # put a role on the running team, or open its pane again
+arkestra remove <role>...            # take a role off the running team
+arkestra restore                     # open again all that was closed, with the orchestrator
 arkestra dispatch <role> "<task>"    # (the orchestrator uses this)
     --wait                            #   and wait for the result
     --check "npm test"                #   run this afterwards; it must succeed
