@@ -258,7 +258,6 @@ main() {
   [ -n "$want" ] || { want="$PRIORITY"; ANY_TEAM=1; }      # an idle worker costs nothing
 
   local roles; roles=$(order_roles $want)
-  [ -n "$roles" ] || die "no valid roles"
 
   # Validate an EXPLICIT --orch before anything prompts. resolve_session asks for
   # a team name, and making someone answer that only to be told their --orch was
