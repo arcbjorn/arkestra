@@ -676,6 +676,18 @@ pi  low  x/y" ] || { echo "$output"; false; }
   [ "$output" = $'team\nmine' ]
 }
 
+@test "a team is of this project only if its folder says so" {
+  local field='team_field() { printf "%s\n" "$ROOT"; }'
+  git -C "$REPO" worktree add -q "$HOME/tree"
+  export ROOT
+  ROOT="$REPO";      run with "$field; team_here x '$REPO'";      [ "$status" -eq 0 ]
+  ROOT="$REPO";      run with "$field; team_here x '$HOME/tree'"; [ "$status" -eq 0 ]
+  ROOT="$HOME/tree"; run with "$field; team_here x '$REPO'";      [ "$status" -eq 0 ]
+  ROOT="";           run with "$field; team_here x '$REPO'";      [ "$status" -eq 1 ]
+  ROOT=/gone/away;   run with "$field; team_here x '$REPO'";      [ "$status" -eq 1 ]
+  ROOT="$REPO";      run with "$field; team_here x ''";           [ "$status" -eq 1 ]
+}
+
 @test "a Rex team and a tmux session of the same name are told apart" {
   local both='list_sessions() { echo proj-1; }; rex_label() { echo proj-1; }; rex_team_field() { echo /w; }
     tmux() { case "$1" in list-windows) echo w0 ;; *) echo 1 ;; esac; }
