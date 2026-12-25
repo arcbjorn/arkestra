@@ -656,11 +656,14 @@ pi  low  x/y" ] || { echo "$output"; false; }
 @test "the lead's hooks survive any folder name" {
   local dir="$FAKE_HOME/it's a \"test\" \\ \$HOME/.agent-out"
   mkdir -p "$dir"
-  with "$(printf 'lead_settings "impl logs" %q' "$dir")"
-  [ "$(jq -r '.hooks.Stop[0].hooks | length' "$dir/lead.json")" = 2 ]
+  with "$(printf 'lead_settings %q' "$dir")"
+  [ "$(jq -r '.hooks.Stop[0].hooks | length' "$dir/lead.json")" = 5 ]      # any role can join later
   lead_hook "${dir%/.agent-out}" SessionStart
   [ -f "$dir/.wakes" ]
-  lead_hook "${dir%/.agent-out}" Stop 1
+  lead_hook "${dir%/.agent-out}" Stop logs
+  [ ! -s "$dir/.lead-session" ]
+  had_conversation "${dir%/.agent-out}" abc-1
+  [ "$(with "json_field session_id < $(printf %q "$dir")/.lead-session")" = abc-1 ]
 }
 
 @test "a broken team is something a lead reports, and a person restarts" {
