@@ -607,6 +607,9 @@ make test-one F=registry     # only the files or tests whose name matches
 make install-hooks           # check commits before they are made
 ```
 
+**Run `make ci` on a Mac before you push.** CI itself has only Linux with bash 5; what can break with
+the bash 3.2 of macOS shows up only there.
+
 The tests need `bats` and `shellcheck`; those for tmux, Rex or `jq` are skipped where these are
 missing. They call no model and never touch your own
 sessions, repos or settings. How they are built, and how to add an agent CLI (one
