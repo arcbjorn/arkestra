@@ -1456,6 +1456,50 @@ bash '$ARKESTRA' stop --current >> '$FAKE_HOME/stop.log' 2>&1; sleep 600"
   [ ! -d "$b" ]
 }
 
+# answer <number> <command...> — run an arkestra command as in a terminal, with that answer
+answer() {
+  local a="$1"; shift
+  ( let_go_of_bats; cd "$REPO" && env PATH="$PATH" HOME="$HOME" bash -c "source '$ARKESTRA'; HAS_GUM=0; can_ask() { true; }; $* < <(printf '$a')" )
+}
+
+@test "stop asks before it ends a team, so the team can go on" {
+  stub_cli claude 'exec sleep 600'
+  stub_worker 'echo made > made.txt; git add made.txt; git commit -qm "feat: make it"; echo "SUMMARY: made it"'
+  run bash -c "cd '$REPO' && source '$ARKESTRA' && new_tree '$REPO' login 2>/dev/null"
+  local ws="$REPO/.worktrees/login"
+  launch_team "git" "$ws"
+  # everything from the main checkout
+  run ark_in_repo dispatch --wait git "commit it"
+  [[ "$status" -eq 0 && "$output" == *"the team in .worktrees/login"*"made it"* ]] || { echo "$output"; false; }
+
+  run answer '4\n' cmd_stop
+  [[ "$output" == *"1 commit on agents/login"*"feat: make it"*"cancel, the team goes on"*"nothing has changed"* ]] || { echo "$output"; false; }
+  live "$SESSION_UNDER_TEST"
+  run answer '1\n' cmd_stop
+  [[ "$output" == *"stopped"*"merged 1 commit of agents/login into master"*"removed .worktrees/login"* ]] || { echo "$output"; false; }
+  refute live "$SESSION_UNDER_TEST"
+  [ -f "$REPO/made.txt" ]; [ ! -e "$ws" ]
+}
+
+@test "a team that was kept at the end goes on after restore, from the main checkout" {
+  stub_lead 'exec sleep 600'
+  stub_worker 'echo wip > wip.txt; echo "SUMMARY: half of it"'
+  run bash -c "cd '$REPO' && source '$ARKESTRA' && new_tree '$REPO' login 2>/dev/null"
+  local ws="$REPO/.worktrees/login"
+  launch_team "impl" "$ws"
+  run ark_in_repo dispatch --wait impl "task"
+  run ark_in_repo stop
+  [[ "$output" == *"1 file not committed: wip.txt"*"kept .worktrees/login"* ]] || { echo "$output"; false; }
+  refute live "$SESSION_UNDER_TEST"
+  run ark_in_repo restore
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  live "$SESSION_UNDER_TEST"
+  # with all that it did before
+  run ark_in_repo log
+  [[ "$output" == *"Implementer"*"half of it"* ]] || { echo "$output"; false; }
+  grep -q "on the branch agents/login" "$ws/.agent-out/ORCHESTRATOR.md"
+}
+
 @test "a second team is told that the checkout is taken" {
   stub_cli claude 'exec sleep 600'
   stub_worker 'exit 0'
