@@ -114,8 +114,8 @@ In this form, name both the CLI and the model.
 ### ping
 
 `arkestra ping [<role>...]` sends a one-word task to every role and its fallbacks, to test their
-logins and models. Without arguments, it skips roles whose own CLI is not installed. Its exit code
-is 1 if one of them does not answer.
+logins and models. CLIs that are not installed are listed, but not tested. The exit code is 1 if a
+CLI does not answer, or if none of the CLIs of a role that you name is installed.
 
 ### install, uninstall, version, help
 
