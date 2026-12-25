@@ -141,11 +141,10 @@ SWITCHED=""    # why the first of them is not the one the pane stands for
 CHECK=""       # a command that must succeed after the run, for this dispatch
 WAITS=""       # `dispatch --wait`: the result is waited for right away
 DISPATCHED=0   # ... and this is its exit code
-# restart_hint — what to do about a team that is broken. "Restart it", said to a lead,
-# makes it stop its own team, and itself with it.
+# restart_hint — what to do about a team whose session is gone. Not a job for its lead.
 restart_hint() {
-  if in_lead; then printf 'tell the user that the team has to be restarted; do not do it yourself, it would end you too'
-  else printf 'restart the team (%s stop, then %s)' "$INVOKE" "$INVOKE"; fi
+  if in_lead; then printf 'tell the user, who can bring it back with: %s restore' "$INVOKE"
+  else printf 'bring it back with: %s restore' "$INVOKE"; fi
 }
 
 # ---- UI primitives (clean minimal; gum where available, ANSI fallback) ----
@@ -490,6 +489,9 @@ OTHER COMMANDS:
                                          swap a LIVE worker's model (the next task
                                          uses it; the orchestrator keeps its context).
                                          Asks for what you leave out.
+  @ restore                   open again what was closed, each pane in its place, and the
+                                         orchestrator with its conversation. Also brings
+                                         back the whole team, e.g. after a restart.
   @ status                    what every worker does now, or how it ended
   @ log [<number>]            every task so far and what came of it; one in full
   @ ping [<role>...]          ask every role for one word, and its fallbacks: do login
@@ -1600,8 +1602,10 @@ pick_workspace() {
   # to the second team's workers, and picking a branch would switch it under a team at work.
   local busy pick; busy=$(team_in "$repo")
   if [ -n "$busy" ]; then
-    printf "  ${YELLOW}!${NC} team ${B}%s${NC} works in this checkout, so this one needs a tree of its own\n" "$busy" >&2
+    printf "  ${YELLOW}!${NC} team ${B}%s${NC} works in this checkout, so this one needs a tree of its own\n    ${DIM}(if something of it was closed: %s restore)${NC}\n" "$busy" "$INVOKE" >&2
     opts="+ new worktree off $label"
+  elif [ -s "$repo/.agent-out/PANES.md" ]; then
+    printf "  ${YELLOW}!${NC} the last team here has left its files. To go on with it instead: ${B}%s restore${NC}\n" "$INVOKE" >&2
   fi
   pick=$(ui_choose "where should the team work?" "$opts")
   [ -n "$pick" ] || [ -z "$busy" ] || die "no worktree picked — nothing launched ($INVOKE stop ends '$busy')"
@@ -2145,7 +2149,7 @@ supervisor_alive() {
   local args
   [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
   args=$(ps -o args= -p "$1" 2>/dev/null) || return 0      # cannot tell: believe it
-  case "$args" in ""|*dispatch*|*wait*|*wake*) return 0 ;; *) return 1 ;; esac
+  case "$args" in ""|*dispatch*|*wait*|*wake*|*" restore"*|*" add "*|*" remove "*) return 0 ;; *) return 1 ;; esac
 }
 
 # rex_wait <role> <out> — block until .done exists. Returns 75 instead if the
@@ -2639,7 +2643,7 @@ one_dispatch() {
       [ "$(readlink "$lock" 2>/dev/null || true)" != "$pid" ] || rm -f "$lock"
       continue
     fi
-    i=$((i+1)); [ "$i" -le 300 ] || die "another dispatch has not finished for a minute — nothing dispatched; try again"
+    i=$((i+1)); [ "$i" -le 300 ] || die "another command has been changing this team for a minute — nothing done; try again"
     sleep 0.2
   done
   LOCK="$lock"; trap next_dispatch EXIT
@@ -3873,6 +3877,159 @@ reopen() {
 }
 
 # =====================================================================
+# `arkestra add`, `remove`, `restore` — change a team while it works, or bring back what was
+# closed. The lead keeps its context: it is told what has changed (tell_lead).
+# =====================================================================
+team_out() {
+  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
+  [ -s "$repo/.agent-out/PANES.md" ] || die "there is no team here. Go to the folder that stands on top of its panes; all teams: $INVOKE sessions"
+  printf '%s' "$repo/.agent-out"
+}
+# own_pane — the pane this command runs in
+own_pane() {
+  if [ "$MUX" = rex ]; then printf '%s' "${REX_BLOCK:-${ARKESTRA_BLOCK:-}}"
+  elif [ -n "${TMUX:-}" ]; then printf '%s' "${TMUX_PANE:-}"; fi
+}
+
+cmd_restore() {
+  local out r back="" missing="" lead say
+  [ "$#" -eq 0 ] || die "restore — brings back every pane that was closed, and the orchestrator. It takes no names"
+  out=$(team_out) || exit $?
+  one_dispatch "$out"
+  if ! team_load "$out"; then restore_team "$out"; return; fi
+  for r in $(team_roles "$out"); do is_open "$r" "$out" || missing="$missing $r"; done
+  for r in $missing; do
+    team_load "$out" || true
+    reopen "$r" "$out" || die "could not open a pane for the $(role_name "$r")"
+    back="$back${back:+, }the $(role_name "$r")"
+  done
+  team_load "$out" || true
+  lead=$(lead_state "$out")
+  [ -z "$back" ] || ui_ok "back: $back"
+  if [ "$lead" = up ]; then
+    [ -n "$back" ] || ui_ok "nothing was closed: the whole team is there"
+  else
+    lead_again "$out"; say="$SAY"
+    lead_reopen "$out" "$lead"
+    [ -z "$say" ] || printf "    ${DIM}%s${NC}\n" "$say" >&2
+  fi
+  layout_of "$out" | layout_show
+  [ -z "$LEAD_HERE" ] || { next_dispatch; exec bash "$out/.orch.sh"; }
+}
+# lead_state <out> — up, ended (its pane is still there) or closed. Call team_load first.
+lead_state() {
+  if ! is_open lead "$1"; then echo closed; elif lead_runs "$1"; then echo up; else echo ended; fi
+}
+
+# lead_again <out> — write what the lead's pane has to run so that it goes on where it was, and
+# say in SAY what the user should know about that. The tasks whose results never reached it
+# are named in its first message, as only a lead that has said something is told of results.
+SAY=""
+lead_again() {
+  local out="$1" id r open="" words="" n; SAY=""
+  ORCH=$(lead_field "$out" cli)
+  [ -n "$ORCH" ] || { ORCH=claude; [ ! -f "$out/ORCHESTRATOR-CODEX.md" ] || ORCH=codex; }
+  command -v "$ORCH" >/dev/null 2>&1 || die "$ORCH (orchestrator) is required"
+  id=$(lead_conversation "$out")
+  [ -n "$(lead_field "$out" team)" ] || lead_note "$out" team "$(date +%s)"      # a team from before there was a .lead
+  team_brief "$out"; lead_settings "$out"
+  for r in $(team_roles "$out"); do
+    [ -f "$out/.open-$r" ] || continue
+    open="$open${open:+, }the $(role_name "$r") ($([ -f "$out/$r.done" ] && echo finished || echo "at work"))"
+    rm -f "${out:?}/.waker-$r" "${out:?}/.waiter-$r"
+    if [ "$ORCH" = claude ] && [ -f "$out/.wakes" ]; then : > "$out/.wake-$r"; fi
+  done
+  if [ -n "$open" ]; then
+    words="This is arkestra, not the user: your pane was closed, and you are back. You have not got the results of these workers yet: $open."
+    if [ "$ORCH" = claude ] && [ -f "$out/.wakes" ]; then words="$words They come to you by themselves: end your turn now, do not wait."
+    else words="$words Get them with: $INVOKE wait --any"; fi
+  fi
+  if [ -n "$id" ]; then SAY="It goes on with its conversation."
+  else
+    n=$(last_run "$out")
+    SAY="It starts with an empty conversation, as there is none to go on with."
+    if [ "$n" -gt "$(cat "$out/.log-before" 2>/dev/null || echo 0)" ]; then
+      echo "You take over a team that was at work before you. What it did so far: $INVOKE log" >> "$out/.news"
+    fi
+  fi
+  if [ -n "$id" ]; then lead_script "$out" "$(lead_command "$out" "$id" "$words")" "$(lead_command "$out" "" "$words")"
+  else lead_script "$out" "$(lead_command "$out" "" "$words")"; fi
+}
+
+# lead_reopen <out> <state> — run that: in a new pane in the lead's place, or in the one it
+# has if only the CLI has ended. If this is that pane, LEAD_HERE tells the caller to do it.
+LEAD_HERE=""
+lead_reopen() {
+  local out="$1" id old cmd name; name=$(pane_name lead "$ORCH"); old=$(pane_id lead "$out")
+  cmd="exec bash $(shquote "$out/.orch.sh")"
+  if [ "$2" = ended ]; then
+    if [ "$old" = "$(own_pane)" ]; then LEAD_HERE=1; ui_ok "back: the orchestrator"; return 0; fi
+    if [ "$MUX" = rex ]; then
+      rex_probe "$old"
+      if [ -z "$P_EXIT" ]; then
+        is_shell_name "$P_FG" || lead_busy "$out"
+        rex_cli send -s "$REX_SES" -b "$old" "$cmd" >/dev/null 2>&1 \
+          && rex_cli send-key -s "$REX_SES" -b "$old" enter >/dev/null 2>&1 || die "Rex could not start the orchestrator"
+        id="$old"
+      else PLACE=below; ANCHOR="$old"; COLUMN=""; fi      # its shell has ended as well
+    else
+      ! pane_busy "$(tmux display -p -t "$old" '#{pane_pid}' 2>/dev/null)" || lead_busy "$out"
+      tmux_type "$old" "$cmd"; id="$old"
+    fi
+  else place_for lead "$out" "$(layout_of "$out")"; fi
+  if [ -z "${id:-}" ]; then
+    id=$(open_pane lead "$out" "$name" "$cmd" --interactive) || { rm -f "${out:?}/.lead-up"; die "could not open a pane for the orchestrator"; }
+    [ "$2" != ended ] || rex_cli block close -s "$REX_SES" "$old" >/dev/null 2>&1 || true
+  fi
+  [ -n "$(lead_field "$out" cli)" ] || lead_note "$out" cli "$ORCH"
+  lead_note "$out" pane "$id"
+  name_tab lead "$out"
+  # that is where the user wants to go on
+  if [ "$MUX" = rex ]; then rex_cli block focus -s "$REX_SES" "$id" >/dev/null 2>&1 || true
+  else tmux select-window -t "$(tab_of lead "$out")" 2>/dev/null && tmux select-pane -t "$id" 2>/dev/null || true; fi
+  ui_ok "back: the orchestrator"
+}
+lead_busy() { rm -f "${1:?}/.lead-up"; die "something else is running in the orchestrator's pane; quit it first, then: $INVOKE restore"; }
+
+# restore_team <out> — nothing is left of the session: every pane was closed, or the computer
+# was restarted. The same team again, with what it has done so far.
+restore_team() {
+  local out="$1" ws="${1%/.agent-out}" root roles r line cli model mux=tmux old
+  roles=$(team_roles "$out" | tr '\n' ' ')
+  if [ -f "$out/REX" ] || grep -q 'pane=block:' "$out/PANES.md"; then mux=rex; fi
+  if [ "$mux" = rex ]; then
+    # A server that does not answer may still have the team.
+    rex_detect true || die "cannot use Rex, where this team was: $REX_WHY"
+    if [ -f "$out/REX" ]; then
+      rex_load_team "$out"
+      if rex_sessions | cut -f 1 | grep -qxF -- "$REX_SES"; then die "the team's Rex session is there, but does not answer; try again"; fi
+      rm -f "${REX_STATE:?}/${REX_SES#session:}"
+    fi
+  fi
+  ARKESTRA_MUX=$mux select_mux
+  for r in $roles; do
+    settle "$r" "$out"
+    line=$(awk -v r="$r" '$1==r{print; exit}' "$out/PANES.md")
+    cli=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/'); model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
+    eval "RESOLVED_$r=\"\$model\""; eval "RESOLVED_H_$r=\"\$cli\""
+  done
+  root=$(lead_field "$out" root); [ -d "$root" ] || root="$ws"
+  SESSION=$(lead_field "$out" name)
+  if [ -z "$SESSION" ] || session_exists "$SESSION"; then SESSION="$SESSION_PREFIX-$(auto_name)"; fi
+  lead_again "$out"
+  # shellcheck disable=SC2086
+  layout_new $roles > "$out/.layout"
+  old=$(cat "$out/PANES.md"); : > "$out/PANES.md"; rm -f "${out:?}/REX"
+  if ! { ( open_team "$roles" "$root" "$ws" ) && team_load "$out"; }; then
+    printf '%s\n' "$old" > "$out/PANES.md"; rm -f "${out:?}/.lead-up"
+    die "the team could not be brought back"
+  fi
+  lead_note "$out" name "$SESSION"
+  team_ready "the team is back"
+  printf "  ${GRAY}·${NC} ${DIM}The orchestrator: %s${NC}\n" "$SAY" >&2
+}
+
+# =====================================================================
 # `arkestra stop` — end the chosen team, then prune its worktree and .agent-out
 # (--keep-out leaves sentinels/PANES.md for inspection). Only teams that arkestra
 # launched are ever offered: the same server holds whatever else the user works on.
@@ -4420,6 +4577,7 @@ main() {
     wait) shift; cmd_wait "$@" && exit 0; exit $? ;;
     wake) shift; cmd_wake "$@" && exit 0; exit $? ;;
     model) shift; cmd_model "$@"; exit 0 ;;
+    restore) shift; cmd_restore "$@"; exit 0 ;;
     stop) shift; cmd_stop "$@"; exit 0 ;;
     sessions|ls|attach) shift; cmd_sessions "$@"; exit 0 ;;
     install) exec bash "$(self_dir)/install.sh" ;;
