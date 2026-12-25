@@ -81,71 +81,106 @@ commands() {
 # docs that match the code
 # ---------------------------------------------------------------------------
 
+# the pages for users, and all pages
+user_docs() { ls "$ROOT"/README.md "$ROOT"/docs/*.md | grep -vE '/(INTERNALS|MAP)[.]md$'; }
+all_docs() { ls "$ROOT"/README.md "$ROOT"/CONTRIBUTING.md "$ROOT"/docs/*.md; }
+
 # wake and line are for Claude Code, which runs them for the lead
 EXPERIMENTAL="map"
-@test "every command is in the help and in the README" {
-  local c help; help=$(bash "$ARKESTRA" --help)
+@test "every command is in the help, in the README and in the reference" {
+  local c f help; help=$(bash "$ARKESTRA" --help)
   [ "$(commands | grep -c .)" -ge 8 ]
   for c in $(commands | grep -vE "^(help|wake|line|$EXPERIMENTAL)$"); do
-    printf '%s\n' "$help" | grep -qE "arkestra $c( |$)" || { echo "not in the help: $c"; return 1; }
-    grep -qE "arkestra $c( |$|\`)" "$ROOT/README.md" || { echo "not in the README: $c"; return 1; }
+    printf '%s\n' "$help" | grep -qE "^  $c( |$)|[(]also: $c[)]" || { echo "not in the help: $c"; return 1; }
+    for f in README.md docs/REFERENCE.md; do
+      grep -qE "arkestra $c( |$|\`)" "$ROOT/$f" || { echo "not in $f: $c"; return 1; }
+    done
   done
 }
 
-@test "an experimental command is in the README, marked as one, and nowhere else" {
-  local c o part
+@test "an experimental command has a page of its own, marked as one, and is nowhere else" {
+  local c o
   for c in $EXPERIMENTAL; do
     commands | grep -qx "$c"
-    refute grep -qE "(arkestra|@) $c( |$)" <(bash "$ARKESTRA" --help)
+    refute grep -qE "^  $c( |$)|arkestra $c( |$)" <(bash "$ARKESTRA" --help)
     # a lead would take what its brief names for a part of the job
     refute grep -qE "\{\{INVOKE\}\} $c( |$|\`)" "$ROOT/ORCHESTRATOR.md" "$ROOT/ORCHESTRATOR-CODEX.md"
-    # one section and the page it leads to have it all: the mark, the command, its options
-    part=$(awk '/^## /{f = /[(]experimental[)]/} f' "$ROOT/README.md")
     head -1 "$ROOT/docs/MAP.md" | grep -qF '(experimental)'
-    part="$part
-$(cat "$ROOT/docs/MAP.md")"
-    printf '%s\n' "$part" | grep -qE "arkestra $c( |$|\`)" || { echo "no experimental section for: $c"; return 1; }
+    grep -qE "arkestra $c( |$|\`)" "$ROOT/docs/MAP.md"
     for o in $(body "cmd_$c" | grep -oE '^ +--[a-z-]+[)]' | tr -d ' )'); do
-      printf '%s\n' "$part" | grep -qF -- "$o" || { echo "not in the README: $o"; return 1; }
+      grep -qF -- "$o" "$ROOT/docs/MAP.md" || { echo "not in MAP.md: $o"; return 1; }
     done
-    refute grep -nE "arkestra $c( |$|\`)" <(awk '/^## /{f = /[(]experimental[)]/} !f' "$ROOT/README.md")
+    # the README leads there, and says what it is
+    grep -F '(docs/MAP.md)' "$ROOT/README.md" | grep -qF '(experimental)'
+    refute grep -nE "arkestra $c( |$|\`)" $(user_docs)
   done
 }
 
-@test "every option is in the help and in the README" {
+@test "every option is in the help and in the reference" {
   local o help; help=$(bash "$ARKESTRA" --help)
   for o in $(body main cmd_stop cmd_dispatch cmd_wait cmd_set \
                | grep -oE '^ +--[a-z-]+[)|]|^    --[a-z-]+\)|(;;|case "\$1" in|=) --[a-z-]+( |\))' | grep -oE -- '--[a-z-]+' | sort -u); do
     case "$o" in --help|--arch|--coding|--impl|--logs|--git) continue ;; esac    # --<role>
     printf '%s\n' "$help" | grep -qF -- "$o" || { echo "not in the help: $o"; return 1; }
-    grep -qF -- "$o" "$ROOT/README.md" || { echo "not in the README: $o"; return 1; }
+    grep -qF -- "$o" "$ROOT/docs/REFERENCE.md" || { echo "not in the reference: $o"; return 1; }
   done
 }
 
-@test "every setting is in the README" {
+@test "the help fits a terminal, and its columns line up under either name" {
+  local c
+  for c in arkestra ark; do
+    ARKESTRA_INVOKE=$c run bash "$ARKESTRA" --help
+    # a command or an option, then two spaces or more: what it does begins at the same place
+    [ "$(printf '%s\n' "$output" | sed -n '/^OPTIONS/,/^  Exit codes/p' | grep -E '^ +[a-z-][^ ]*.*[^ ]  +[^ ]' \
+         | sed -E 's/^( +[^ ].*[^ ]  +)[^ ].*$/\1/' | awk '{print length($0)}' | sort -u)" = 28 ]
+    [ -z "$(printf '%s\n' "$output" | awk 'length($0) > 100')" ]
+  done
+}
+
+@test "every setting is in the reference" {
   local v
   for v in $(code | grep -oE '\$\{ARKESTRA_[A-Z_]+' | tr -d '${' | sort -u); do
-    case "$v" in ARKESTRA_ORCH|ARKESTRA_BLOCK|ARKESTRA_DEFAULTS) continue ;; esac     # set by arkestra itself, or by the tests
-    grep -q "$v" "$ROOT/README.md" || { echo "not in the README: $v"; return 1; }
+    case "$v" in ARKESTRA_ORCH|ARKESTRA_BLOCK|ARKESTRA_DEFAULTS|ARKESTRA_TEST_*) continue ;; esac     # set by arkestra itself, or by the tests
+    grep -q "$v" "$ROOT/docs/REFERENCE.md" || { echo "not in the reference: $v"; return 1; }
   done
 }
 
-@test "every agent CLI is in the README" {
+@test "every agent CLI is in the README and on the page about them" {
   source_arkestra
   local h
   for h in $ALL_HARNESSES; do
-    grep -qE "^\| \`$h\`" "$ROOT/README.md" || { echo "not in the README: $h"; return 1; }
+    grep -qF "\`$h\`" "$ROOT/README.md" || { echo "not in the README: $h"; return 1; }
+    grep -qE "^\| \`$h\`.*https://" "$ROOT/docs/CLIS.md" || { echo "not in CLIS.md: $h"; return 1; }
   done
+}
+
+@test "every working file is in the internals, and every function there exists" {
+  local n
+  [ "$(work_files | grep -c .)" -ge 30 ]
+  for n in $(work_files); do
+    grep -qF "\`$n" "$ROOT/docs/INTERNALS.md" || { echo "not in INTERNALS.md: $n"; return 1; }
+  done
+  for n in $(grep -ohE '`[a-z]+_[a-z_]+`' "$ROOT/docs/INTERNALS.md" | tr -d '`' | sort -u); do
+    grep -qw -- "$n" "$ROOT/arkestra.sh" "$ROOT"/lib/*.sh "$ROOT"/*.jq || { echo "not in the code any more: $n"; return 1; }
+  done
+}
+# the hidden files that the code keeps in .agent-out, without the name of the role
+work_files() {
+  code | grep -vE '[.]tmp"' | grep -oE '(\$\{?(out|[1-4])(:\?)?\}?"?)/[.][a-z][a-z-]*' | sed -E 's|.*/||' | sort -u
 }
 
 @test "the defaults are in one place, and the README shows them with their date" {
   bash "$ROOT/docs/defaults.sh" --check
   # anywhere else they would be out of date after the next change
-  local part='/^<!-- defaults/{f = 1} /^<!-- .defaults/{f = 0}' names='gpt-[0-9]|(opus|sonnet|haiku|fable)[- ][0-9]|grok-[0-9]|kimi-k[0-9]|deepseek-v[0-9]|mimo-v[0-9]|[Gg]emini'
+  local f part='/^<!-- defaults/{f = 1} /^<!-- .defaults/{f = 0}' names='gpt-[0-9]|(opus|sonnet|haiku|fable)[- ][0-9]|grok-[0-9]|kimi-k[0-9]|deepseek-v[0-9]|mimo-v[0-9]|[Gg]emini'
   awk "$part f" "$ROOT/README.md" | grep -qE '^[*][*]As of 20[0-9]{2}-[01][0-9]-[0-3][0-9]:[*][*]'
   awk "$part f" "$ROOT/README.md" | grep -qE "$names"
   # (the picture of a real run may keep its name)
-  run bash -c "{ awk '$part !f' '$ROOT/README.md' | grep -v '^╭─'; bash '$ARKESTRA' --help; } | grep -nE '$names'"
+  for f in $(all_docs); do
+    run bash -c "awk '$part !f' '$f' | grep -v '^╭─' | grep -nE '$names'"
+    [ -z "$output" ] || { echo "$f: $output"; return 1; }
+  done
+  run bash -c "bash '$ARKESTRA' --help | grep -nE '$names'"
   [ -z "$output" ] || { echo "$output"; return 1; }
 }
 
@@ -166,15 +201,19 @@ $(cat "$ROOT/docs/MAP.md")"
 
 @test "links in the docs lead somewhere" {
   local f l to anchors
-  for f in README.md docs/INTERNALS.md docs/CLIS.md docs/MAP.md docs/PRIVACY.md; do
-    for l in $(grep -oE '\]\([^)]+\)' "$ROOT/$f" | sed -e 's/^](//' -e 's/)$//'); do
-      case "$l" in http*) continue ;; '#'*) to="$ROOT/$f" ;; *) to="$(dirname "$ROOT/$f")/${l%%#*}" ;; esac
+  for f in $(all_docs); do
+    for l in $(grep -oE '\]\([^)]+\)' "$f" | sed -e 's/^](//' -e 's/)$//'); do
+      case "$l" in http*) continue ;; '#'*) to="$f" ;; *) to="$(dirname "$f")/${l%%#*}" ;; esac
       [ -e "$to" ] || { echo "$f: no such file: $l"; return 1; }
       case "$l" in *'#'*) : ;; *) continue ;; esac
       # a heading's link: lowercase, punctuation dropped, spaces as dashes
       anchors=$(sed -nE 's/^#+ //p' "$to" | tr '[:upper:]' '[:lower:]' | sed -e 's/[^a-z0-9 -]//g' -e 's/ /-/g')
       printf '%s\n' "$anchors" | grep -qx -- "${l#*#}" || { echo "$f: no such section: $l"; return 1; }
     done
+  done
+  # and the README leads to every page
+  for f in "$ROOT"/docs/*.md; do
+    grep -qF "(docs/$(basename "$f"))" "$ROOT/README.md" || { echo "no link in the README: $f"; return 1; }
   done
 }
 
