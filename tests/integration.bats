@@ -688,6 +688,121 @@ starts() { [ "$(grep -c . "$FAKE_HOME/lead.log")" = "$1" ]; }
   [[ "$output" != *closed* ]] || { echo "$output"; false; }
 }
 
+@test "restore opens again whatever was closed, each in its place" {
+  stub_lead 'exec sleep 600'
+  stub_worker 'sleep 600'
+  launch_team "arch coding impl logs git"
+  local impl; impl=$(pane_of impl)
+  ark_in_repo dispatch coding "task"
+  within 10 test -s "$REPO/.agent-out/.procs-coding"
+  close_pane arch coding logs git; T kill-pane -t "$(lead_pane)"
+  [ "$(tabs)" = Implementer ] || { tabs; false; }
+  run ark_in_repo restore
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(tabs)" = "$ALL" ] || { tabs; echo "$output"; false; }
+  [ "$(tab_names)" = "Orchestrator + Architect|Engineer + Implementer|Investigator + Git Operator|" ] || { tab_names; false; }
+  [ "$(pane_of impl)" = "$impl" ]
+  # the run that went with its pane has a result, and the pane is free
+  run ark_in_repo wait coding
+  [[ "$status" -ne 0 && "$output" == *"CLOSED"* ]] || { echo "$output"; false; }
+  stub_worker 'echo "SUMMARY: again"'
+  run ark_in_repo dispatch --wait coding "task"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ark_in_repo restore
+  [[ "$status" -eq 0 && "$output" == *"nothing was closed"* ]] || { echo "$output"; false; }
+  [ "$(tabs)" = "$ALL" ]
+}
+
+@test "with two workers the lead gets its half back" {
+  stub_lead 'exec sleep 600'
+  launch_team "coding impl"
+  [ "$(tabs)" = "Orchestrator + Engineer + Implementer" ] || { tabs; false; }
+  T kill-pane -t "$(lead_pane)"
+  ark_in_repo restore
+  [ "$(tabs)" = "Orchestrator + Engineer + Implementer" ] || { tabs; false; }
+  [ "$(T display -p -t "$(lead_pane)" '#{pane_height}')" = "$(T display -p -t "$(lead_pane)" '#{window_height}')" ] \
+    || [ "$(T display -p -t "$(lead_pane)" '#{pane_height}')" -ge $(( $(T display -p -t "$(lead_pane)" '#{window_height}') - 1 )) ]
+  close_pane coding
+  ark_in_repo restore
+  [ "$(tabs)" = "Orchestrator + Engineer + Implementer" ] || { tabs; false; }
+}
+
+@test "the lead comes back with its conversation, and hears what it missed" {
+  stub_lead 'exec sleep 600'
+  stub_worker 'sleep 2; echo "SUMMARY: made it"'
+  launch_team "impl"; within 10 starts 1
+  had_conversation "$REPO" abc-1
+  as_lead dispatch impl "task" >/dev/null 2>&1
+  lead_hook "$REPO" Stop > "$FAKE_HOME/lost" 2>&1 &      # waits for the result, for a lead that is gone
+  local hook=$! rc=0
+  T kill-pane -t "$(lead_pane)"
+  await_done impl; wait "$hook" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$FAKE_HOME/lost" ]
+  run ark_in_repo status
+  [[ "$output" == *"Orchestrator "*closed* ]] || { echo "$output"; false; }
+  run ark_in_repo restore
+  [[ "$status" -eq 0 && "$output" == *"back: the orchestrator"*"goes on with its conversation"* ]] || { echo "$output"; false; }
+  within 10 starts 2
+  [[ "$(lead_start)" == *"--resume abc-1 "*"the Implementer (finished)"*"come to you by themselves"* ]] || { lead_start; false; }
+  # its first turn has come to an end
+  run lead_hook "$REPO" Stop
+  [[ "$status" -eq 2 && "$output" == *"Implementer done  made it"* ]] || { echo "$output"; false; }
+}
+
+@test "a lead that has quit starts again in its own pane" {
+  stub_lead "[ \"\$(grep -c . '$FAKE_HOME/lead.log')\" = 1 ] || case \"\$*\" in *--resume*) echo 'No conversation found'; exit 1 ;; *) exec sleep 600 ;; esac"
+  launch_team "impl"
+  had_conversation "$REPO" abc-1
+  within 10 test ! -e "$REPO/.agent-out/.lead-up"
+  local pane; pane=$(lead_pane)
+  within 5 eval 'T capture-pane -p -J -t "$pane" | grep -q "To go on where it stopped: bash restore"'
+  run ark_in_repo status
+  [[ "$output" == *"Orchestrator "*ended* ]] || { echo "$output"; false; }
+  run ark_in_repo restore
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # its CLI did not find the conversation after all, so it began a new one
+  within 10 starts 3
+  sed -n 2p "$FAKE_HOME/lead.log" | grep -q -- '--resume abc-1'
+  [[ "$(lead_start)" != *--resume* ]]
+  [ "$(lead_pane)" = "$pane" ] && [ "$(tabs)" = "Orchestrator + Implementer" ] || { tabs; false; }
+  run ark_in_repo restore
+  [[ "$output" == *"nothing was closed"* ]] || { echo "$output"; false; }
+}
+
+@test "the whole team comes back when nothing is left of it" {
+  stub_lead 'exec sleep 600'
+  stub_worker 'echo "SUMMARY: made it"'
+  launch_team "arch impl git"; within 10 starts 1
+  had_conversation "$REPO" abc-1
+  ark_in_repo dispatch --wait impl "the first task"
+  stub_worker 'sleep 600'
+  ark_in_repo dispatch git "the second task"
+  within 10 test -s "$REPO/.agent-out/.procs-git"
+  T kill-server; within 10 test ! -e "$REPO/.agent-out/.procs-git" || true
+  run ark_in_repo status
+  [[ "$output" == *"not running any more"*"arkestra restore"* ]] || { echo "$output"; false; }
+  run ark_in_repo restore
+  [[ "$status" -eq 0 && "$output" == *"the team is back"* ]] || { echo "$output"; false; }
+  [ "$(tabs)" = "Orchestrator + Architect | Implementer + Git Operator" ] || { tabs; false; }
+  within 10 starts 2
+  [[ "$(lead_start)" == *"--resume abc-1 "*"the Git Operator (finished)"* ]] || { lead_start; false; }
+  run ark_in_repo log
+  [[ "$output" == *"the first task"*"made it"*"the second task"*"CLOSED"* ]] || { echo "$output"; false; }
+  stub_worker 'echo "SUMMARY: once more"'
+  run ark_in_repo dispatch --wait impl "the third task"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "restore finds its way with nothing but a pane of the user's own" {
+  stub_lead 'exec sleep 600'
+  launch_team "arch impl git"
+  T new-window -d -t "=$SESSION_UNDER_TEST:" 'exec sleep 600'
+  close_pane arch impl git; T kill-pane -t "$(lead_pane)"
+  run ark_in_repo restore
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(tabs)" = " | Orchestrator + Architect | Implementer + Git Operator" ] || { tabs; false; }
+}
+
 @test "without room beside its neighbor a pane gets a tab of its own" {
   stub_lead 'exec sleep 600'
   stub_worker 'echo "SUMMARY: made it"'
