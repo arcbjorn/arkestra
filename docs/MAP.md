@@ -1,10 +1,11 @@
 # The map (experimental)
 
-`arkestra map` draws the goal as a diagram while the team works on it: a box for each part,
-arrows to the parts that need it, and in each box what arkestra knows about it.
+`arkestra map` draws a goal as a live diagram: a box for each part of the goal, arrows to the parts
+that depend on it, and the measured state of each part.
 
-**This is an experiment.** It may change or go away, `arkestra --help` does not list it, and
-nothing else depends on it.
+> [!NOTE]
+> The map is an experiment. It can change or disappear, `arkestra --help` does not list it, and no
+> other feature depends on it.
 
 ```
  Log in with a magic link                            2 of 5 parts done · 4m 45s
@@ -32,29 +33,45 @@ nothing else depends on it.
  outside    package.json +3: in no part, changed by login API
 ```
 
-1. Tell the lead, along with the goal: *Run `arkestra map --plan` and follow it for this
-   goal.* It then writes down the parts, and names the part in every task it gives.
-2. Run `arkestra map` in a pane or terminal of your own, in the team's folder. It keeps up by
-   itself; `q` closes it.
+## Using the map
 
-| box     | meaning                                                                     |
-|---------|-----------------------------------------------------------------------------|
-| dashed  | not begun: `waits` for other parts, or is `ready`                           |
-| thick   | somebody `works` on it now, or its check runs (`checks`), and for how long  |
-| thin    | there is a result, and how old it is: `done`, `failed`, `recheck`, …        |
+1. Give the orchestrator your goal together with this instruction: *Run `arkestra map --plan` and
+   follow it for this goal.* The orchestrator writes down the parts, and names the part in each
+   task.
+2. Run `arkestra map` in a pane or terminal of your own, in the team's folder. The map updates
+   itself. Press `q` to close it.
 
-- **`done` is measured, not claimed**: the check of the part (`dispatch --check`) has passed
-  since its files were last changed. If a later task changes them, the part is `recheck` until
-  that check passes again, in whatever task. Without a check it stays `unchecked`, unless its
-  tasks changed nothing at all.
-- **`outside`** lists files that were changed but belong to no part of the plan.
-- **Boxes do not move** while the team works, only when the plan or the size of the pane
-  changes. The arrows go to the right if there is room and down if not; without room for
-  boxes it is a list. `--shape right`, `--shape down` or `--shape list` prefers one of them.
-- `arkestra map > map.txt` writes the picture once, as text.
+| Command                     | Effect                                                                    |
+|-----------------------------|---------------------------------------------------------------------------|
+| `arkestra map`              | Shows the live map                                                        |
+| `arkestra map > map.txt`    | Writes the map once, as text                                              |
+| `arkestra map --shape <shape>` | Prefers a layout: `right`, `down`, or `list`                           |
+| `arkestra map --plan`       | Prints the format of the plan, or saves a plan from standard input. The orchestrator uses it |
 
-What it cannot do: it knows only the parts that the lead wrote down, not what the code looks
-like inside. A task without its part is missing in it, which the lead is told. Of a task that
-changed more than 2000 files, the others are only counted. It needs `jq`.
+## Reading the map
 
-[INTERNALS.md](INTERNALS.md#the-map-experimental) explains how it works inside.
+| Box    | Meaning                                                                                     |
+|--------|---------------------------------------------------------------------------------------------|
+| dashed | Not started: the part `waits` for other parts, or is `ready`                                |
+| thick  | In progress: a worker `works` on it, or its check runs (`checks`), with the time so far      |
+| thin   | There is a result, with its age, for example `done`, `failed`, or `recheck`                  |
+
+- **`done` is measured, not claimed.** It means that the check of the part (`dispatch --check`) has
+  passed since its files were last changed.
+- **`recheck`** means that a later task has changed files of the part. The part is `done` again when
+  its check passes in any task.
+- **`unchecked`** means that the part has a result but no check. A part whose tasks changed no files
+  needs none.
+- **`outside`** lists changed files that belong to no part of the plan.
+
+Boxes move only when the plan or the size of the pane changes. The arrows point to the right if
+there is enough room, and down otherwise. If the pane is too small for boxes, the map is a list.
+
+## Limitations
+
+- The map knows only the parts that the orchestrator wrote down, not the structure of the code.
+- A task that names no part is missing from the map. arkestra points this out to the orchestrator.
+- If a task changes more than 2,000 files, the map only counts the files beyond that number.
+- The map needs `jq`.
+
+[Internals](INTERNALS.md#the-map-experimental) describes the implementation.
