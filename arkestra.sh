@@ -472,7 +472,8 @@ through that CLI's native instruction layer.
                          codex runs -a never -s danger-full-access).
   --start    go to the team right after launch.
   --worktree             work in a new worktree, .worktrees/<team>, on a branch of its own,
-                         without the question where the team should work.
+                         without the question where the team should work. Files that git
+                         ignores are copied into it if .worktreeinclude names them.
   --mux <rex|tmux>       choose the multiplexer for this launch. By default Rex is
                          used when its server is running on this machine, tmux
                          otherwise. ARKESTRA_MUX=rex|tmux sets it for good, and
@@ -1748,8 +1749,37 @@ new_tree() {
   ui_ok "worktree .worktrees/$name on the branch agents/$name, made from ${base:-$(git -C "$ws" rev-parse --short HEAD)}"
   n=$(changes_in "$repo")
   [ "$n" = 0 ] || printf "    ${DIM}not in there: %s not committed in %s${NC}\n" "$(count_of "$n" file)" "$(short_path "$repo")" >&2
+  bring_along "$repo" "$ws"
+  [ "$root" = "$repo" ] || bring_along "$root" "$ws"
+  if [ ! -f "$repo/.worktreeinclude" ] && [ ! -f "$root/.worktreeinclude" ]; then
+    n=$(git -C "$root" check-ignore .env .env.local 2>/dev/null | while IFS= read -r slug; do [ ! -f "$root/$slug" ] || echo "$slug"; done)
+    # shellcheck disable=SC2086
+    [ -z "$n" ] || printf "    ${DIM}git ignores %s, so it is not in there. To have such files copied, name them in .worktreeinclude${NC}\n" "$(echo $n | sed 's/ / and /')" >&2
+  fi
   [ ! -f "$ws/.gitmodules" ] || printf "    ${DIM}its submodules are empty. If the team needs them, there: git submodule update --init${NC}\n" >&2
   printf '%s\n' "$ws"
+}
+
+# bring_along <checkout> <worktree> — a new worktree has only what git knows. The files that git
+# ignores and .worktreeinclude names, with patterns as in .gitignore, are copied into it. Claude
+# Code does the same with the same file.
+bring_along() {
+  local from="$1" ws="$2" list n f
+  [ -f "$from/.worktreeinclude" ] || return 0
+  list=$(mktemp "${TMPDIR:-/tmp}/arkestra.XXXXXX") || return 0
+  ( cd "$from" && git ls-files -z --others --ignored --exclude-from=.worktreeinclude -- . ':(exclude).worktrees' ':(exclude).agent-out' 2>/dev/null \
+      | git check-ignore -z --stdin 2>/dev/null ) \
+    | while IFS= read -r -d '' f; do
+        case "$f" in */) continue ;; esac          # a repository of its own
+        [ -e "$ws/$f" ] || printf './%s\0' "$f"    # ./ as a name may begin with a dash
+      done > "$list" || true
+  n=$(tr -dc '\0' < "$list" | wc -c | tr -d ' ')
+  if [ "$n" -gt 0 ]; then
+    if ( cd "$from" && COPYFILE_DISABLE=1 tar -cf - --null -T "$list" ) | ( cd "$ws" && tar -xpf - )
+    then ui_ok "copied what .worktreeinclude names: $(count_of "$n" file)"
+    else ui_err "not everything that .worktreeinclude names could be copied"; fi
+  fi
+  rm -f "$list"
 }
 
 # =====================================================================
