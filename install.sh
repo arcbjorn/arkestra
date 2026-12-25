@@ -2,7 +2,7 @@
 #
 # arkestra install - cross-platform dependency check/setup (macOS + Arch Linux).
 #
-# arkestra itself is a single POSIX-ish bash script; "install" means: confirm
+# arkestra itself is plain bash and runs from this folder; "install" means: confirm
 # the runtime deps are present and offer to install the ones a package manager
 # can provide. The agent CLIs (claude/codex/opencode/pi/omp/agy/dsh/grok/kimi) are installed
 # out-of-band (npm/curl per their own docs) -- we only check + point you at them.
@@ -109,7 +109,7 @@ if command -v jq >/dev/null 2>&1; then ok "jq ($(jq --version 2>/dev/null))"
 else note "jq not found (optional, but without it there are no steps in the panes, no fallbacks and no map)"; fi
 
 # ---- agent CLIs: checked, not auto-installed (each has its own installer) ----
-# Adding a harness to the registry in arkestra.sh makes it show up here.
+# Adding a harness to the registry in lib/harness.sh makes it show up here.
 printf "\n${BLUE}agent CLIs${NC} (install via their own docs if missing):\n"
 check_cli() {  # name  hint
   if command -v "$1" >/dev/null 2>&1; then ok "$1"; else miss "$1  ${GRAY}-> $2${NC}"; fi
