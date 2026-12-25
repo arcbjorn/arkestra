@@ -41,6 +41,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/arktests.XXXXXX")
 trap 'rm -rf "${work:?}"' EXIT
 start=$(date +%s)
 
+# macOS ships bash 3.2, and what that one cannot do is the most likely way to break arkestra
+# there. CI has only Linux, so here everything runs with it, whatever else is installed.
+if [ "$(uname -s)" = Darwin ]; then
+  mkdir "$work/bash"; ln -s /bin/bash "$work/bash/bash"; export PATH="$work/bash:$PATH"
+fi
+
 # --- cut the suite into pieces -----------------------------------------------
 test_names() { sed -n 's/^@test "\(.*\)" {$/\1/p' "$1"; }
 as_regex() {   # test names on stdin -> one regex matching exactly those
