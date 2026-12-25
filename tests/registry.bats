@@ -91,10 +91,10 @@ FACETS="models default valid worker install"
 @test "how hard to think reaches every CLI that can be told" {
   source_arkestra
   ARKESTRA_PRIVATE=show
-  local h with without
+  local h with without here; here=$(self_dir)      # that path may have the word in it
   for h in $ALL_HARNESSES; do
-    without=$(worker_cmd "$h" m1 task)
-    with=$(EFFORT=low; worker_cmd "$h" m1 task)
+    without=$(worker_cmd "$h" m1 task); without=${without//"$here"/}
+    with=$(EFFORT=low; worker_cmd "$h" m1 task); with=${with//"$here"/}
     if [ -n "$(harness_spec "$h" effort low)" ]; then
       [[ "$with" == *low* && "$without" != *low* ]] || { echo "$h: $with"; return 1; }
       [ -z "$(harness_spec "$h" events m t)" ] || [[ "$(EFFORT=low; harness_spec "$h" events m t)" == *low* ]] || { echo "$h events"; return 1; }
