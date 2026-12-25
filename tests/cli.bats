@@ -750,6 +750,28 @@ pi  low  x/y" ] || { echo "$output"; false; }
   [ ! -e "$HOME/.grok/sandbox.toml" ]
 }
 
+@test "ping passes over a CLI that is not installed, and asks who comes next" {
+  local conf="$HOME/.config/arkestra/agents.conf"; mkdir -p "${conf%/*}"
+  stub_cli codex 'echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}"; echo "$ENDS"'
+  { echo "arch codex m1"; echo "fallback arch omp - m2"
+    echo "logs agy m1"; echo "fallback logs codex - m1"
+    echo "coding agy m1"; echo "impl agy m1"; echo "git agy m1"; } > "$conf"
+  # a launch would take the next one of each role, so none of that is a failure
+  run bash "$ARKESTRA" ping
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"✓ Architect "*"codex"*"–   or "*"omp · m2  not installed"*"– Engineer "*"agy · m1  not installed"*"– Investigator "*"not installed"*"✓   or "*"codex"*"answered in"* ]] \
+    || { echo "$output"; false; }
+  # whoever asks for a role wants to know whether it can work
+  run bash "$ARKESTRA" ping logs
+  [ "$status" -eq 0 ]
+  run bash "$ARKESTRA" ping logs coding
+  [[ "$status" -eq 1 && "$output" == *"– Engineer "*"not installed"* ]] || { echo "$output"; false; }
+  # nothing at all
+  printf '%s agy m1\n' arch coding impl logs git > "$conf"
+  run bash "$ARKESTRA" ping
+  [[ "$status" -ne 0 && "$output" == *"none of the CLIs is installed"* ]] || { echo "$output"; false; }
+}
+
 @test "Ctrl-C during a ping leaves nothing behind" {
   local conf="$HOME/.config/arkestra/agents.conf"; mkdir -p "${conf%/*}"
   stub_cli codex 'echo $$ > "$HOME/worker"; exec sleep 60'
