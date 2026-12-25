@@ -793,6 +793,53 @@ starts() { [ "$(grep -c . "$FAKE_HOME/lead.log")" = "$1" ]; }
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
+@test "roles join and leave a team that is at work" {
+  stub_lead 'exec sleep 600'
+  stub_worker 'sleep 600'
+  stub_cli pi 'case "$1" in --list-models) printf "provider model\nopenai small\n" ;; *) echo "SUMMARY: hello" ;; esac'
+  mkdir -p "$HOME/.config/arkestra"; printf 'impl pi openai/small\nlogs pi openai/small\ncoding pi gone\n' > "$HOME/.config/arkestra/agents.conf"
+  launch_team "arch git"
+  lead_hook "$REPO" SessionStart
+  ark_in_repo dispatch git "task"
+  local git; git=$(pane_of git)
+  run ark_in_repo add coding
+  [[ "$status" -ne 0 && "$output" == *"nothing added"* ]] || { echo "$output"; false; }
+  run ark_in_repo add impl Investigator
+  [[ "$status" -eq 0 && "$output" == *"the Implementer is on the team: pi · openai/small"* ]] || { echo "$output"; false; }
+  # (the two workers of a small team share the lead's tab, and stay there)
+  [ "$(tabs)" = "Orchestrator + Architect + Implementer + Git Operator | Investigator" ] \
+    || [ "$(tabs)" = "Orchestrator + Architect + Implementer + Investigator + Git Operator" ] || { tabs; false; }
+  [ "$(pane_of git)" = "$git" ]
+  [ "$(cut -d ' ' -f 1 "$REPO/.agent-out/PANES.md" | tr '\n' ' ')" = "arch impl logs git " ]
+  grep -q '  - impl: the Implementer (pi · openai/small)' "$REPO/.agent-out/ORCHESTRATOR.md"
+
+  # the lead hears of it with the user's next message, once, and can use it, wake-up included
+  run lead_hook "$REPO" UserPromptSubmit
+  [[ "$output" == *"News from arkestra"*"added the Implementer (impl, pi · openai/small)"*"added the Investigator"* ]] || { echo "$output"; false; }
+  run lead_hook "$REPO" UserPromptSubmit
+  [ -z "$output" ]
+  export ARKESTRA_VIEW=raw
+  as_lead dispatch logs "task" >/dev/null 2>&1
+  run lead_hook "$REPO" Stop logs
+  [[ "$status" -eq 2 && "$output" == *"Investigator done  hello"* ]] || { echo "$output"; false; }
+
+  run ark_in_repo remove git
+  [[ "$status" -ne 0 && "$output" == *"the Git Operator is still working"* ]] || { echo "$output"; false; }
+  T send-keys -t "$(pane_of impl)" 'sleep 500' Enter
+  within 5 eval 'ps -o args= -t "$(T display -p -t "$(pane_of impl)" "#{pane_tty}")" | grep -q "^sleep 500"'
+  run ark_in_repo remove impl
+  [[ "$status" -ne 0 && "$output" == *"something is running in the Implementer pane"* ]] || { echo "$output"; false; }
+  run ark_in_repo remove logs arch
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(tabs)" = "Orchestrator + Implementer + Git Operator" ] || { tabs; false; }
+  run ark_in_repo dispatch logs "task"
+  [[ "$status" -ne 0 && "$output" == *"not on this team"* ]] || { echo "$output"; false; }
+  # a command that the lead runs brings the news as well
+  run as_lead status
+  [[ "$output" == *"removed the Architect"*"removed the Investigator"*"Implementer "* ]] || { echo "$output"; false; }
+  refute grep -q 'logs: the' "$REPO/.agent-out/ORCHESTRATOR.md"
+}
+
 @test "restore finds its way with nothing but a pane of the user's own" {
   stub_lead 'exec sleep 600'
   launch_team "arch impl git"
@@ -801,6 +848,17 @@ starts() { [ "$(grep -c . "$FAKE_HOME/lead.log")" = "$1" ]; }
   run ark_in_repo restore
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(tabs)" = " | Orchestrator + Architect | Implementer + Git Operator" ] || { tabs; false; }
+}
+
+@test "a role can be removed from its own pane" {
+  stub_lead 'exec sleep 600'
+  launch_team "coding impl"
+  local pane; pane=$(pane_of impl)
+  T send-keys -t "$pane" "bash '$ARKESTRA' remove impl" Enter
+  within 15 eval '! T list-panes -a -F "#{pane_id}" | grep -qx "$pane"'
+  [ "$(tabs)" = "Orchestrator + Engineer" ] || { tabs; false; }
+  [ "$(cut -d ' ' -f 1 "$REPO/.agent-out/PANES.md")" = coding ]
+  [ ! -L "$REPO/.agent-out/.dispatching" ]
 }
 
 @test "without room beside its neighbor a pane gets a tab of its own" {
