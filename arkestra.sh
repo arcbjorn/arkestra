@@ -2614,8 +2614,20 @@ write_brief() {
     done
     printf 'The user may change the team while you work. News from arkestra then says so, and "%s status" lists who is on it now: look there before you say that a role is missing.\n' "$INVOKE"
     printf 'If a task needs a role that is not on the team, tell the user (do NOT dispatch it). If they want it on the team: %s add <role>\n' "$INVOKE"
+    where_it_works "${out%/.agent-out}"
   } > "$brief.tmp"
   mv -f "$brief.tmp" "$brief"
+}
+# where_it_works <workspace> — what the lead has to know about the branch, to put in there
+where_it_works() {
+  local base on; on=$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null || true)
+  printf '\nWHERE THIS TEAM WORKS: in %s, %s.\n' "$1" "$([ -n "$on" ] && echo "on the branch $on" || echo 'on no branch (a detached HEAD)')"
+  if ! own_tree "$1"; then
+    printf 'That is the own checkout of the user, so there is nothing to merge. Do not switch branches there unless the user asks for it.\n'; return 0
+  fi
+  base=$(tree_field "$1" base)
+  printf 'That is a git worktree which belongs to this team alone. Commits stay on its branch, and what is not committed is in no branch at all.\n'
+  [ -z "$base" ] || printf 'The branch was made from %s. Bring the commits there with "%s merge", but only if the user asks for it; never check out %s here, and leave the other folders of this repository alone.\n' "$base" "$INVOKE" "$base"
 }
 team_roles() { awk 'NF {print $1}' "$1/PANES.md" 2>/dev/null || true; }
 team_brief() { sed -E 's/^([^ ]+) +pane=[^ ]+ +harness=([^ ]+) +model=/\1 \2 /' "$1/PANES.md" | write_brief "$1"; }
