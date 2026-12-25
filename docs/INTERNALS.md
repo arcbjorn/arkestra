@@ -498,15 +498,30 @@ Tested with Claude Code 2.1.357. The documentation describes `asyncRewake`, but 
 
 `stop` removes worktrees with `--force` and branches with `-D`, so it looks first:
 
-1. `cleanup_plan` lists what would go, and marks worktrees with uncommitted files and
-   branches with commits that exist nowhere else.
-2. `plan_at_risk` decides whether anything is marked. If so, you are asked; without a
-   terminal to ask in, it is kept.
-3. `cleanup_execute` does what the plan says. It never works out the list again, so
-   what you agreed to is exactly what happens.
+1. `cleanup_plan` lists what would go, and marks what is saved nowhere else (`plan_at_risk`).
+2. `finish_ask` shows that and asks: merge, keep the branch, keep all, delete, or cancel. This is before
+   the team is ended, so it can go on. Without a terminal to ask in, all is kept.
+3. The team is ended.
+4. `finish_do` looks once more. If a worker has written something since, nothing is deleted.
+5. `cleanup_execute` deletes what the plan lists, and nothing else.
 
-- Only `.worktrees/agents-*` and `agents/*` are ever considered, and of those only the
-  ones of the team that was stopped (`cleanup_team`). Another team may be at work next to it.
+What counts as saved nowhere else:
+
+- **Files that are not committed**, new ones included.
+- **Commits** that no other branch, remote or tag has. A branch that was merged in another way
+  ("squash and merge", "rebase and merge") has other commits there, so its changes are compared
+  (`same_changes`).
+- **Commits on no branch**, from work on a detached HEAD.
+- **Files that git ignores** (`ignored_in`), except what an install or a build makes again and what is the
+  same in the main checkout.
+- **A worktree of somebody else inside this one.** That is kept even with `--yes`.
+
+And:
+
+- Only the worktree of the team that is stopped is considered, and only if arkestra made it. Another
+  team may be at work next to it.
+- A team that no longer runs may have left a worktree (`left_trees`). It is offered as well, but only in a
+  terminal, and always with a question.
 - New files are asked for explicitly: with `status.showUntrackedFiles=no`, git would call a
   worktree full of them clean. If git cannot answer at all, that counts as unsaved work.
 - A team stopped from inside loses its other panes first and its own session last, or the
