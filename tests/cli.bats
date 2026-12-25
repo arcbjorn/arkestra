@@ -262,7 +262,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
 
 @test "before a launch each CLI is asked once, whatever the number of roles" {
   export TMPDIR="$HOME/tmp"; mkdir -p "$TMPDIR"
-  run with 'OVH_coding=pi; OVH_impl=pi; OVH_git=pi; ask_ahead "coding impl git"; probe "coding impl git" <<< y'
+  run with 'harness_for() { echo pi; }; ask_ahead "coding impl git"; probe "coding impl git" <<< y'
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(grep -c "openai/small" <<< "$output")" = 3 ] || { echo "$output"; false; }
   [ "$(grep -c asked "$HOME/pi.log")" = 1 ]
