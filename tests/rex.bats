@@ -926,6 +926,26 @@ bash '$ARKESTRA' stop --current </dev/null; sleep 600"
   [ ! -d "$WS/.agent-out" ]
 }
 
+@test "in Rex too, stop asks first, merges, and the main checkout finds the team" {
+  stub_worker 'echo made > made.txt; git add made.txt; git commit -qm "feat: make it"; echo "SUMMARY: made it"'
+  bash -c "cd '$REPO' && source '$ARKESTRA' && new_tree '$REPO' login" >/dev/null 2>&1
+  WS="$REPO/.worktrees/login"; launch_team "git"
+  WS="$REPO"
+  run ark dispatch --wait git "commit it"
+  [[ "$status" -eq 0 && "$output" == *"made it"* ]] || { echo "$output"; false; }
+  run ark status
+  [[ "$output" == *"the team in .worktrees/login"*"Git Operator"*"done"* ]] || { echo "$output"; false; }
+  answer() { ( let_go_of_bats; cd "$REPO" && bash -c "source '$ARKESTRA'; HAS_GUM=0; can_ask() { true; }; cmd_stop < <(printf '$1')" ); }
+  WS="$REPO/.worktrees/login"; local s; s=$(team)
+  run answer '4\n'
+  [[ "$output" == *"1 commit on agents/login"*"nothing has changed"* ]] || { echo "$output"; false; }
+  session_live "$s"
+  run answer '1\n'
+  [[ "$output" == *"stopped"*"merged 1 commit"* ]] || { echo "$output"; false; }
+  within 10 session_gone "$s"
+  [ -f "$REPO/made.txt" ]; [ ! -e "$REPO/.worktrees" ]
+}
+
 @test "a worktree team runs there; stop removes it only if nothing is unsaved" {
   stub_worker 'pwd > cwd.txt; echo "SUMMARY: ran"'
   git -C "$REPO" worktree add -q -b agents/w1 "$REPO/.worktrees/agents-w1" master
