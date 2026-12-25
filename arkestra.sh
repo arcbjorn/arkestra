@@ -1790,12 +1790,16 @@ rex_load_team() {
 }
 
 # rex_open <name> <workspace> <place> <anchor> [flags] -- <cmd...> — open a pane with that
-# name and the folder on top, and echo its id. place: right | below (split the anchor) or tab:<label>.
+# name and the folder on top, and echo its id. place: left | right | above | below the anchor,
+# a pane; after | before the anchor, a tab; or tab:<label>, a new tab at the end.
 rex_open() {
   local name ws="$2" place="$3" anchor="$4" made id; name=$(rex_title "$1" "$2"); shift 4
   case "$place" in
-    tab:*) made=$(rex_cli window new -s "$REX_SES" "${place#tab:}" --focus=false -c "$ws" --json "$@") || return 1
+    tab:*|after|before)
+           made=$(rex_cli window new -s "$REX_SES" "${place#tab:}" --focus=false -c "$ws" --json "$@") || return 1
            id=$(printf '%s\n' "$made" | rex_first_block)
+           case "$place" in tab:*) : ;; *)
+             rex_cli window move -s "$REX_SES" "$(printf '%s\n' "$made" | json_field window_id)" "--$place" "$anchor" >/dev/null 2>&1 || true ;; esac
            rex_cli block rename -s "$REX_SES" "$id" "$name" >/dev/null 2>&1 || true ;;
     *)     made=$(rex_cli split -s "$REX_SES" -b "$anchor" --split="$place" --label "$name" \
                     --focus=false -c "$ws" --json "$@") || return 1
@@ -3727,6 +3731,145 @@ layout_show() {  # the tabs on stdin, for people
     all="$all${all:+  |  }$(tab_name $line | sed 's/^Arkestra //')"
   done
   printf "    ${DIM}%s${NC}\n" "$all" >&2
+}
+
+# team_load <out> — which panes does the team have now? Sets MUX, REX_SES or SESSION, and OPEN,
+# a line for each pane: its id, its tab, its name. Fails if the session is not there.
+OPEN=""
+team_load() {
+  OPEN=""
+  if [ -f "$1/REX" ]; then
+    MUX=rex
+    ( rex_load_team "$1" ) 2>/dev/null || return 1
+    rex_load_team "$1"
+    OPEN=$(rex_cli 'do' -s "$REX_SES" -e 'for _, b in ipairs(rex.session.list_blocks{}.blocks) do
+      if b.window_id then print(b.block_id .. " " .. b.window_id .. " " .. (b.label or "")) end end' 2>/dev/null) || OPEN=""
+  else
+    MUX=tmux
+    SESSION=$(tmux list-sessions -F '#{session_name}:#{@arkestra_workspace}' 2>/dev/null \
+      | awk -v w="${1%/.agent-out}" '{i=index($0, ":")} substr($0, i+1)==w {print substr($0, 1, i-1); exit}' || true)
+    [ -z "$SESSION" ] || OPEN=$(tmux list-panes -s -t "=$SESSION" -F '#{pane_id} #{window_id} #{@arkestra_name}' 2>/dev/null) || OPEN=""
+  fi
+  [ -n "$OPEN" ]
+}
+# pane_id <role> <out> — its pane, or the one it had. "lead" is one, too.
+pane_id() {
+  local id
+  if [ "$1" != lead ]; then sed -n "s/^$1 .*pane=\([^ ]*\).*/\1/p" "$2/PANES.md" 2>/dev/null || true; return 0; fi
+  id=$(lead_field "$2" pane)
+  [ -n "$id" ] || id=$(printf '%s\n' "$OPEN" | awk '$3=="Arkestra" && $4=="Orchestrator" {print $1; exit}')
+  printf '%s\n' "$id"
+}
+# tab_of <role> <out> — the tab its pane is in; nothing if that is closed. Call team_load first.
+tab_of() { printf '%s\n' "$OPEN" | awk -v p="$(pane_id "$1" "$2")" 'p != "" && $1==p {print $2; exit}'; }
+is_open() { [ -n "$(tab_of "$1" "$2")" ]; }
+
+# place_for <role> <out> <layout> — where does its pane go? Sets PLACE and ANCHOR:
+#   left | right | above | below   beside this pane
+#   after | before                 in a tab of its own, next to this one
+# and COLUMN: the panes below the anchor, if the new one gets the whole left half.
+PLACE="" ANCHOR="" COLUMN=""
+place_for() {
+  local role="$1" out="$2" line r tab mates="" prev="" next="" first="" over="" under="" left="" column="" passed=""
+  PLACE="" ANCHOR="" COLUMN=""
+  while read -r line; do
+    case " $line " in *" $role "*) mates="$line"; continue ;; esac
+    for r in $line; do
+      tab=$(tab_of "$r" "$out"); [ -n "$tab" ] || continue
+      if [ -z "$mates" ]; then prev="$tab"; elif [ -z "$next" ]; then next="$tab"; fi
+    done
+  done <<EOT
+$3
+EOT
+  for r in $mates; do
+    [ -n "$first" ] || first="$r"
+    if [ "$r" = "$role" ]; then passed=1; continue; fi
+    is_open "$r" "$out" || continue
+    if [ "$r" = "$first" ]; then left=$(pane_id "$r" "$out"); continue; fi
+    column="$column $(pane_id "$r" "$out")"
+    if [ -z "$passed" ]; then over=$(pane_id "$r" "$out"); elif [ -z "$under" ]; then under=$(pane_id "$r" "$out"); fi
+  done
+  if [ "$role" = "$first" ] && [ -n "$column" ]; then
+    # shellcheck disable=SC2086
+    { set -- $column; PLACE=left; ANCHOR="$1"; shift; COLUMN="$*"; }
+  elif [ -n "$over" ]; then PLACE=below; ANCHOR="$over"
+  elif [ -n "$under" ]; then PLACE=above; ANCHOR="$under"
+  elif [ -n "$left" ]; then PLACE=right; ANCHOR="$left"
+  elif [ -n "$prev" ]; then PLACE=after; ANCHOR="$prev"
+  elif [ -n "$next" ]; then PLACE=before; ANCHOR="$next"; fi
+}
+
+# open_pane <role> <out> <name> <command> [<flags for Rex>] — in its place (see place_for);
+# echoes its id. The pane that the user is in stays the active one.
+open_pane() {
+  local out="$2" ws="${2%/.agent-out}" name="$3" cmd="$4" id tab p top
+  if [ "$MUX" = rex ]; then
+    # shellcheck disable=SC2086
+    id=$(rex_open "$name" "$ws" "${PLACE:-tab:$(role_name "$1")}" "$ANCHOR" ${5:-} -- sh -c "$cmd") || return 1
+    top="$ANCHOR"
+    for p in $COLUMN; do rex_cli block move -s "$REX_SES" "$p" below "$top" >/dev/null 2>&1 || true; top="$p"; done
+    printf '%s' "$id"; return 0
+  fi
+  set -- -d -P -F '#{pane_id}' -c "$ws"
+  case "$PLACE" in
+    left)  id=$(tmux split-window "$@" -h -b ${COLUMN:+-f} -p 50 -t "$ANCHOR" "$cmd") ;;
+    right) id=$(tmux split-window "$@" -h -p 50 -t "$ANCHOR" "$cmd") ;;
+    above) id=$(tmux split-window "$@" -v -b -p 50 -t "$ANCHOR" "$cmd") ;;
+    below) id=$(tmux split-window "$@" -v -p 50 -t "$ANCHOR" "$cmd") ;;
+    *) false ;;
+  esac 2>/dev/null || {      # a tab of its own, also if there is no room to split one once more
+    tab=$(printf '%s\n' "$OPEN" | awk -v p="$ANCHOR" 'p == "" {t = $2} p != "" && ($1==p || $2==p) {t = $2; exit} END {print t}')
+    id=$(tmux new-window "$@" -a -t "$tab" "$cmd") || return 1
+    # not every tmux can put a window in front of another one, but all can swap them
+    case "$PLACE" in before|left|above) tmux swap-window -d -s "$(tmux display -p -t "$id" '#{window_id}')" -t "$tab" ;; esac
+  }
+  tmux_title "$id" "$name"
+  printf '%s' "$id"
+}
+
+# name_tab <role> <out> — the tab this role is in gets the names of all that are in it now
+name_tab() {
+  local r tab names=""
+  team_load "$2" || return 0
+  tab=$(tab_of "$1" "$2"); [ -n "$tab" ] || return 0
+  for r in lead $PRIORITY; do
+    [ "$(tab_of "$r" "$2")" = "$tab" ] || continue
+    if [ "$r" = lead ]; then names="Orchestrator"; else names="$names${names:+ + }$(role_name "$r")"; fi
+  done
+  if [ "$MUX" = rex ]; then rex_cli window rename -s "$REX_SES" "$tab" "$names" >/dev/null 2>&1 || true
+  else tmux rename-window -t "$tab" "$names" 2>/dev/null || true; style_windows; fi
+}
+
+# open_idle <role> <out> <cli> — a pane that shows the role's banner above a plain shell, where
+# .layout wants it; echoes its id
+open_idle() {
+  open_pane "$1" "$2" "$(pane_name "$1" "$3")" \
+    "clear; cat $(shquote "$2/.banner-$1") 2>/dev/null; exec $(shquote "${SHELL:-/bin/sh}")"
+}
+
+# settle <role> <out> — its pane is closed: make sure that a run which was going on there has a
+# result. Its watchdog looks every few seconds; if there is none, nobody else would.
+settle() {
+  local role="$1" out="$2" i=0 text="CLOSED: the pane was closed before the worker finished"
+  [ ! -f "$out/$role.done" ] && { [ -f "$out/.block-$role" ] || [ -f "$out/.current-$role" ]; } || return 0
+  while [ "$i" -lt 60 ] && [ ! -f "$out/$role.done" ] && supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null || true)"; do
+    i=$((i+1)); sleep 0.2
+  done
+  [ ! -f "$out/$role.done" ] || return 0
+  end_procs "$role" "$out"
+  if [ -f "$out/.block-$role" ]; then rex_result "$role" "$(cat "$out/.block-$role")" "$out" 1 "$text"
+  else tmux_result "$role" "$(cat "$out/.current-$role")" "$out" 1 "$text"; fi
+}
+
+# reopen <role> <out> — a closed pane, back in its place. Call team_load first.
+reopen() {
+  local role="$1" out="$2" id cli
+  settle "$role" "$out"
+  cli=$(sed -n "s/^$role .*harness=\([^ ]*\).*/\1/p" "$out/PANES.md")
+  place_for "$role" "$out" "$(layout_of "$out")"
+  id=$(open_idle "$role" "$out" "$cli") || return 1
+  panes_update "$role" "$id" - - "$out/PANES.md"
+  name_tab "$role" "$out"
 }
 
 # =====================================================================
