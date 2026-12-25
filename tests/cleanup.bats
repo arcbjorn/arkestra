@@ -2,7 +2,7 @@
 #
 # CLEANUP SAFETY
 #
-# `arkestra stop` prunes a team's throwaway worktrees and agents/* branches with
+# `arkestra stop` removes a team's worktree and its agents/* branch with
 # `worktree remove --force` and `branch -D` — the flags that override git's
 # refusals. Before the plan/execute split this ran blind, and it could destroy
 # agent output for good: uncommitted files in a worktree are UNRECOVERABLE (they
@@ -44,7 +44,7 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
 @test "cleanup_plan lists a clean worktree and its merged branch" {
   add_worktree agents-a
   source_arkestra
-  run cleanup_plan "$REPO" 1
+  run cleanup_plan "$REPO" "$REPO/.worktrees/agents-a" 0
   [ "$status" -eq 0 ]
   [[ "$output" == *"WORKTREE"*"agents-a"*"clean"* ]]
   [[ "$output" == *"BRANCH"*"agents/a"*"merged"* ]]
@@ -54,7 +54,7 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   add_worktree agents-b
   echo "unsaved work" > "$REPO/.worktrees/agents-b/wip.txt"
   source_arkestra
-  run cleanup_plan "$REPO" 1
+  run cleanup_plan "$REPO" "$REPO/.worktrees/agents-b" 0
   [[ "$output" == *"agents-b"*"dirty:1"* ]]
 }
 
@@ -65,7 +65,7 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   echo x > "$REPO/.worktrees/agents-c/new1.txt"
   echo y > "$REPO/.worktrees/agents-c/new2.txt"
   source_arkestra
-  run cleanup_plan "$REPO" 1
+  run cleanup_plan "$REPO" "$REPO/.worktrees/agents-c" 0
   [[ "$output" == *"agents-c"*"dirty:2"* ]]
 }
 
@@ -75,7 +75,7 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   git -C "$REPO/.worktrees/agents-d" add -A
   git -C "$REPO/.worktrees/agents-d" commit -q -m "feat: agent work"
   source_arkestra
-  run cleanup_plan "$REPO" 1
+  run cleanup_plan "$REPO" "$REPO/.worktrees/agents-d" 0
   [[ "$output" == *"BRANCH"*"agents/d"*"unmerged"* ]]
 }
 
@@ -89,7 +89,7 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   # a non-agents branch that contains the agent's commit
   git -C "$REPO" branch keepit agents/e
   source_arkestra
-  run cleanup_plan "$REPO" 1
+  run cleanup_plan "$REPO" "$REPO/.worktrees/agents-e" 0
   [[ "$output" == *"agents/e"*"merged"* ]]
 }
 
@@ -97,10 +97,10 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   mkdir -p "$REPO/.agent-out"
   touch "$REPO/.agent-out/PANES.md"
   source_arkestra
-  run cleanup_plan "$REPO" 0
-  [[ "$output" == *"OUTDIR"*".agent-out"* ]]
-  run cleanup_plan "$REPO" 1
-  [[ "$output" != *"OUTDIR"* ]]
+  run cleanup_plan "$REPO" "$REPO" 0
+  [[ "$output" == *"OUTDIR"*".agent-out"* ]] || false
+  run cleanup_plan "$REPO" "$REPO" 1
+  [ -z "$output" ]
 }
 
 @test "plan_at_risk fires on unsaved work and not on scratch" {
@@ -142,6 +142,69 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   [ "$status" -eq 0 ]
 }
 
+@test "commits that no branch has survive a stop" {
+  # an agent that checked out a commit and worked on from there; the branch looks merged
+  add_worktree agents-s
+  local ws="$REPO/.worktrees/agents-s"
+  git -C "$ws" checkout -q --detach
+  echo result > "$ws/r.txt"; git -C "$ws" add r.txt; git -C "$ws" commit -q -m "feat: agent work"
+  source_arkestra
+  run stop_team agents-s 0
+  [[ "$output" == *"1 commit on no branch"*"kept"* ]] || { echo "$output"; false; }
+  [ -f "$ws/r.txt" ]
+  # on another branch as well, they are safe
+  git -C "$ws" branch keepit
+  run stop_team agents-s 0
+  [ ! -d "$ws" ]
+  git -C "$REPO" cat-file -e keepit:r.txt
+}
+
+@test "files that git ignores survive a stop, but not what can be made again" {
+  printf 'data/\n*.db\nnode_modules/\ndist\n__pycache__\n' > "$REPO/.gitignore"
+  git -C "$REPO" add .gitignore; git -C "$REPO" commit -q -m "chore: ignore"
+  add_worktree agents-t
+  local ws="$REPO/.worktrees/agents-t"
+  mkdir -p "$ws/data" "$ws/app"; echo 1 > "$ws/data/made.csv"; echo 2 > "$ws/app/my.db"
+  source_arkestra
+  run stop_team agents-t 0
+  [[ "$output" == *"2 files that git ignores: app/my.db, data/"*"kept"* ]] || { echo "$output"; false; }
+  [ -f "$ws/data/made.csv" ]
+  rm -r "$ws/data" "$ws/app/my.db"
+  mkdir -p "$ws/app/node_modules/x" "$ws/dist" "$ws/app/__pycache__" "$ws/.agent-out"
+  touch "$ws/app/node_modules/x/i.js" "$ws/dist/o.js" "$ws/app/__pycache__/a.pyc" "$ws/.agent-out/x"
+  echo .agent-out/ >> "$REPO/.git/info/exclude"
+  run stop_team agents-t 0
+  [ ! -d "$ws" ] || { echo "$output"; false; }
+}
+
+@test "a worktree inside the team's own is never deleted along with it, not even with --yes" {
+  add_worktree agents-u
+  local ws="$REPO/.worktrees/agents-u"
+  echo .worktrees/ >> "$REPO/.git/info/exclude"
+  git -C "$ws" worktree add -q -b theirs "$ws/.worktrees/theirs"
+  echo "hours of work" > "$ws/.worktrees/theirs/new.txt"
+  source_arkestra
+  run stop_team agents-u 0
+  [ -f "$ws/.worktrees/theirs/new.txt" ]
+  run stop_team agents-u 1
+  [[ "$output" == *"1 worktree of somebody else in there: .worktrees/theirs"*"kept"* ]] || { echo "$output"; false; }
+  [ -f "$ws/.worktrees/theirs/new.txt" ]
+  git -C "$REPO" worktree remove --force "$ws/.worktrees/theirs"
+  run stop_team agents-u 0
+  [ ! -d "$ws" ]
+}
+
+@test "a worktree whose link to git is gone is not judged by the main checkout" {
+  add_worktree agents-v
+  echo "hours of work" > "$REPO/.worktrees/agents-v/new.txt"
+  rm "$REPO/.worktrees/agents-v/.git"
+  echo .worktrees/ >> "$REPO/.git/info/exclude"
+  source_arkestra
+  run stop_team agents-v 0
+  [[ "$output" == *"git cannot tell"*"kept"* ]] || { echo "$output"; false; }
+  [ -f "$REPO/.worktrees/agents-v/new.txt" ]
+}
+
 @test "explicit --yes deletes the at-risk work" {
   add_worktree agents-h
   echo wip > "$REPO/.worktrees/agents-h/wip.txt"
@@ -181,18 +244,22 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   [ "$status" -eq 0 ]
 }
 
-@test "cleanup_plan is silent for a repo with no agent state" {
+@test "cleanup_plan has nothing to say about a worktree of the user's, or none at all" {
+  git -C "$REPO" worktree add -q -b mine "$REPO/.worktrees/mine" master
+  echo wip > "$REPO/.worktrees/mine/wip.txt"
   source_arkestra
-  run cleanup_plan "$REPO" 1
+  run cleanup_plan "$REPO" "$REPO/.worktrees/mine" 0
+  [ -z "$output" ]
+  run cleanup_plan "$REPO" "$REPO" 0
   [ -z "$output" ]
 }
 
 @test "cleanup_plan tolerates a missing or empty repo path" {
   source_arkestra
-  run cleanup_plan "" 0
+  run cleanup_plan "" "" 0
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-  run cleanup_plan "/nonexistent/path/xyz" 0
+  run cleanup_plan "/nonexistent/path/xyz" "/nonexistent/path/xyz/.worktrees/a" 0
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
@@ -226,7 +293,7 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   add_worktree agents-p
   echo "hours of work" > "$REPO/.worktrees/agents-p/new.txt"
   source_arkestra
-  run cleanup_plan "$REPO" 1
+  run cleanup_plan "$REPO" "$REPO/.worktrees/agents-p" 0
   [[ "$output" == *"agents-p"*"dirty:1"* ]] || false
   run stop_team agents-p 0
   [ -f "$REPO/.worktrees/agents-p/new.txt" ]
@@ -237,7 +304,7 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   echo "hours of work" > "$REPO/.worktrees/agents-q/new.txt"
   echo "gitdir: /nowhere" > "$REPO/.worktrees/agents-q/.git"
   source_arkestra
-  run cleanup_plan "$REPO" 1
+  run cleanup_plan "$REPO" "$REPO/.worktrees/agents-q" 0
   [[ "$output" == *"agents-q"*"unknown"* ]] || false
   run stop_team agents-q 0
   [[ "$output" == *"git cannot tell"* ]] || false
@@ -252,7 +319,7 @@ stop_team() { cleanup_team "$REPO" "$REPO/.worktrees/$1" 1 0 "$2" </dev/null; }
   source_arkestra
   # the question is only asked on a terminal
   run bash -c "$(pty_wrap "bash -c 'source \"$ARKESTRA\"; HAS_GUM=1; cleanup_team \"$REPO\" \"$REPO/.worktrees/agents-r\" 1 0 0'" /dev/null)"
-  [[ "$output" == *"would delete"* ]] || { echo "status $status: $output"; false; }
+  [[ "$output" == *"saved nowhere else"* ]] || { echo "status $status: $output"; false; }
   [ -f "$REPO/.worktrees/agents-r/wip.txt" ]
 }
 
