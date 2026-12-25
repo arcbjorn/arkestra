@@ -99,11 +99,20 @@ within() {
   while ! "$@"; do n=$((n-1)); [ "$n" -gt 0 ] || return 1; sleep 0.1; done
 }
 
-# lead_hook <workspace> <event> [<n>] — run the n-th hook that launch gave the Claude lead
-# for that event, the way Claude Code does: through sh, with the lead's environment.
+# lead_hook <workspace> <event> [<role>] — run the hook that launch gave the Claude lead for
+# that event, the way Claude Code does: through sh, with the lead's environment. Some have one
+# hook for each role; without a name it is the Implementer's. HOOK_INPUT is what Claude Code
+# tells it.
 lead_hook() {
   ( let_go_of_bats; cd "$1" && export ARKESTRA_ORCH=claude
-    exec sh -c "$(jq -r --arg e "$2" --argjson n "${3:-0}" '.hooks[$e][0].hooks[$n].command' .agent-out/lead.json)" </dev/null )
+    printf '%s' "${HOOK_INPUT:-}" | exec sh -c "$(jq -r --arg e "$2" --arg r " ${3:-impl}" '.hooks[$e][0].hooks | (map(select(.command | endswith($r))) + .)[0].command' .agent-out/lead.json)" )
+}
+
+# had_conversation <workspace> <id> — Claude Code said that this is the lead's conversation,
+# and it has kept it
+had_conversation() {
+  HOOK_INPUT="{\"session_id\":\"$2\",\"source\":\"startup\"}" lead_hook "$1" SessionStart
+  mkdir -p "$HOME/.claude/projects/p"; echo '{}' > "$HOME/.claude/projects/p/$2.jsonl"
 }
 
 # refute <command...> — it must fail. A plain `! command` never fails a test unless it
