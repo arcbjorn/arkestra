@@ -489,6 +489,9 @@ OTHER COMMANDS:
                                          swap a LIVE worker's model (the next task
                                          uses it; the orchestrator keeps its context).
                                          Asks for what you leave out.
+  @ add <role>...             put a role on the team while it works, or open its pane
+                                         again. CLI and model as at launch.
+  @ remove <role>...          take a role off the team; not while it has a task
   @ restore                   open again what was closed, each pane in its place, and the
                                          orchestrator with its conversation. Also brings
                                          back the whole team, e.g. after a restart.
@@ -2670,6 +2673,9 @@ cmd_dispatch() {
   local out="$repo/.agent-out"
   [ ! -f "$out/PANES.md" ] || one_dispatch "$out"
   local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$out/PANES.md" 2>/dev/null || true)
+  if [ -z "$line" ] && is_role "$role" && [ -s "$out/PANES.md" ]; then
+    die "the $(role_name "$role") is not on this team — nothing dispatched. If the user wants it: $INVOKE add $role"
+  fi
   [ -n "$line" ] || die "role '$role' not found in PANES.md (is the team running?)"
   local pane harness model
   pane=$(echo "$line"    | sed -E 's/.*pane=([^ ]+).*/\1/')
@@ -3596,6 +3602,19 @@ panes_update() {
   rmdir "$f.lock" 2>/dev/null || true
 }
 
+# panes_put <role> <pane> <cli> <model> <file> — add a line, in the usual order; without a pane:
+# take it out
+panes_put() {
+  local f="$5" i=0 tmp r
+  until mkdir "$f.lock" 2>/dev/null; do i=$((i+1)); [ "$i" -lt 50 ] || break; sleep 0.1; done
+  tmp=$(mktemp "$f.XXXXXX")
+  for r in $PRIORITY; do
+    if [ "$r" != "$1" ]; then awk -v r="$r" '$1==r' "$f"
+    elif [ -n "$2" ]; then printf '%-7s pane=%s  harness=%s  model=%s\n' "$1" "$2" "$3" "$4"; fi
+  done > "$tmp" && mv "$tmp" "$f"
+  rmdir "$f.lock" 2>/dev/null || true
+}
+
 cmd_model() {
   local role="${1:-}" a2="${2:-}" a3="${3:-}"
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
@@ -3884,6 +3903,91 @@ team_out() {
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   [ -s "$repo/.agent-out/PANES.md" ] || die "there is no team here. Go to the folder that stands on top of its panes; all teams: $INVOKE sessions"
   printf '%s' "$repo/.agent-out"
+}
+# roles_from <command> <names...> — the short names; dies if one is none
+roles_from() {
+  local what="$1" r id roles=""; shift
+  for r in "$@"; do
+    id=$(role_id "$r")
+    case "$r" in lead|[Oo]rchestrator) die "the orchestrator is always on the team. If its pane is closed: $INVOKE restore" ;; esac
+    is_role "$id" || die "$what <role>... — roles: $PRIORITY"
+    roles="$roles $id"
+  done
+  [ -n "$roles" ] || die "$what <role>... — roles: $PRIORITY"
+  # shellcheck disable=SC2086
+  order_roles $roles
+}
+
+cmd_add() {
+  local out r id cli model line new="" lay roles
+  roles=$(roles_from add "$@") || exit $?
+  out=$(team_out) || exit $?
+  for r in $roles; do [ -n "$(pane_id "$r" "$out")" ] || new="$new $r"; done
+  team_load "$out" || die "the team is not running — $(restart_hint)"
+  if [ -n "$new" ]; then preflight "$new" "nothing added" || exit $?; fi
+  one_dispatch "$out"
+  for r in $roles; do
+    team_load "$out" || die "the team is not running — $(restart_hint)"
+    line=$(awk -v r="$r" '$1==r' "$out/PANES.md")
+    if [ -n "$line" ]; then
+      if is_open "$r" "$out"; then ui_ok "the $(role_name "$r") is on the team already"
+      elif reopen "$r" "$out"; then ui_ok "the $(role_name "$r") is back"
+      else die "could not open a pane for the $(role_name "$r")"; fi
+      continue
+    fi
+    eval "model=\${RESOLVED_$r:-}"; eval "cli=\${RESOLVED_H_$r:-}"
+    [ -n "$cli" ] || die "the $(role_name "$r") has just left the team — nothing added"
+    lay=$(layout_of "$out" | layout_add "$r")
+    banner_for "$r" "$cli" "$model" > "$out/.banner-$r"
+    place_for "$r" "$out" "$lay"
+    id=$(open_idle "$r" "$out" "$cli") || die "could not open a pane for the $(role_name "$r") — nothing added"
+    printf '%s\n' "$lay" > "$out/.layout"
+    panes_put "$r" "$id" "$cli" "$model" "$out/PANES.md"
+    name_tab "$r" "$out"; team_brief "$out"
+    tell_lead "$out" "The user has added the $(role_name "$r") ($r, $cli · $model) to the team. From now on you can dispatch to it like to the others."
+    ui_ok "the $(role_name "$r") is on the team: $cli · $model"
+  done
+  layout_of "$out" | layout_show
+}
+
+# cmd_remove <role>... — never one at work, nor something that the user has opened in its pane
+cmd_remove() {
+  local out r id name roles own="" n mate
+  roles=$(roles_from remove "$@") || exit $?
+  out=$(team_out) || exit $?
+  one_dispatch "$out"
+  for r in $roles; do [ -n "$(pane_id "$r" "$out")" ] || die "the $(role_name "$r") is not on this team — nothing removed"; done
+  for r in $roles; do
+    name=$(role_name "$r"); id=$(pane_id "$r" "$out")
+    [ "$(team_roles "$out" | grep -c .)" -gt 1 ] || die "the $name is the only one left — nothing removed. To end the team: $INVOKE stop"
+    if team_load "$out" && is_open "$r" "$out"; then
+      [ -f "$out/$r.done" ] || { [ ! -f "$out/.block-$r" ] && [ ! -f "$out/.current-$r" ]; } \
+        || die "the $name is still working — nothing removed. Wait for its result, or close its pane first"
+      if [ "$id" = "$(own_pane)" ]; then own="$id"
+      elif [ "$MUX" = rex ]; then
+        rex_probe "$id"
+        [ -n "$P_EXIT" ] || is_shell_name "$P_FG" || die "the $name pane is running '$P_FG' — nothing removed; quit it first"
+        rex_cli block close -s "$REX_SES" "$id" >/dev/null 2>&1 || die "Rex could not close the $name pane — nothing removed"
+      else
+        ! pane_busy "$(tmux display -p -t "$id" '#{pane_pid}' 2>/dev/null)" || die "something is running in the $name pane — nothing removed; quit it first"
+        tmux kill-pane -t "$id" 2>/dev/null || die "tmux could not close the $name pane — nothing removed"
+      fi
+    fi
+    n=$(cat "$out/.log-$r" 2>/dev/null || true)
+    [ -f "$out/.open-$r" ] || n=""      # a result that the lead does not know yet
+    forget_runs "$r" "$out"; rm -f "${out:?}/$r.done"
+    mate=$(layout_of "$out" | awk -v r="$r" '{ for (i = 1; i <= NF; i++) if ($i == r) { $i = ""; print; exit } }')
+    layout_of "$out" | layout_drop "$r" > "$out/.layout.tmp"; mv -f "$out/.layout.tmp" "$out/.layout"
+    panes_put "$r" "" "" "" "$out/PANES.md"
+    for id in $mate; do name_tab "$id" "$out"; done
+    team_brief "$out"
+    tell_lead "$out" "The user has removed the $name ($r) from the team. Do not dispatch to it any more.${n:+ What came of its last task: $INVOKE log $n}"
+    ui_ok "the $name has left the team${n:+; what came of its last task: $INVOKE log $n}"
+  done
+  layout_of "$out" | layout_show
+  [ -n "$own" ] || return 0      # last, because it ends this process too
+  next_dispatch
+  if [ "$MUX" = rex ]; then rex_cli block close -s "$REX_SES" "$own" >/dev/null 2>&1; else tmux kill-pane -t "$own"; fi
 }
 # own_pane — the pane this command runs in
 own_pane() {
@@ -4577,6 +4681,8 @@ main() {
     wait) shift; cmd_wait "$@" && exit 0; exit $? ;;
     wake) shift; cmd_wake "$@" && exit 0; exit $? ;;
     model) shift; cmd_model "$@"; exit 0 ;;
+    add) shift; cmd_add "$@"; exit 0 ;;
+    remove) shift; cmd_remove "$@"; exit 0 ;;
     restore) shift; cmd_restore "$@"; exit 0 ;;
     stop) shift; cmd_stop "$@"; exit 0 ;;
     sessions|ls|attach) shift; cmd_sessions "$@"; exit 0 ;;
