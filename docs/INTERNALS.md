@@ -574,7 +574,8 @@ either into the short one. A command that takes a role runs it through `role_id`
 | `render.bats`      | the step view, from recorded runs of real CLIs                     |
 | `mux.bats`         | the choice between Rex and tmux                                    |
 | `cli.bats`         | arguments, prompts, pre-flight, installing, and what commands say  |
-| `cleanup.bats`     | what `stop` deletes and what it keeps, in real git repos            |
+| `worktree.bats`    | where a team works, merging, and what becomes of a worktree, in real git repos |
+| `cleanup.bats`     | what `stop` must never delete, in real git repos                   |
 | `integration.bats` | whole runs on a real tmux server                                   |
 | `rex.bats`         | whole runs on a real Rex server                                    |
 | `map.bats`         | the experimental map: states, plans, pictures; `arrows.jq` follows the arrows in made-up plans |
