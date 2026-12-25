@@ -529,14 +529,13 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
   run as_lead dispatch impl "task"
   [[ "$output" == *"come to you by itself"* && "$output" != *"wait impl"* ]] || { echo "$output"; false; }
 
-  # hook 0 is the first role's, 1 the second's, which has nothing to do
-  run lead_hook "$REPO" PostToolUse 1
+  run lead_hook "$REPO" PostToolUse logs      # this one has nothing to do
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-  run lead_hook "$REPO" PostToolUse 0
+  run lead_hook "$REPO" PostToolUse impl
   [ "$status" -eq 2 ] || { echo "exit $status: $output"; false; }      # 2 wakes Claude
   [ "$output" = $'✓ Implementer done  all done\n  changed: no files' ] || { echo "$output"; false; }
-  run lead_hook "$REPO" Stop 0
+  run lead_hook "$REPO" Stop impl
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
