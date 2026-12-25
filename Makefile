@@ -32,7 +32,7 @@ ci: syntax lint test
 # Parse every script without executing it. The cheapest possible gate, and it
 # catches syntax errors shellcheck may not reach.
 syntax:
-	@for f in $(SCRIPTS); do bash -n "$$f" && echo "syntax ok: $$f"; done
+	@for f in $(SCRIPTS); do bash -n "$$f" || exit 1; done; echo "syntax: ok"
 
 # Shell-lint. shellcheck is the one gate that catches the whole class of bugs a
 # 4000-line bash script is prone to: unquoted expansions, masked exit codes,
