@@ -167,8 +167,8 @@ If the orchestrator had no conversation yet, it starts with an empty one. Every 
 ## Stopping a team
 
 `arkestra stop` ends a team that arkestra started, together with its worktree, its branch, and its
-`.agent-out` folder. If several teams run, you choose one. If only one runs, `arkestra stop` ends
-it, whichever repository it belongs to; `arkestra stop --current` considers only the current
+`.agent-out` folder. If several teams run, you choose one. If the only running team belongs to
+another repository, arkestra asks first. `arkestra stop --current` considers only the current
 repository. Other sessions are not affected.
 
 **Unsaved work is never deleted silently.** The following counts as unsaved:
