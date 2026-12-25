@@ -123,7 +123,7 @@ chosen() { run bash -c "source '$ARKESTRA'; select_mux; echo \"mux=\$MUX endpoin
   done > "$f"
   source_arkestra
   for r in arch coding impl logs git; do
-    panes_update "$r" "block:new-$r" - - "$f" & pids="$pids $!"
+    team_write "$FAKE_HOME" "$r" "block:new-$r" - - & pids="$pids $!"
   done
   wait $pids
   for r in arch coding impl logs git; do
