@@ -3371,17 +3371,28 @@ role_state() {
 }
 
 cmd_status() {
-  local repo out line
+  local repo out line runs="" back=""
   repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
   out="$repo/.agent-out"
   [ -s "$out/PANES.md" ] || { printf "  no team is running here. All teams: %s sessions\n" "$INVOKE"; return 0; }
-  [ -n "$(team_in "$repo")" ] || printf "  ${YELLOW}the team is not running any more. This is what it left:${NC}\n"
+  if team_load "$out"; then runs=1
+  else printf "  ${YELLOW}the team is not running any more. This is what it left:${NC}\n"; back=1; fi
+  case "${runs:+$(lead_state "$out")}" in ""|up) : ;;
+    *) back=1; printf "  ${B}%-12s${NC}  ${YELLOW}%-14s${NC}\n" Orchestrator "$(lead_state "$out")" ;; esac
   while IFS= read -r line; do
     [ -n "${line%% *}" ] || continue
     role_state "$line" "$out"
+    if [ -n "$runs" ] && ! is_open "$S_ROLE" "$out"; then
+      back=1
+      case "$S_STATE" in
+        idle|works*|unknown|"asks you") S_STATE=closed; S_COLOR="$YELLOW"; S_MORE="" ;;
+        *) S_MORE="$S_MORE${S_MORE:+ · }its pane is closed" ;;
+      esac
+    fi
     printf "  ${B}%-12s${NC}  ${S_COLOR}%-14s${NC}  ${GRAY}%s${NC}\n" "$S_NAME" "$S_STATE" "$S_CLI"
     [ -z "$S_MORE" ] || printf "                %s\n" "$S_MORE"
   done < "$out/PANES.md"
+  [ -z "$back" ] || in_lead || printf "  ${GRAY}to bring back what is closed: %s restore${NC}\n" "$INVOKE"
 }
 
 # `arkestra line` — the same for the bottom of the Claude lead's pane, where Claude Code
