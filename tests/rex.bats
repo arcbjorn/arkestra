@@ -339,6 +339,30 @@ starts() { [ "$(grep -c . "$FAKE_HOME/lead.log")" = "$1" ]; }
   run ark stop --current
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+
+@test "roles join and leave a team that is at work" {
+  stub_worker 'sleep 600'
+  stub_cli pi 'case "$1" in --list-models) printf "provider model\nopenai small\n" ;; *) echo "SUMMARY: hello" ;; esac'
+  mkdir -p "$HOME/.config/arkestra"; printf 'impl pi openai/small\nlogs pi openai/small\ncoding pi openai/small\n' > "$HOME/.config/arkestra/agents.conf"
+  launch_team "arch impl git"
+  ark dispatch git "task"
+  local git; git=$(pane_of git)
+  run ark add logs
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(tabs)" = "Orchestrator + Architect | Implementer + Investigator + Git Operator" ] || { tabs; false; }
+  run ark add coding
+  [ "$(tabs)" = "Orchestrator + Architect | Engineer | Implementer + Investigator + Git Operator" ] || { tabs; echo "$output"; false; }
+  [ "$(tab_names)" = "Orchestrator + Architect|Engineer|Implementer + Investigator + Git Operator" ] || { tab_names; false; }
+  [ "$(pane_of git)" = "$git" ]
+  ARKESTRA_VIEW=raw run ark dispatch --wait logs "task"
+  [[ "$status" -eq 0 && "$output" == *hello* ]] || { echo "$output"; false; }
+  run ark remove git
+  [[ "$status" -ne 0 && "$output" == *"still working"* ]] || { echo "$output"; false; }
+  ark remove logs arch
+  [ "$(tabs)" = "Orchestrator | Engineer | Implementer + Git Operator" ] || { tabs; false; }
+  ark add arch >/dev/null 2>&1 || true      # (its CLI is not installed here)
+  ARKESTRA_ORCH=claude run ark status
+  [[ "$output" == *"News from arkestra"*"added the Investigator"*"removed the Architect"* ]] || { echo "$output"; false; }
 }
 
 @test "when the session is gone, dispatch fails and keeps the last result" {
