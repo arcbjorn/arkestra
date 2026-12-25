@@ -128,12 +128,7 @@ rex_open_idle() {
 # launch_rex <roles> <repo> <workspace> — one Rex session per team.
 launch_rex() {
   local roles="$1" repo="$2" ws="$3" out="$3/.agent-out"
-  local r made orch pane label model harness
-  for r in $roles; do
-    eval "model=\${RESOLVED_$r}"; eval "harness=\${RESOLVED_H_$r}"
-    banner_for "$r" "$harness" "$model" > "$out/.banner-$r"
-  done
-
+  local made orch pane label
   set -- $roles
   if [ "$#" -eq 2 ]; then label=$(tab_name Orchestrator "$@"); else label=$(tab_name Orchestrator "$1"); fi
   made=$(rex_cli new "$SESSION" --window "$label" -c "$ws" --interactive --json -- bash "$out/.orch.sh") \
@@ -150,14 +145,14 @@ launch_rex() {
   mkdir -p "$REX_STATE"
   printf 'root=%s\nworkspace=%s\n' "$repo" "$ws" > "$REX_STATE/${REX_SES#session:}"
 
-  rex_place() {  # role  place  anchor -> sets pane, records it in PANES.md
-    eval "model=\${RESOLVED_$1}"; eval "harness=\${RESOLVED_H_$1}"
-    pane=$(rex_open_idle "$1" "$harness" "$out" "$2" "$3") || {
+  rex_place() {  # role  place  anchor -> sets pane, and puts the role on the team
+    resolved "$1"
+    pane=$(rex_open_idle "$1" "$T_CLI" "$out" "$2" "$3") || {
       rex_cli kill "$REX_SES" >/dev/null 2>&1 || true
       rm -f "${REX_STATE:?}/${REX_SES#session:}"
       die "Rex could not open a pane for the $(role_name "$1") — nothing launched"
     }
-    printf '%-7s pane=%s  harness=%s  model=%s\n' "$1" "$pane" "$harness" "$model" >> "$out/PANES.md"
+    team_write "$out" "$1" "$pane" "$T_CLI" "$T_MODEL"
   }
   rex_place "$1" right "$orch"
   if [ "$#" -eq 2 ]; then rex_place "$2" below "$pane"
@@ -299,7 +294,7 @@ EOF
   printf '%s\n' "$new" > "$out/.block-$role"
   rm -f "${out:?}/$role.done" "${out:?}/$role.out" "${out:?}/$role.blocked" "${out:?}/.waker-$role"
   dispatched "$role" "$out" "$harness" "$model" "$task"
-  panes_update "$role" "$new" - - "$out/PANES.md"
+  team_write "$out" "$role" "$new" - -
   if [ -n "$old" ]; then rex_cli block close -s "$REX_SES" "$old" >/dev/null 2>&1 || true
   else name_tab "$role" "$out"; fi
   rex_start_supervisor "$role" "$new" "$out"
@@ -332,11 +327,10 @@ rex_result() {
 # for an idle pane. Closing a pane also ends programs that ignore signals, so
 # there is nothing to escalate to.
 rex_reclaim() {
-  local idle cli
+  local idle
   rex_collect "$1" "$2" "$3"
   note_procs "$1" "$3"
-  cli=$(sed -n "s/^$1 .*harness=\([^ ]*\).*/\1/p" "$3/PANES.md")
-  idle=$(rex_open_idle "$1" "$cli" "$3" below "$2") && panes_update "$1" "$idle" - - "$3/PANES.md"
+  if on_team "$1" "$3" && idle=$(rex_open_idle "$1" "$T_CLI" "$3" below "$2"); then team_write "$3" "$1" "$idle" - -; fi
   rex_cli block close -s "$REX_SES" "$2" >/dev/null 2>&1 || true
   end_procs "$1" "$3"
 }
@@ -469,7 +463,7 @@ rex_wait() {
 rex_refresh_banner() {
   local pane
   rex_load_team "$2"
-  pane=$(awk -v r="$1" '$1==r{sub(/^pane=/, "", $2); print $2; exit}' "$2/PANES.md")
+  pane=$(pane_id "$1" "$2")
   [ "$(cat "$2/.block-$1" 2>/dev/null)" != "$pane" ] || return 0
   rex_probe "$pane"
   if [ "$P_STATE" = ok ] && [ -z "$P_EXIT" ] && is_shell_name "$P_FG"; then

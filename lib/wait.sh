@@ -10,17 +10,12 @@
 #   exit 75 -> (Rex) alive, but waiting for a human to answer it in its pane
 # =====================================================================
 cmd_wait() {
-  local any="" roles="" open="" r one rc=0 repo out
+  local any="" roles="" open="" r one rc=0 out
   while [ "$#" -gt 0 ]; do
     case "$1" in --any) any=1 ;; -*) die "wait [--any] [<role>...]" ;; *) roles="$roles $(role_id "$1")" ;; esac; shift
   done
-  repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  out="$repo/.agent-out"
-  # PANES.md confirms the role is on this team; otherwise there's nothing to wait on.
-  for r in $roles; do
-    awk -v r="$r" '$1==r{f=1} END{exit !f}' "$out/PANES.md" 2>/dev/null \
-      || die "role '$r' not on the running team (no $r line in PANES.md)"
-  done
+  out=$(out_here) || exit $?
+  for r in $roles; do on_team "$r" "$out" || die "role '$r' not on the running team (no $r line in PANES.md)"; done
   for r in ${roles:-$PRIORITY}; do [ ! -f "$out/.open-$r" ] || open="$open $r"; done
   if [ -z "$roles" ]; then
     [ -n "$open" ] || die "wait [--any] [<role>...] — nothing to wait for: every result has been reported"
@@ -77,7 +72,7 @@ wakes_lead() { [ "${ARKESTRA_ORCH:-}" = claude ] && [ -f "$1/.wakes" ]; }
 # Exit code 2 wakes the lead; anything else is silent.
 cmd_wake() {
   local role="${1:-}" out told text rc=0
-  out="$(git rev-parse --show-toplevel 2>/dev/null)/.agent-out"
+  out=$(out_here 2>/dev/null) || return 0
   # several hooks may look at once; whoever gets to rename the file is the one
   mv "$out/.wake-$role" "$out/.wake-$role.$$" 2>/dev/null || return 0
   told=$(cat "$out/.wake-$role.$$"); rm -f "$out/.wake-$role.$$"
@@ -99,8 +94,8 @@ cmd_wake() {
 # Block in this subprocess — NOT in the orchestrator's context. The watchdog writes a 124
 # sentinel if the worker hangs, so this is bounded.
 await_result() {
-  if grep -q "^$1 .*pane=block:" "$2/PANES.md"; then rex_wait "$1" "$2"
-  else tmux_wait "$1" "$2"; fi
+  on_team "$1" "$2" || true
+  case "$T_PANE" in block:*) rex_wait "$1" "$2" ;; *) tmux_wait "$1" "$2" ;; esac
 }
 
 # read_result <role> <out> — sets R_CODE and R_SUM from .done, and R_WORD, what to call it.

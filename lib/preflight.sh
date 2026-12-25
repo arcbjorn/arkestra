@@ -2,11 +2,16 @@
 # =====================================================================
 # PRE-FLIGHT PROBE: resolve + validate + show + confirm. Returns nonzero
 # (and prints fixes) if any role is unavailable -> caller must not launch.
-# Populates RESOLVED_<role>=model on success, and TEAM with the roles.
+# On success TEAM has the roles, and resolved <role> says who does it.
 # With ANY_TEAM=1 nobody has asked for these roles by name. Then one that is not available is
 # left out, and only a team of nobody is refused.
 # =====================================================================
 ANY_TEAM=0 TEAM=""
+# resolve_to <role> <cli> <model> — that is who does it;  resolved <role> — sets T_CLI and T_MODEL
+# to that, as on_team does for a team that is there already
+resolve_to() { eval "RESOLVED_H_$1=\"\$2\" RESOLVED_$1=\"\$3\""; }
+resolved() { T_PANE=""; eval "T_CLI=\${RESOLVED_H_$1:-} T_MODEL=\${RESOLVED_$1:-}"; [ -n "$T_CLI" ]; }
+
 probe() { preflight "$1" "nothing launched" || return $?; confirm_launch; }
 preflight() {  # <roles> <what to say if it is refused>
   local roles="$1" blocked=0 why
@@ -38,7 +43,7 @@ EOF
         "$(role_name "$r")" "$harness" "$model" "$src" >&2
       [ "$got" = 1 ] || printf "    ${YELLOW}↳ in place of %s, which is not available now${NC}\n" "$first" >&2
       [ -z "$more" ] || printf "    ${DIM}↳ then %s${NC}\n" "$more" >&2
-      eval "RESOLVED_$r=\"\$model\""; eval "RESOLVED_H_$r=\"\$harness\""; TEAM="$TEAM${TEAM:+ }$r"
+      resolve_to "$r" "$harness" "$model"; TEAM="$TEAM${TEAM:+ }$r"
     else
       if ! command -v "$harness" >/dev/null 2>&1; then why="$harness is not installed: ${NC}$(install_hint_for "$harness")"
       else

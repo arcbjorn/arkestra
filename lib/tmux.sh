@@ -102,6 +102,54 @@ style_windows() {
   done
 }
 
+# launch_tmux <roles> <repo> <workspace> — one tmux session per team. SESSION is a name that is
+# free (resolve_session), so nothing of the user's is in the way.
+launch_tmux() {
+  local repo="$2" ws="$3" out="$3/.agent-out" lead wid first
+  # The lead is its pane's command, not typed into a shell, so nothing of it is in the scrollback.
+  tmux new-session -d -s "$SESSION" -n w0 -c "$ws" "bash $(shquote "$out/.orch.sh")"
+  tmux set -t "$SESSION" @arkestra_root "$repo"
+  tmux set -t "$SESSION" @arkestra_workspace "$ws"
+  tmux set -t "$SESSION" @arkestra_path "$(short_path "$ws")"
+  style_session
+  lead=$(tmux display -p -t "$SESSION:w0" '#{pane_id}')
+  lead_note "$out" pane "$lead"
+  tmux_title "$lead" "$(pane_name lead "$ORCH")"
+
+  # what a worker's pane starts with: the banner is output, never a typed command, so it cannot
+  # echo or wrap
+  idle_cmd() { echo "clear; cat $(shquote "$out/.banner-$1"); exec ${SHELL:-/bin/zsh}"; }
+  split_idle() {  # role  target  flags... -> the new pane's id
+    local role="$1" tgt="$2"; shift 2
+    tmux split-window -P -F '#{pane_id}' "$@" -t "$tgt" -c "$ws" "$(idle_cmd "$role")"
+  }
+  record() {  # role  pane
+    resolved "$1"
+    team_write "$out" "$1" "$2" "$T_CLI" "$T_MODEL"
+    tmux_title "$2" "$(pane_name "$1" "$T_CLI")"
+  }
+
+  # shellcheck disable=SC2086
+  set -- $1
+  if [ "$#" -le 2 ]; then
+    [ "$#" -lt 1 ] || record "$1" "$(split_idle "$1" "$SESSION:w0" -h -p 50)"
+    [ "$#" -lt 2 ] || record "$2" "$(split_idle "$2" "$SESSION:w0.1" -v -p 50)"
+    tmux rename-window -t "$SESSION:w0" "$(tab_name Orchestrator "$@")"
+    tmux select-pane -t "$SESSION:0.0"           # the lead (by number, as w0 has another name now)
+  else
+    record "$1" "$(split_idle "$1" "$SESSION:0" -h -p 50)"
+    tmux rename-window -t "$SESSION:0" "$(tab_name Orchestrator "$1")"; shift
+    while [ "$#" -gt 0 ]; do
+      first="$1"
+      wid=$(tmux new-window -P -F '#{window_id}' -t "$SESSION" -c "$ws" "$(idle_cmd "$first")")
+      record "$first" "$(tmux display -p -t "$wid" '#{pane_id}')"; shift
+      tmux rename-window -t "$wid" "$(tab_name "$first" ${1:+"$1"})"
+      if [ "$#" -gt 0 ]; then record "$1" "$(split_idle "$1" "$wid" -h -p 50)"; shift; fi
+    done
+  fi
+  style_windows
+}
+
 # tmux_type <pane> <command> — into its shell. A pane that is scrolled back takes the keys for
 # itself, so it leaves that first. (-q is not in every tmux.)
 tmux_type() {
@@ -327,7 +375,7 @@ tmux_wait() {
     if [ $(( i % 10 )) -eq 0 ] && ! supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null)" && [ ! -f "$d" ]; then
       case "$run" in
         "ended "*) tmux_result "$role" "$run" "$out" 124 "STALL: the worker hung and was ended" ;;
-        *) tmux_start_supervisor "$role" "$(sed -n "s/^$role .*pane=\([^ ]*\).*/\1/p" "$out/PANES.md")" "$run" "$out" ;;
+        *) tmux_start_supervisor "$role" "$(pane_id "$role" "$out")" "$run" "$out" ;;
       esac
     fi
     i=$((i+1)); sleep 0.5
@@ -358,9 +406,9 @@ tmux_stop_team() {
 }
 # tmux_owns_out <session> <workspace> — is that .agent-out this team's?
 tmux_owns_out() {
-  local p
-  for p in $(tmux list-panes -s -t "=$1" -F '#{pane_id}' 2>/dev/null || true); do
-    if grep -qE "pane=$p( |\$)" "$2/.agent-out/PANES.md" 2>/dev/null; then return 0; fi
+  local r panes out="$2/.agent-out"; panes=$(tmux list-panes -s -t "=$1" -F '#{pane_id}' 2>/dev/null || true)
+  for r in $(team_roles "$out"); do
+    if [ -n "$panes" ] && printf '%s\n' "$panes" | grep -qxF -- "$(pane_id "$r" "$out")"; then return 0; fi
   done
   return 1
 }

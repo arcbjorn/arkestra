@@ -3,14 +3,15 @@
 # `arkestra status` — a line per role: what it does now, or how it ended. Only looks:
 # nothing is changed or started.
 # =====================================================================
-# role_state <line of PANES.md> <out> [<bytes>] — sets S_ROLE, S_NAME, S_CLI, S_COLOR, S_STATE, S_MORE.
+# role_state <role> <out> [<bytes>] — sets S_ROLE, S_NAME, S_CLI, S_COLOR, S_STATE, S_MORE.
 # With <bytes> only the end of a long report is read, which is enough for the step.
 role_state() {
-  local line="$1" out="$2" since cli model
-  S_ROLE="${line%% *}"; S_NAME=$(role_name "$S_ROLE"); S_MORE=""
-  S_CLI=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/'); model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
+  local out="$2" since cli
+  S_ROLE="$1"; S_NAME=$(role_name "$1"); S_MORE=""
+  on_team "$1" "$out" || true
+  S_CLI="$T_CLI"
   if [ -s "$out/.who-$S_ROLE" ]; then S_CLI="$(sed -n 1p "$out/.who-$S_ROLE") · $(sed -n 2p "$out/.who-$S_ROLE"), for $S_CLI"
-  else S_CLI="$S_CLI · $model"; fi
+  else S_CLI="$S_CLI · $T_MODEL"; fi
   if [ ! -f "$out/.current-$S_ROLE" ] && [ ! -f "$out/.block-$S_ROLE" ]; then S_COLOR="$GRAY"; S_STATE="idle"
   elif [ -f "$out/$S_ROLE.done" ]; then
     read_result "$S_ROLE" "$out"; S_MORE="$R_SUM"
@@ -30,17 +31,15 @@ role_state() {
 }
 
 cmd_status() {
-  local repo out line runs="" back=""
-  repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  out="$repo/.agent-out"
-  [ -s "$out/PANES.md" ] || { printf "  no team is running here. All teams: %s sessions\n" "$INVOKE"; return 0; }
+  local out r runs="" back=""
+  out=$(out_here) || exit $?
+  has_team "$out" || { printf "  no team is running here. All teams: %s sessions\n" "$INVOKE"; return 0; }
   if team_load "$out"; then runs=1
   else printf "  ${YELLOW}the team is not running any more. This is what it left:${NC}\n"; back=1; fi
   case "${runs:+$(lead_state "$out")}" in ""|up) : ;;
     *) back=1; printf "  ${B}%-12s${NC}  ${YELLOW}%-14s${NC}\n" Orchestrator "$(lead_state "$out")" ;; esac
-  while IFS= read -r line; do
-    [ -n "${line%% *}" ] || continue
-    role_state "$line" "$out"
+  for r in $(team_roles "$out"); do
+    role_state "$r" "$out"
     if [ -n "$runs" ] && ! is_open "$S_ROLE" "$out"; then
       back=1
       case "$S_STATE" in
@@ -50,7 +49,7 @@ cmd_status() {
     fi
     printf "  ${B}%-12s${NC}  ${S_COLOR}%-14s${NC}  ${GRAY}%s${NC}\n" "$S_NAME" "$S_STATE" "$S_CLI"
     [ -z "$S_MORE" ] || printf "                %s\n" "$S_MORE"
-  done < "$out/PANES.md"
+  done
   [ -z "$back" ] || in_lead || printf "  ${GRAY}to bring back what is closed: %s restore${NC}\n" "$INVOKE"
 }
 
@@ -58,18 +57,17 @@ cmd_status() {
 # shows it every few seconds (see lead_settings): a line for each worker at work, and one for
 # the others. Nothing as long as no one had a task.
 cmd_line() {
-  local out line rest="" began="" sep=""
-  out="$(git rev-parse --show-toplevel 2>/dev/null)/.agent-out"; [ -s "$out/PANES.md" ] || return 0
-  while IFS= read -r line; do
-    [ -n "${line%% *}" ] || continue
-    role_state "$line" "$out" 65536
+  local out r rest="" began="" sep=""
+  out=$(out_here 2>/dev/null) || return 0
+  for r in $(team_roles "$out"); do
+    role_state "$r" "$out" 65536
     [ "$S_STATE" = idle ] || began=1
     case "$S_STATE" in
       works*) printf "${CYAN}▶${NC} ${B}%s${NC} ${GRAY}%s${NC}  %s\n" "$S_NAME" "${S_STATE#works, }" "$S_MORE" ;;
       "asks you"|unknown) printf "${YELLOW}! ${B}%s${NC} ${YELLOW}%s${NC}  %s\n" "$S_NAME" "$S_STATE" "$S_MORE" ;;
       *) rest="$rest$sep$S_COLOR$S_NAME $S_STATE$NC"; sep=" ${GRAY}·${NC} " ;;
     esac
-  done < "$out/PANES.md"
+  done
   if [ -n "$began" ] && [ -n "$rest" ]; then printf "$(printf '%s' "$rest" | sed 's/%/%%/g')\n"; fi
 }
 
@@ -166,9 +164,8 @@ runs() {
     }' $files )
 }
 cmd_log() {
-  local repo out d n f
-  repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  out="$repo/.agent-out"; n="${1:-}"
+  local out d n="${1:-}" f
+  out=$(out_here) || exit $?
   if [ -z "$n" ]; then
     d=$(runs "$out") || true
     if [ -n "$d" ]; then printf '%s\n' "$d"; printf "  ${GRAY}one of them in full: %s log <number>${NC}\n" "$INVOKE"

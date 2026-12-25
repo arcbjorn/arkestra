@@ -48,18 +48,15 @@ cmd_dispatch() {
   done
   [ -n "$role" ] && [ -n "$task" ] || die "dispatch [--wait] [--check \"<command>\"] [--effort low|medium|high|xhigh] <role> \"<task>\""
   role=$(role_id "$role")
-  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  local out="$repo/.agent-out"
-  [ ! -f "$out/PANES.md" ] || one_dispatch "$out"
-  local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$out/PANES.md" 2>/dev/null || true)
-  if [ -z "$line" ] && is_role "$role" && [ -s "$out/PANES.md" ]; then
-    die "the $(role_name "$role") is not on this team — nothing dispatched. If the user wants it: $INVOKE add $role"
+  local out; out=$(out_here) || exit $?
+  if has_team "$out"; then one_dispatch "$out"; fi
+  if ! on_team "$role" "$out"; then
+    if is_role "$role" && has_team "$out"; then
+      die "the $(role_name "$role") is not on this team — nothing dispatched. If the user wants it: $INVOKE add $role"
+    fi
+    die "role '$role' not found in PANES.md (is the team running?)"
   fi
-  [ -n "$line" ] || die "role '$role' not found in PANES.md (is the team running?)"
-  local pane harness model
-  pane=$(echo "$line"    | sed -E 's/.*pane=([^ ]+).*/\1/')
-  harness=$(echo "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
-  model=$(echo "$line"   | sed -E 's/.*model=(.+)$/\1/')   # model is last; may contain spaces
+  local pane="$T_PANE" harness="$T_CLI" model="$T_MODEL"
   # Two writers in one tree ruin each other's work. A lead that is woken, not blocked, is
   # free to start one too early.
   if in_lead && writes "$role"; then

@@ -1,69 +1,76 @@
 # shellcheck shell=bash
 # =====================================================================
-# THE TEAM FILE: .agent-out/PANES.md
+# THE TEAM: who is on it, in which pane
 # =====================================================================
-# A line for each role: its pane, its CLI, and its model, which may contain spaces.
+# .agent-out/PANES.md has a line for each role, in the order of PRIORITY:
+#
+#   coding  pane=block:0a1b2c  harness=omp  model=some/model
+#
+# The model may contain spaces, so it is the rest of the line. Only this file knows how such
+# a line looks: on_team reads it, team_write changes it.
 
-# panes_update <role> <pane> <harness> <model> <file> — rewrite one role's line in
-# PANES.md, keeping the layout dispatch parses. "-" leaves a field as it is.
-# Locked: on Rex, readers dispatched in parallel each record a new pane id, and
-# an unlocked read-modify-write would lose one of them.
-panes_update() {
-  local f="$5" i=0 tmp
+# out_here — the .agent-out of the checkout we are in, whether there is one or not
+out_here() {
+  local top; top=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
+  printf '%s/.agent-out' "$top"
+}
+# has_team <out> — is there a team, running or not?
+has_team() { [ -s "$1/PANES.md" ]; }
+# team_out — out_here, for commands that cannot do without a team
+team_out() {
+  local out; out=$(out_here) || exit $?
+  has_team "$out" || die "there is no team here. Go to the folder that stands on top of its panes; all teams: $INVOKE sessions"
+  printf '%s' "$out"
+}
+
+# on_team <role> <out> — is it? Sets T_PANE, T_CLI and T_MODEL, which are empty if it is not.
+T_PANE="" T_CLI="" T_MODEL=""
+on_team() {
+  local role pane cli model
+  T_PANE="" T_CLI="" T_MODEL=""
+  [ -f "$2/PANES.md" ] || return 1
+  while read -r role pane cli model || [ -n "$role" ]; do
+    [ "$role" = "$1" ] || continue
+    T_PANE="${pane#pane=}" T_CLI="${cli#harness=}" T_MODEL="${model#model=}"
+    return 0
+  done < "$2/PANES.md"
+  return 1
+}
+# team_roles <out> — all of them, a line each
+team_roles() { awk 'NF {print $1}' "$1/PANES.md" 2>/dev/null || true; }
+# team_menu <out> — the same with CLI and model, to choose from
+team_menu() {
+  local r
+  for r in $(team_roles "$1"); do
+    on_team "$r" "$1" && printf '%s  (%s · %s)\n' "$(role_name "$r")" "$T_CLI" "$T_MODEL"
+  done
+}
+
+# team_new <out> — a team of nobody yet
+team_new() { : > "$1/PANES.md"; }
+
+# team_write <out> <role> [<pane> <cli> <model>] — its line, at its place. "-" leaves a field
+# as it is, and a role that has left in the meantime stays away. With nothing but its name,
+# the role leaves.
+# Locked: on Rex, readers dispatched in parallel each record a new pane id, and an unlocked
+# read-modify-write would lose one of them. A subshell, so that the caller keeps its T_PANE.
+team_write() (
+  f="$1/PANES.md" i=0
   until mkdir "$f.lock" 2>/dev/null; do
     i=$((i+1)); [ "$i" -lt 50 ] || break    # 5s: the holder died, take over
     sleep 0.1
   done
   tmp=$(mktemp "$f.XXXXXX")
-  awk -v r="$1" -v p="$2" -v h="$3" -v m="$4" '
-    $1==r {
-      cp=$2; sub(/^pane=/, "", cp); ch=$3; sub(/^harness=/, "", ch)
-      cm=substr($0, index($0, "model=") + 6)
-      if (p != "-") cp=p; if (h != "-") ch=h; if (m != "-") cm=m
-      printf "%-7s pane=%s  harness=%s  model=%s\n", $1, cp, ch, cm; next
-    } 1' "$f" > "$tmp" && mv "$tmp" "$f"
-  rmdir "$f.lock" 2>/dev/null || true
-}
-
-# panes_put <role> <pane> <cli> <model> <file> — add a line, in the usual order; without a pane:
-# take it out
-panes_put() {
-  local f="$5" i=0 tmp r
-  until mkdir "$f.lock" 2>/dev/null; do i=$((i+1)); [ "$i" -lt 50 ] || break; sleep 0.1; done
-  tmp=$(mktemp "$f.XXXXXX")
   for r in $PRIORITY; do
-    if [ "$r" != "$1" ]; then awk -v r="$r" '$1==r' "$f"
-    elif [ -n "$2" ]; then printf '%-7s pane=%s  harness=%s  model=%s\n' "$1" "$2" "$3" "$4"; fi
+    if on_team "$r" "$1"; then there=1; else there=""; fi
+    if [ "$r" = "$2" ]; then
+      [ -n "${3:-}" ] || continue
+      if [ -z "$there" ] && { [ "$3" = - ] || [ "$4" = - ] || [ "$5" = - ]; }; then continue; fi
+      [ "$3" = - ] || T_PANE="$3"
+      [ "$4" = - ] || T_CLI="$4"
+      [ "$5" = - ] || T_MODEL="$5"
+    elif [ -z "$there" ]; then continue; fi
+    printf '%-7s pane=%s  harness=%s  model=%s\n' "$r" "$T_PANE" "$T_CLI" "$T_MODEL"
   done > "$tmp" && mv "$tmp" "$f"
   rmdir "$f.lock" 2>/dev/null || true
-}
-
-team_roles() { awk 'NF {print $1}' "$1/PANES.md" 2>/dev/null || true; }
-
-team_out() {
-  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  [ -s "$repo/.agent-out/PANES.md" ] || die "there is no team here. Go to the folder that stands on top of its panes; all teams: $INVOKE sessions"
-  printf '%s' "$repo/.agent-out"
-}
-
-live_role_options() {
-  local panes="$1" r names=""
-  for r in $PRIORITY; do names="$names$r=$(role_name "$r");"; done
-  awk -v names="$names" '
-    BEGIN { k = split(names, l, ";"); for (i = 1; i <= k; i++) { split(l[i], p, "="); full[p[1]] = p[2] } }
-    NF {
-      role=$1
-      harness=""
-      model=""
-      for (i=2; i<=NF; i++) {
-        if ($i ~ /^harness=/) {
-          harness=substr($i, 9)
-        } else if ($i ~ /^model=/) {
-          model=substr($0, index($0, $i) + 6)
-          break
-        }
-      }
-      printf "%s  (%s · %s)\n", role in full ? full[role] : role, harness, model
-    }
-  ' "$panes"
-}
+)

@@ -7,7 +7,7 @@ launch() {
   local roles="$1" repo="$2" ws="$3"
   ignore_scratch "$repo"
   local out="$ws/.agent-out"; mkdir -p "$out"
-  : > "$out/PANES.md"   # role -> pane map the orchestrator reads to dispatch
+  team_new "$out"
   local r; for r in $PRIORITY; do forget_runs "$r" "$out"; done      # of an earlier team
   rm -f "${out:?}/.down"
   last_run "$out" > "$out/.log-before"
@@ -18,11 +18,7 @@ launch() {
   # shellcheck disable=SC2086
   layout_new $roles > "$out/.layout"
   # the lead must dispatch only to roles that are on this team
-  local rr rm rh
-  for rr in $roles; do
-    eval "rm=\${RESOLVED_$rr}"; eval "rh=\${RESOLVED_H_$rr}"
-    printf '%s %s %s\n' "$rr" "$rh" "$rm"
-  done | write_brief "$out"
+  for r in $roles; do resolved "$r"; printf '%s %s %s\n' "$r" "$T_CLI" "$T_MODEL"; done | write_brief "$out"
   lead_settings "$out"
 
   rm -f "${out:?}/REX" "${out:?}/.wakes" "${out:?}/.news" "${out:?}/.lead-session"
@@ -45,65 +41,9 @@ forget_runs() {
 # open_team <roles> <repo> <workspace> — a session with a pane for the lead, which runs
 # .orch.sh, and one for each role.
 open_team() {
-  local roles="$1" repo="$2" ws="$3" out="$3/.agent-out"
-  if [ "$MUX" = rex ]; then launch_rex "$roles" "$repo" "$ws"; return; fi
-
-  # SESSION is already a unique name (resolve_session); do NOT kill siblings.
-  # Start the orchestrator as the pane command instead of typing it with
-  # send-keys; this keeps the launch command out of visible scrollback.
-  tmux new-session -d -s "$SESSION" -n w0 -c "$ws" "bash $(shquote "$out/.orch.sh")"
-  tmux set -t "$SESSION" @arkestra_root "$repo"
-  tmux set -t "$SESSION" @arkestra_workspace "$ws"
-  tmux set -t "$SESSION" @arkestra_path "$(short_path "$ws")"
-  style_session                                       # modern status bar + pane borders
-  local lead; lead=$(tmux display -p -t "$SESSION:w0" '#{pane_id}')
-  lead_note "$out" pane "$lead"
-  tmux_title "$lead" "$(pane_name lead "$ORCH")"
-
-  set -- $roles
-  local n=$#
-
-  # idle_cmd: the shell command a worker pane LAUNCHES with — print the banner,
-  # then exec an interactive shell. The banner is program OUTPUT, never a typed
-  # command, so it can't echo or wrap (the old `send-keys cat` bug).
-  idle_cmd() {
-    local role="$1" model harness
-    eval "model=\${RESOLVED_$role}"; eval "harness=\${RESOLVED_H_$role}"
-    banner_for "$role" "$harness" "$model" > "$out/.banner-$role"
-    echo "clear; cat $(shquote "$out/.banner-$role"); exec ${SHELL:-/bin/zsh}"
-  }
-  record() {  # role  pane_id
-    local role="$1" pid="$2" model harness
-    eval "model=\${RESOLVED_$role}"; eval "harness=\${RESOLVED_H_$role}"
-    printf '%-7s pane=%s  harness=%s  model=%s\n' "$role" "$pid" "$harness" "$model" >> "$out/PANES.md"
-    tmux_title "$pid" "$(pane_name "$role" "$harness")"
-  }
-  # split a pane and run the worker's idle command; echo the NEW pane's id.
-  split_idle() {  # role  target  flags...
-    local role="$1" tgt="$2"; shift 2
-    tmux split-window -P -F '#{pane_id}' "$@" -t "$tgt" -c "$ws" "$(idle_cmd "$role")"
-  }
-
-  if [ "$n" -le 2 ]; then
-    [ "$n" -ge 1 ] && record "$1" "$(split_idle "$1" "$SESSION:w0" -h -p 50)"
-    [ "$n" -eq 2 ] && record "$2" "$(split_idle "$2" "$SESSION:w0.1" -v -p 50)"
-    tmux rename-window -t "$SESSION:w0" "$(tab_name Orchestrator "$@")"
-    tmux select-pane -t "$SESSION:0.0"           # focus orchestrator (by index; w0 renamed above)
-  else
-    record "$1" "$(split_idle "$1" "$SESSION:0" -h -p 50)"
-    tmux rename-window -t "$SESSION:0" "$(tab_name Orchestrator "$1")"; shift
-    local win=1
-    while [ "$#" -gt 0 ]; do
-      local r1="$1" r2=""
-      local wid; wid=$(tmux new-window -P -F '#{window_id}' -t "$SESSION" -c "$ws" "$(idle_cmd "$1")")
-      record "$1" "$(tmux display -p -t "$wid" '#{pane_id}')"
-      shift
-      [ "$#" -gt 0 ] && { r2="$1"; record "$1" "$(split_idle "$1" "$wid" -h -p 50)"; shift; }
-      tmux rename-window -t "$wid" "$(tab_name "$r1" ${r2:+"$r2"})"
-      win=$((win+1))
-    done
-  fi
-  style_windows
+  local r out="$3/.agent-out"
+  for r in $1; do resolved "$r"; banner_for "$r" "$T_CLI" "$T_MODEL" > "$out/.banner-$r"; done
+  if [ "$MUX" = rex ]; then launch_rex "$@"; else launch_tmux "$@"; fi
 }
 
 # team_ready <title> — and how to get there

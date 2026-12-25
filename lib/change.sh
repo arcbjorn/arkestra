@@ -18,30 +18,29 @@ roles_from() {
 }
 
 cmd_add() {
-  local out r id cli model line new="" lay roles
+  local out r id cli model new="" lay roles
   roles=$(roles_from add "$@") || exit $?
   out=$(team_out) || exit $?
-  for r in $roles; do [ -n "$(pane_id "$r" "$out")" ] || new="$new $r"; done
+  for r in $roles; do on_team "$r" "$out" || new="$new $r"; done
   team_load "$out" || die "the team is not running — $(restart_hint)"
   if [ -n "$new" ]; then preflight "$new" "nothing added" || exit $?; fi
   one_dispatch "$out"
   for r in $roles; do
     team_load "$out" || die "the team is not running — $(restart_hint)"
-    line=$(awk -v r="$r" '$1==r' "$out/PANES.md")
-    if [ -n "$line" ]; then
+    if on_team "$r" "$out"; then
       if is_open "$r" "$out"; then ui_ok "the $(role_name "$r") is on the team already"
       elif reopen "$r" "$out"; then ui_ok "the $(role_name "$r") is back"
       else die "could not open a pane for the $(role_name "$r")"; fi
       continue
     fi
-    eval "model=\${RESOLVED_$r:-}"; eval "cli=\${RESOLVED_H_$r:-}"
-    [ -n "$cli" ] || die "the $(role_name "$r") has just left the team — nothing added"
+    resolved "$r" || die "the $(role_name "$r") has just left the team — nothing added"
+    cli="$T_CLI" model="$T_MODEL"
     lay=$(layout_of "$out" | layout_add "$r")
     banner_for "$r" "$cli" "$model" > "$out/.banner-$r"
     place_for "$r" "$out" "$lay"
     id=$(open_idle "$r" "$out" "$cli") || die "could not open a pane for the $(role_name "$r") — nothing added"
     printf '%s\n' "$lay" > "$out/.layout"
-    panes_put "$r" "$id" "$cli" "$model" "$out/PANES.md"
+    team_write "$out" "$r" "$id" "$cli" "$model"
     name_tab "$r" "$out"; team_brief "$out"
     tell_lead "$out" "The user has added the $(role_name "$r") ($r, $cli · $model) to the team. From now on you can dispatch to it like to the others."
     ui_ok "the $(role_name "$r") is on the team: $cli · $model"
@@ -55,7 +54,7 @@ cmd_remove() {
   roles=$(roles_from remove "$@") || exit $?
   out=$(team_out) || exit $?
   one_dispatch "$out"
-  for r in $roles; do [ -n "$(pane_id "$r" "$out")" ] || die "the $(role_name "$r") is not on this team — nothing removed"; done
+  for r in $roles; do on_team "$r" "$out" || die "the $(role_name "$r") is not on this team — nothing removed"; done
   for r in $roles; do
     name=$(role_name "$r"); id=$(pane_id "$r" "$out")
     [ "$(team_roles "$out" | grep -c .)" -gt 1 ] || die "the $name is the only one left — nothing removed. To end the team: $INVOKE stop"
@@ -77,7 +76,7 @@ cmd_remove() {
     forget_runs "$r" "$out"; rm -f "${out:?}/$r.done"
     mate=$(layout_of "$out" | awk -v r="$r" '{ for (i = 1; i <= NF; i++) if ($i == r) { $i = ""; print; exit } }')
     layout_of "$out" | layout_drop "$r" > "$out/.layout.tmp"; mv -f "$out/.layout.tmp" "$out/.layout"
-    panes_put "$r" "" "" "" "$out/PANES.md"
+    team_write "$out" "$r"
     for id in $mate; do name_tab "$id" "$out"; done
     team_brief "$out"
     tell_lead "$out" "The user has removed the $name ($r) from the team. Do not dispatch to it any more.${n:+ What came of its last task: $INVOKE log $n}"
@@ -118,9 +117,13 @@ cmd_restore() {
 # restore_team <out> — nothing is left of the session: every pane was closed, or the computer
 # was restarted. The same team again, with what it has done so far.
 restore_team() {
-  local out="$1" ws="${1%/.agent-out}" root roles r line cli model mux=tmux old
+  local out="$1" ws="${1%/.agent-out}" root roles r mux=tmux old
   roles=$(team_roles "$out" | tr '\n' ' ')
-  if [ -f "$out/REX" ] || grep -q 'pane=block:' "$out/PANES.md"; then mux=rex; fi
+  [ ! -f "$out/REX" ] || mux=rex
+  for r in $roles; do
+    on_team "$r" "$out"; resolve_to "$r" "$T_CLI" "$T_MODEL"
+    case "$T_PANE" in block:*) mux=rex ;; esac
+  done
   if [ "$mux" = rex ]; then
     # A server that does not answer may still have the team.
     rex_detect true || die "cannot use Rex, where this team was: $REX_WHY"
@@ -131,19 +134,14 @@ restore_team() {
     fi
   fi
   ARKESTRA_MUX=$mux select_mux
-  for r in $roles; do
-    settle "$r" "$out"
-    line=$(awk -v r="$r" '$1==r{print; exit}' "$out/PANES.md")
-    cli=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/'); model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
-    eval "RESOLVED_$r=\"\$model\""; eval "RESOLVED_H_$r=\"\$cli\""
-  done
+  for r in $roles; do settle "$r" "$out"; done
   root=$(lead_field "$out" root); [ -d "$root" ] || root="$ws"
   SESSION=$(lead_field "$out" name)
   if [ -z "$SESSION" ] || session_exists "$SESSION"; then SESSION="$SESSION_PREFIX-$(auto_name)"; fi
   lead_again "$out"
   # shellcheck disable=SC2086
   layout_new $roles > "$out/.layout"
-  old=$(cat "$out/PANES.md"); : > "$out/PANES.md"; rm -f "${out:?}/REX"
+  old=$(cat "$out/PANES.md"); team_new "$out"; rm -f "${out:?}/REX"
   if ! { ( open_team "$roles" "$root" "$ws" ) && team_load "$out"; }; then
     printf '%s\n' "$old" > "$out/PANES.md"; rm -f "${out:?}/.lead-up"
     die "the team could not be brought back"
@@ -155,74 +153,40 @@ restore_team() {
 
 # =====================================================================
 # `arkestra model [<role>] [[<harness>] <model>]` — change a LIVE team's worker
-# model without restarting. Workers are stateless per-dispatch (dispatch reads
-# harness/model from PANES.md each time), so rewriting PANES.md is enough — the
-# orchestrator (pane 0) keeps all its context. Refreshes the worker's banner too.
+# model without restarting. A dispatch looks up CLI and model each time, so it is enough to
+# change them there; the orchestrator keeps all its context. The pane gets a new banner.
 # =====================================================================
 
 cmd_model() {
-  local role="${1:-}" a2="${2:-}" a3="${3:-}"
-  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  local panes="$repo/.agent-out/PANES.md"
-  [ -f "$panes" ] || die "no running team found ($panes missing)"
+  local role="${1:-}" a2="${2:-}" a3="${3:-}" out harness model pane down
+  out=$(team_out) || exit $?
   if [ -z "$role" ]; then
-    local picked_role
-    picked_role=$(ui_choose "worker to retarget:" "$(live_role_options "$panes")")
-    role=$(choice_value "$picked_role")
+    role=$(choice_value "$(ui_choose "worker to retarget:" "$(team_menu "$out")")")
     [ -n "$role" ] || die "nothing picked"
   fi
   role=$(role_id "$role")
+  on_team "$role" "$out" || die "role '$role' not on the running team (no $role line in PANES.md)"
+  pane="$T_PANE" harness="$T_CLI"
 
-  local line; line=$(awk -v r="$role" '$1==r{print; exit}' "$panes" 2>/dev/null)
-  [ -n "$line" ] || die "role '$role' not on the running team (no $role line in PANES.md)"
-
-  # Supported shapes:
-  #   model
-  #   model coding
-  #   model coding <model>
-  #   model coding opencode
-  #   model coding opencode <model>
-  local harness model pane current_harness current_model
-  pane=$(printf '%s' "$line" | sed -E 's/.*pane=([^ ]+).*/\1/')
-  current_harness=$(printf '%s' "$line" | sed -E 's/.*harness=([^ ]+).*/\1/')
-  current_model=$(printf '%s' "$line" | sed -E 's/.*model=(.+)$/\1/')
-  if [ -n "$a3" ]; then
-    harness="$a2"
-    model="$a3"
-  elif [ -n "$a2" ]; then
-    if is_harness "$a2"; then
-      harness="$a2"
-      if [ "$harness" = "$current_harness" ]; then
-        model=$(pick_model_for_harness "$harness" "$current_model")
-      else
-        model=$(pick_model_for_harness "$harness")
-      fi
-    else
-      harness="$current_harness"
-      model="$a2"
-    fi
+  # model <role> <cli> <model>, or without the CLI, or without the model, which is asked for then
+  if [ -n "$a3" ]; then harness="$a2" model="$a3"
+  elif [ -n "$a2" ] && ! is_harness "$a2"; then model="$a2"
   else
-    harness=$(pick_harness_for_role "$role" "$current_harness")
-    if [ "$harness" = "$current_harness" ]; then
-      model=$(pick_model_for_harness "$harness" "$current_model")
-    else
-      model=$(pick_model_for_harness "$harness")
-    fi
+    if [ -n "$a2" ]; then harness="$a2"; else harness=$(pick_harness_for_role "$role" "$T_CLI"); fi
+    if [ "$harness" = "$T_CLI" ]; then model=$(pick_model_for_harness "$harness" "$T_MODEL")
+    else model=$(pick_model_for_harness "$harness"); fi
   fi
 
   valid_for "$harness" "$model" || printf "  ${YELLOW}!${NC} ${DIM}%s may not list '%s' — dispatching anyway${NC}\n" "$harness" "$model" >&2
 
-  # rewrite ONLY this role's line; "-" keeps the pane, which a Rex dispatch may
-  # have replaced since we read it.
-  panes_update "$role" - "$harness" "$model" "$panes"
+  team_write "$out" "$role" - "$harness" "$model"      # a Rex dispatch may have replaced the pane since we looked
   # whoever asks for it by name wants it tried again, also if its service has just failed
-  local down="$repo/.agent-out/.down"
+  down="$out/.down"
   if [ -f "$down" ]; then
     awk -F '\t' -v c="$harness" -v m="$model" '!($2==c && $3==m)' "$down" > "$down.tmp" && mv -f "$down.tmp" "$down"
   fi
 
   # refresh the idle banner so the pane shows the new model (cosmetic but honest).
-  local out="$repo/.agent-out"
   banner_for "$role" "$harness" "$model" > "$out/.banner-$role"
   case "$pane" in
     block:*) rex_refresh_banner "$role" "$out" "$harness" ;;

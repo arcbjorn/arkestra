@@ -77,7 +77,11 @@ where_it_works() {
   [ -z "$base" ] || printf 'The branch was made from %s. Bring the commits there with "%s merge", but only if the user asks for it; never check out %s here, and leave the other folders of this repository alone.\n' "$base" "$INVOKE" "$base"
 }
 
-team_brief() { sed -E 's/^([^ ]+) +pane=[^ ]+ +harness=([^ ]+) +model=/\1 \2 /' "$1/PANES.md" | write_brief "$1"; }
+# team_brief <out> — the same for the team as it is now
+team_brief() {
+  local r
+  for r in $(team_roles "$1"); do on_team "$r" "$1" && printf '%s %s %s\n' "$r" "$T_CLI" "$T_MODEL"; done | write_brief "$1"
+}
 
 # lead_command <out> [<conversation> [<first words>]] — how the lead is started. It gets its
 # brief via each CLI's native instruction surface. Claude has a system-prompt file flag.
@@ -179,7 +183,7 @@ lead_news() {
 
 hear_news() {  # <command> — in front of what a lead gets to read anyway
   in_lead || return 0
-  case "$1" in dispatch|wait|status|log) lead_news "$(git rev-parse --show-toplevel 2>/dev/null)/.agent-out" ;; esac
+  case "$1" in dispatch|wait|status|log) lead_news "$(out_here 2>/dev/null)" ;; esac
 }
 
 # lead_settings <out> — settings for the Claude lead, on top of the user's own:

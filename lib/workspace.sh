@@ -98,7 +98,7 @@ pick_workspace() {
   if [ -n "$busy" ]; then
     printf "  ${YELLOW}!${NC} team ${B}%s${NC} works in this checkout, so this one needs a tree of its own\n    ${DIM}(if something of it was closed: %s restore)${NC}\n" "$busy" "$INVOKE" >&2
     opts="$b"
-  elif [ -s "$repo/.agent-out/PANES.md" ]; then
+  elif has_team "$repo/.agent-out"; then
     printf "  ${YELLOW}!${NC} the last team here has left its files. To go on with it instead: ${B}%s restore${NC}\n" "$INVOKE" >&2
   fi
   pick=$(ui_choose "where should the team work?" "$opts")
@@ -197,9 +197,9 @@ go_to_team() {
   case "$1" in status|log|wait|dispatch|model|map|add|remove|restore|merge) : ;; *) return 0 ;; esac
   if in_lead; then return 0; fi
   top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
-  [ ! -s "$top/.agent-out/PANES.md" ] || return 0
+  if has_team "$top/.agent-out"; then return 0; fi
   while IFS= read -r d; do
-    [ -s "$d/.agent-out/PANES.md" ] || continue
+    has_team "$d/.agent-out" || continue
     some=$(printf '%s\n%s' "$some" "$d")
     if [ -n "$(team_in "$d")" ]; then up=$(printf '%s\n%s' "$up" "$d"); opts=$(printf '%s\n%s' "$opts" ".worktrees/${d##*/}")
     else opts=$(printf '%s\n%s' "$opts" ".worktrees/${d##*/}  (not running)"); fi

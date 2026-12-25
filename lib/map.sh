@@ -125,7 +125,7 @@ map_live() {
 }
 
 cmd_map() {
-  local repo out shape=auto plan="" facts
+  local out shape=auto plan="" facts
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --plan) plan=1 ;;
@@ -135,11 +135,10 @@ cmd_map() {
     esac
     shift
   done
-  repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "not in a git repo"
-  out="$repo/.agent-out"
+  out=$(out_here) || exit $?
   command -v jq >/dev/null 2>&1 || die "the map needs jq (https://jqlang.org)"
   if [ -n "$plan" ]; then
-    [ -s "$out/PANES.md" ] || die "no team is running here, so there is nothing to plan for"
+    has_team "$out" || die "no team is running here, so there is nothing to plan for"
     map_plan "$out"
   elif [ -t 1 ]; then map_live "$out" "$shape"
   elif [ ! -s "$out/PLAN" ]; then map_missing

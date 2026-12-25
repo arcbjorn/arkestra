@@ -53,7 +53,10 @@ team_load() {
 # pane_id <role> <out> — its pane, or the one it had. "lead" is one, too.
 pane_id() {
   local id
-  if [ "$1" != lead ]; then sed -n "s/^$1 .*pane=\([^ ]*\).*/\1/p" "$2/PANES.md" 2>/dev/null || true; return 0; fi
+  if [ "$1" != lead ]; then
+    if on_team "$1" "$2"; then printf '%s\n' "$T_PANE"; fi
+    return 0
+  fi
   id=$(lead_field "$2" pane)
   [ -n "$id" ] || id=$(printf '%s\n' "$OPEN" | awk '$3=="Arkestra" && $4=="Orchestrator" {print $1; exit}')
   printf '%s\n' "$id"
@@ -118,11 +121,11 @@ open_idle() {
 
 # reopen <role> <out> — a closed pane, back in its place. Call team_load first.
 reopen() {
-  local role="$1" out="$2" id cli
+  local role="$1" out="$2" id
   settle "$role" "$out"
-  cli=$(sed -n "s/^$role .*harness=\([^ ]*\).*/\1/p" "$out/PANES.md")
   place_for "$role" "$out" "$(layout_of "$out")"
-  id=$(open_idle "$role" "$out" "$cli") || return 1
-  panes_update "$role" "$id" - - "$out/PANES.md"
+  on_team "$role" "$out" || return 1
+  id=$(open_idle "$role" "$out" "$T_CLI") || return 1
+  team_write "$out" "$role" "$id" - -
   name_tab "$role" "$out"
 }
