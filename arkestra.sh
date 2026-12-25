@@ -1924,9 +1924,9 @@ rex_dispatch() {
   rex_probe "$old"
   case "$P_STATE" in
     down) die "the Rex server is not answering — nothing dispatched" ;;
-    gone) rex_blocks "$REX_SES" | grep -q . \
-            || die "the team's Rex session is gone — nothing dispatched; $(restart_hint)"
-          old="" ;;                       # only the pane was closed: open a new one
+    gone) team_load "$out" || die "the team's Rex session is gone — nothing dispatched; $(restart_hint)"
+          place_for "$role" "$out" "$(layout_of "$out")"
+          old="" ;;                       # only the pane was closed: open a new one there
   esac
   if [ -n "$old" ] && [ -z "$P_EXIT" ]; then
     if [ "$(cat "$out/.block-$role" 2>/dev/null)" = "$old" ]; then
@@ -1981,7 +1981,7 @@ EOF
   if [ -n "$old" ]; then
     new=$(rex_open "$(pane_name "$role" "$harness")" "$ws" below "$old" --keep-open --interactive -- bash "$out/.run-$role.sh")
   else
-    new=$(rex_open "$(pane_name "$role" "$harness")" "$ws" "tab:$name" "" --keep-open --interactive -- bash "$out/.run-$role.sh")
+    new=$(open_pane "$role" "$out" "$(pane_name "$role" "$harness")" "exec bash $(shquote "$out/.run-$role.sh")" "--keep-open --interactive")
   fi || die "Rex could not open a pane for the $name — nothing dispatched"
 
   # From here the old run is history. Name the new pane first, so the old run's
@@ -1990,7 +1990,8 @@ EOF
   rm -f "${out:?}/$role.done" "${out:?}/$role.out" "${out:?}/$role.blocked" "${out:?}/.waker-$role"
   dispatched "$role" "$out" "$harness" "$model" "$task"
   panes_update "$role" "$new" - - "$out/PANES.md"
-  [ -z "$old" ] || rex_cli block close -s "$REX_SES" "$old" >/dev/null 2>&1 || true
+  if [ -n "$old" ]; then rex_cli block close -s "$REX_SES" "$old" >/dev/null 2>&1 || true
+  else name_tab "$role" "$out"; fi
   rex_start_supervisor "$role" "$new" "$out"
 
   say_dispatched "$role" Rex "$out"
@@ -2711,14 +2712,13 @@ tmux_type() {
 # tmux_dispatch <role> <pane> <harness> <model> <task> <out>
 tmux_dispatch() {
   local role="$1" pane="$2" harness="$3" model="$4" task="$5" out="$6"
-  # VERIFY THE PANE IS STILL THERE before touching any state. PANES.md is written
-  # once at launch, so it can outlive the pane it names (a human closed it,
-  # `tmux kill-pane`, the window was closed). Without this check the dispatch
-  # below would first rm the PREVIOUS run's .done/.out — destroying the last
-  # result — and only then fail on send-keys with a bare "can't find pane: %3",
-  # leaving the role with no sentinel at all for the orchestrator to read.
-  # Checking first keeps a failed dispatch side-effect-free and actionable.
-  pane_alive "$pane" || die "the $(role_name "$role") pane $pane is gone (closed or killed) — nothing dispatched; $(restart_hint)"
+  # Is the pane still there? A human may have closed it. Look before touching anything: a
+  # dispatch that cannot run must leave the last result alone.
+  team_load "$out" || die "the team's tmux session is gone — nothing dispatched; $(restart_hint)"
+  if ! is_open "$role" "$out"; then
+    reopen "$role" "$out" || die "tmux could not open a pane for the $(role_name "$role") — nothing dispatched"
+    pane=$(pane_id "$role" "$out")
+  fi
   local pane_pid; pane_pid=$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null || true)
   tmux_ready "$role" "$pane_pid" "$out"
 
