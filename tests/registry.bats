@@ -73,6 +73,21 @@ FACETS="models default valid worker install"
   done
 }
 
+@test "Codex as the Git Operator may write to git, also in a worktree, and use the network" {
+  make_repo; source_arkestra
+  ARKESTRA_PRIVATE=show
+  git -C "$REPO" worktree add -q -b w "$REPO/.worktrees/w" master
+  cd "$REPO"
+  # only that role
+  refute grep -q -e add-dir -e network <<< "$(worker_cmd codex m t)"
+  COMMITS=1
+  grep -qF -- "--add-dir '$REPO/.git' -c 'sandbox_workspace_write.network_access=true'" <<< "$(worker_cmd codex m t)"
+  mkdir -p .worktrees/w/sub; cd .worktrees/w/sub
+  grep -qF -- "--add-dir '$REPO/.git' --add-dir '$REPO/.git/worktrees/w' -c" <<< "$(harness_spec codex events m t)"
+  refute grep -q add-dir <<< "$(worker_cmd claude m t)"
+  cd /; rm -rf "$REPO"
+}
+
 @test "how hard to think reaches every CLI that can be told" {
   source_arkestra
   ARKESTRA_PRIVATE=show
