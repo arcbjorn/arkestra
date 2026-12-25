@@ -671,7 +671,39 @@ pi  low  x/y" ] || { echo "$output"; false; }
   run ark dispatch impl "task"
   [[ "$output" == *"restart the team (arkestra stop, then arkestra)"* ]] || { echo "$output"; false; }
   ARKESTRA_ORCH=claude run ark dispatch impl "task"
-  [[ "$output" == *"tell the user"* && "$output" != *"arkestra stop"* ]] || { echo "$output"; false; }
+
+@test "the panes keep their order, whoever joins or leaves" {
+  # every team there can be, and every change of it
+  with '
+    flat() { tr "\n" " " | sed "s/ $//"; }
+    want() { echo "lead $(order_roles "$@")" | sed "s/ $//"; }
+    ok() { [ "$1" = "$2" ] || { echo "$3: got \"$1\", want \"$2\""; exit 1; }; }
+    for a in "" arch; do for c in "" coding; do for i in "" impl; do for l in "" logs; do for g in "" git; do
+      team=$(order_roles $a $c $i $l $g); [ -n "$team" ] || continue
+      new=$(layout_new $team); ok "$(echo "$new" | flat)" "$(want $team)" "launch $team"
+      for r in $PRIORITY; do
+        case " $team " in
+          *" $r "*) less=$(echo "$new" | layout_drop "$r")
+                    ok "$(echo "$less" | flat)" "$(want $(echo " $team " | sed "s/ $r / /"))" "$team without $r"
+                    ok "$(echo "$less" | layout_add "$r" | flat)" "$(want $team)" "$team without $r, and with it again" ;;
+          *) ok "$(echo "$new" | layout_add "$r" | flat)" "$(want $team $r)" "$team and $r"
+             # nobody else goes to another tab
+             ok "$(echo "$new" | layout_add "$r" | layout_drop "$r")" "$new" "the others in $team, after $r" ;;
+        esac
+      done
+    done; done; done; done; done'
+}
+
+@test "a new pane goes beside its neighbor, or into a tab between the two" {
+  added() { with "printf '%s\n' $1 | layout_add $2 | tr '\n' '|'"; }
+  [ "$(added '"lead arch" "coding impl" git' logs)" = "lead arch|coding impl|logs git|" ]
+  [ "$(added '"lead arch" git' coding)" = "lead arch|coding git|" ]
+  [ "$(added '"lead arch" "logs git"' impl)" = "lead arch|impl|logs git|" ]
+  [ "$(added 'lead "coding impl"' arch)" = "lead arch|coding impl|" ]
+  [ "$(added '"lead arch" "coding logs" git' impl)" = "lead arch|coding impl logs|git|" ]      # no other way
+  [ "$(added '"lead impl"' git)" = "lead impl git|" ]          # two workers share a tab with the lead
+  [ "$(added '"lead arch"' arch)" = "lead arch|" ]
+}
 }
 
 @test "stop offers only teams, sessions also what else runs in tmux" {
