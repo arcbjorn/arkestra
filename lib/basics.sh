@@ -51,11 +51,7 @@ canonical_dir() { (cd "$1" 2>/dev/null && pwd -P) || return 1; }
 # real_path <path> — without links. The system's sandbox knows files only by that name, and
 # would let everything through for a rule about a link.
 real_path() {
-  local f="$1" to i=0
-  while [ -L "$f" ] && [ "$i" -lt 20 ]; do
-    i=$((i+1)); to=$(readlink "$f")
-    case "$to" in /*) f="$to" ;; *) f="$(dirname "$f")/$to" ;; esac
-  done
+  local f; f=$(link_end "$1")
   if [ -d "$f" ]; then ( cd "$f" && pwd -P )
   elif [ -d "$(dirname "$f")" ]; then printf '%s/%s\n' "$(cd "$(dirname "$f")" && pwd -P)" "$(basename "$f")"
   else printf '%s\n' "$f"; fi

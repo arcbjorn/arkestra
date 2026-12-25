@@ -46,13 +46,15 @@ die() { printf "${RED}✗${NC} %s\n" "$*" >&2; exit 1; }
 
 # self_dir — the folder this script really lives in. install.sh puts LINKS to it
 # into ~/.local/bin, and next to a link there is no brief and no installer.
-self_dir() {
-  local f="${BASH_SOURCE[0]}" to
-  while [ -L "$f" ]; do
-    to=$(readlink "$f")
+self_dir() { (cd "$(dirname "$(link_end "${BASH_SOURCE[0]}")")" && pwd); }
+# link_end <path> — what a link, or a link to a link, leads to in the end
+link_end() {
+  local f="$1" to i=0
+  while [ -L "$f" ] && [ "$i" -lt 20 ]; do
+    i=$((i+1)); to=$(readlink "$f")
     case "$to" in /*) f="$to" ;; *) f="$(dirname "$f")/$to" ;; esac
   done
-  (cd "$(dirname "$f")" && pwd)
+  printf '%s\n' "$f"
 }
 
 # The rest is in lib/, a file for each topic. They hold functions and settings, and nothing in
