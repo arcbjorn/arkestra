@@ -20,8 +20,9 @@ if command -v make >/dev/null 2>&1; then
   make syntax
   make lint
 else
-  for f in arkestra.sh install.sh; do bash -n "$f"; done
+  for f in arkestra.sh lib/*.sh install.sh; do bash -n "$f"; done
   if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck --severity=warning arkestra.sh install.sh
+    shellcheck --severity=warning install.sh
+    shellcheck -x -a -P SCRIPTDIR/lib --severity=warning arkestra.sh
   fi
 fi
