@@ -1811,34 +1811,14 @@ rex_open_idle() {
     sh -c "cat $(shquote "$3/.banner-$1") 2>/dev/null; exec $(shquote "${SHELL:-/bin/sh}")"
 }
 
-# launch_rex <roles> <repo> <workspace> <orch_cmd> — one Rex session per team.
+# launch_rex <roles> <repo> <workspace> — one Rex session per team.
 launch_rex() {
-  local roles="$1" repo="$2" ws="$3" orch_cmd="$4" out="$3/.agent-out"
-  local r v made orch pane label model harness
+  local roles="$1" repo="$2" ws="$3" out="$3/.agent-out"
+  local r made orch pane label model harness
   for r in $roles; do
     eval "model=\${RESOLVED_$r}"; eval "harness=\${RESOLVED_H_$r}"
     banner_for "$r" "$harness" "$model" > "$out/.banner-$r"
   done
-
-  # A Rex pane gets a fresh login environment, not ours. Hand over the PATH that
-  # passed pre-flight and arkestra's own settings, or `arkestra dispatch` could
-  # be missing, or behave differently, in the orchestrator's shell.
-  {
-    echo '#!/usr/bin/env bash'
-    printf 'export PATH=%s\n' "$(shquote "$PATH")"
-    # a pane is not told when it runs on a server other than the default one
-    printf 'export REX_SERVER=%s\n' "$(shquote "$REX_ENDPOINT")"
-    # REX_* is hidden from the commands some orchestrators run (Codex); `stop`
-    # needs to know which pane it is in.
-    echo 'export ARKESTRA_BLOCK="${REX_BLOCK:-}"'
-    for v in ARKESTRA_INVOKE ARKESTRA_STALL ARKESTRA_COMMAND ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT ARKESTRA_VIEW ARKESTRA_PRIVATE \
-             XDG_CONFIG_HOME XDG_STATE_HOME; do
-      eval "r=\${$v:-}"
-      if [ -n "$r" ]; then printf 'export %s=%s\n' "$v" "$(shquote "$r")"; fi
-    done
-    echo 'trap : INT'      # Ctrl-C ends the orchestrator, not the pane
-    printf 'clear\n%s\nexec %s\n' "$orch_cmd" "$(shquote "${SHELL:-/bin/sh}")"
-  } > "$out/.orch.sh"
 
   set -- $roles
   if [ "$#" -eq 2 ]; then label=$(tab_name Orchestrator "$@"); else label=$(tab_name Orchestrator "$1"); fi
@@ -1850,6 +1830,7 @@ launch_rex() {
   # without a name of its own, Rex would show the one of the CLI
   rex_cli block rename -s "$REX_SES" "$orch" "$(rex_title "$(pane_name lead "$ORCH")" "$ws")" >/dev/null 2>&1 || true
   printf 'session=%s\nserver=%s\nbin=%s\n' "$REX_SES" "$REX_ENDPOINT" "$REX_BIN" > "$out/REX"
+  lead_note "$out" pane "$orch"
   # Rex sessions carry no metadata of ours, so remember what this one is for.
   # `stop` only ever touches sessions that have a file here.
   mkdir -p "$REX_STATE"
@@ -1874,10 +1855,6 @@ launch_rex() {
       if [ "$#" -gt 0 ]; then rex_place "$1" right "$pane"; shift; fi
     done
   fi
-
-  ui_title "team launched" "in Rex"
-  printf "  ${GREEN}✓${NC} session  ${B}%s${NC}  ${GRAY}(in Rex's session list, or: %s attach %s)${NC}\n" "$SESSION" "$INVOKE" "$SESSION" >&2
-  printf "  ${GRAY}·${NC} stop     ${DIM}%s stop${NC}\n" "$INVOKE" >&2
 }
 
 # rex_probe <pane> — one snapshot of a pane, in one round trip. Sets:
@@ -2294,74 +2271,57 @@ launch() {
   ignore_scratch "$repo"
   local out="$ws/.agent-out"; mkdir -p "$out"
   : > "$out/PANES.md"   # role -> pane map the orchestrator reads to dispatch
-  local r; for r in $PRIORITY; do      # runs of an earlier team
-    keep_run "$r" "$out"
-    # its watchdog first, or it would report the end that comes now as a result
-    rm -f "${out:?}/.current-$r" "${out:?}/.block-$r" "${out:?}/.open-$r" "${out:?}/.log-$r" "${out:?}/.who-$r" "${out:?}/.down"
-    [ -f "$out/$r.done" ] || end_procs "$r" "$out"
-  done
+  local r; for r in $PRIORITY; do forget_runs "$r" "$out"; done      # of an earlier team
+  rm -f "${out:?}/.down"
   last_run "$out" > "$out/.log-before"
-  rm -f "${out:?}/PLAN" "${out:?}/.log-plan"      # and what it was working towards
+  rm -f "${out:?}/.lead" "${out:?}/PLAN" "${out:?}/.log-plan"      # and what it was working towards
 
-  # ROSTER: the orchestrator must dispatch ONLY to roles actually on this team.
-  # Each orchestrator gets its own brief shape; Claude keeps the original strict
-  # delegation prompt, while Codex gets a Codex-specific lead/reviewer prompt.
-  # We compose the selected brief + roster into ONE per-team file. One file
-  # avoids multiline shell-quoting, and claude rejects mixing an inline prompt
-  # with the file flag.
-  local root; root=$(self_dir)
-  local src="$root/ORCHESTRATOR.md"
-  local brief="$out/ORCHESTRATOR.md"
-  if [ "$ORCH" = codex ] && [ -f "$root/ORCHESTRATOR-CODEX.md" ]; then
-    src="$root/ORCHESTRATOR-CODEX.md"
-    brief="$out/ORCHESTRATOR-CODEX.md"
-  fi
-  # {{INVOKE}} in the brief -> the command this install answers to (arkestra / ark),
-  # so the orchestrator dispatches via a command that exists here.
-  # Without its brief the lead would do the work itself, so do not start one.
-  [ -f "$src" ] || die "the lead's instructions are missing: $src"
-  sed "s|{{INVOKE}}|$INVOKE|g" "$src" > "$brief"
-  {
-    printf '\nTHIS TEAM has exactly these roles — dispatch ONLY to them, never any other:\n'
-    local rr rm rh
-    for rr in $roles; do
-      eval "rm=\${RESOLVED_$rr}"; eval "rh=\${RESOLVED_H_$rr}"
-      printf '  - %s: the %s (%s · %s)\n' "$rr" "$(role_name "$rr")" "$rh" "$rm"
-    done
-    printf 'If a task needs a role not listed above, tell the user it is not on this team (do NOT dispatch it).\n'
-  } >> "$brief"
+  lead_note "$out" cli "$ORCH"; lead_note "$out" name "$SESSION"; lead_note "$out" root "$repo"
+  lead_note "$out" team "$SESSION, $(date +%s)"
+  # shellcheck disable=SC2086
+  layout_new $roles > "$out/.layout"
+  # the lead must dispatch only to roles that are on this team
+  local rr rm rh
+  for rr in $roles; do
+    eval "rm=\${RESOLVED_$rr}"; eval "rh=\${RESOLVED_H_$rr}"
+    printf '%s %s %s\n' "$rr" "$rh" "$rm"
+  done | write_brief "$out"
+  lead_settings "$out"
 
-  # Start pane 0 with the chosen orchestrator, fed its composed brief
-  # (selected orchestrator brief + this team's roster) via each CLI's native
-  # instruction surface. Claude has a system-prompt file flag. Codex runs in
-  # auto mode (-a never) with full filesystem access so it can control the
-  # multiplexer's socket for dispatch/model/stop, and uses
-  # invocation-scoped developer_instructions so the TUI stays idle for the
-  # human's actual first task instead of arkestra's control brief.
-  # ARKESTRA_ORCH tells the commands it runs that a lead runs them (in_lead).
-  local orch_cmd
-  case "$ORCH" in
-    codex)  orch_cmd="ARKESTRA_ORCH=codex codex -a never -s danger-full-access -c developer_instructions=\"\$(cat $(shquote "$brief"))\"" ;;
-    *)      lead_settings "$roles" "$out"
-            orch_cmd="ARKESTRA_ORCH=claude claude --settings $(shquote "$out/lead.json") --append-system-prompt-file $(shquote "$brief")" ;;
-  esac
+  rm -f "${out:?}/REX" "${out:?}/.wakes" "${out:?}/.news" "${out:?}/.lead-session"
+  lead_script "$out" "$(lead_command "$out")"
+  open_team "$roles" "$repo" "$ws"
+  team_ready "team launched"
+}
 
-  # Retire an earlier Rex team in this workspace: without these its supervisors
-  # stand down instead of reporting into the new team's files.
-  local r
-  for r in $PRIORITY; do rm -f "${out:?}/.block-$r" "${out:?}/.sup-$r" "${out:?}/$r.blocked"; done
-  rm -f "${out:?}/REX" "${out:?}/.wakes" "${out:?}"/.wake-* "${out:?}"/.waker-* "${out:?}"/.waiter-*
-  if [ "$MUX" = rex ]; then launch_rex "$roles" "$repo" "$ws" "$orch_cmd"; return; fi
+# forget_runs <role> <out> — a new start for this role. What its last run left is kept in log/.
+forget_runs() {
+  keep_run "$1" "$2"
+  # Its watchdog first, or it would report the end that comes now as a result. Without
+  # these it stands down.
+  rm -f "${2:?}/.current-$1" "${2:?}/.block-$1" "${2:?}/.open-$1" "${2:?}/.log-$1" "${2:?}/.who-$1" "${2:?}/$1.blocked" \
+    "${2:?}/.wake-$1" "${2:?}/.waker-$1" "${2:?}/.waiter-$1"
+  [ -f "$2/$1.done" ] || end_procs "$1" "$2"
+  rm -f "${2:?}/.sup-$1"
+}
+
+# open_team <roles> <repo> <workspace> — a session with a pane for the lead, which runs
+# .orch.sh, and one for each role.
+open_team() {
+  local roles="$1" repo="$2" ws="$3" out="$3/.agent-out"
+  if [ "$MUX" = rex ]; then launch_rex "$roles" "$repo" "$ws"; return; fi
 
   # SESSION is already a unique name (resolve_session); do NOT kill siblings.
   # Start the orchestrator as the pane command instead of typing it with
   # send-keys; this keeps the launch command out of visible scrollback.
-  tmux new-session -d -s "$SESSION" -n w0 -c "$ws" "clear; $orch_cmd; exec $(shquote "${SHELL:-/bin/zsh}")"
+  tmux new-session -d -s "$SESSION" -n w0 -c "$ws" "bash $(shquote "$out/.orch.sh")"
   tmux set -t "$SESSION" @arkestra_root "$repo"
   tmux set -t "$SESSION" @arkestra_workspace "$ws"
   tmux set -t "$SESSION" @arkestra_path "$(short_path "$ws")"
   style_session                                       # modern status bar + pane borders
-  tmux_title "$(tmux display -p -t "$SESSION:w0" '#{pane_id}')" "$(pane_name lead "$ORCH")"
+  local lead; lead=$(tmux display -p -t "$SESSION:w0" '#{pane_id}')
+  lead_note "$out" pane "$lead"
+  tmux_title "$lead" "$(pane_name lead "$ORCH")"
 
   set -- $roles
   local n=$#
@@ -2407,23 +2367,140 @@ launch() {
     done
   fi
   style_windows
+}
 
-  ui_title "team launched"
+# team_ready <title> — and how to get there
+team_ready() {
+  if [ "$MUX" = rex ]; then
+    ui_title "$1" "in Rex"
+    printf "  ${GREEN}✓${NC} session  ${B}%s${NC}  ${GRAY}(in Rex's session list, or: %s attach %s)${NC}\n" "$SESSION" "$INVOKE" "$SESSION" >&2
+    printf "  ${GRAY}·${NC} stop     ${DIM}%s stop${NC}\n" "$INVOKE" >&2
+    return 0
+  fi
+  ui_title "$1"
   printf "  ${GREEN}✓${NC} attach   ${B}tmux attach -t %s${NC}\n" "$SESSION" >&2
   printf "  ${GRAY}·${NC} next window ${DIM}Ctrl-b n${NC}   ${GRAY}·${NC} zoom ${DIM}Ctrl-b z${NC}   ${GRAY}·${NC} stop ${DIM}%s stop${NC}\n" "$INVOKE" >&2
 }
 
-# lead_settings <roles> <out> — settings for the Claude lead, on top of the user's own:
+# =====================================================================
+# THE LEAD: its instructions, its program, its conversation
+# =====================================================================
+#   .lead          what `restore` has to know: cli, pane, the team's name and repo, and the
+#                  mark in the instructions ("team") by which Codex' conversation is found
+#   .orch.sh       the program of its pane
+#   .lead-up       pid of that program, only there while the lead runs
+#   .lead-session  what Claude Code says about the conversation when it begins
+#   .news          what the lead has to be told about the team
+lead_field() { sed -n "s/^$2=//p" "$1/.lead" 2>/dev/null || true; }      # out  key
+lead_note() {  # out  key  value
+  { grep -v "^$2=" "$1/.lead" 2>/dev/null || true; printf '%s=%s\n' "$2" "$3"; } > "$1/.lead.tmp" && mv -f "$1/.lead.tmp" "$1/.lead"
+}
+brief_of() { if [ "$ORCH" = codex ]; then echo "$1/ORCHESTRATOR-CODEX.md"; else echo "$1/ORCHESTRATOR.md"; fi; }
+
+# write_brief <out> — the lead's instructions, with the roles on its team, so that it gives
+# tasks to nobody else. On stdin a line for each: role, CLI, model.
+# Claude keeps the strict delegation prompt, while Codex gets a lead/reviewer prompt of its
+# own. One file avoids multiline shell-quoting, and claude rejects mixing an inline prompt
+# with the file flag.
+write_brief() {
+  local out="$1" brief src r cli model; brief=$(brief_of "$out"); src="$(self_dir)/${brief##*/}"
+  # Without its brief the lead would do the work itself, so do not start one.
+  [ -f "$src" ] || die "the lead's instructions are missing: $src"
+  {
+    # {{INVOKE}} -> the command this install answers to (arkestra / ark), so the lead
+    # dispatches via a command that exists here.
+    sed "s|{{INVOKE}}|$INVOKE|g" "$src"
+    printf '\nTHIS TEAM (%s) has exactly these roles — dispatch ONLY to them, never any other:\n' "$(lead_field "$out" team)"
+    while read -r r cli model; do
+      printf '  - %s: the %s (%s · %s)\n' "$r" "$(role_name "$r")" "$cli" "$model"
+    done
+    printf 'The user may change the team while you work. News from arkestra then says so, and "%s status" lists who is on it now: look there before you say that a role is missing.\n' "$INVOKE"
+    printf 'If a task needs a role that is not on the team, tell the user (do NOT dispatch it). If they want it on the team: %s add <role>\n' "$INVOKE"
+  } > "$brief.tmp"
+  mv -f "$brief.tmp" "$brief"
+}
+team_roles() { awk 'NF {print $1}' "$1/PANES.md" 2>/dev/null || true; }
+team_brief() { sed -E 's/^([^ ]+) +pane=[^ ]+ +harness=([^ ]+) +model=/\1 \2 /' "$1/PANES.md" | write_brief "$1"; }
+
+# lead_command <out> [<conversation> [<first words>]] — how the lead is started. It gets its
+# brief via each CLI's native instruction surface. Claude has a system-prompt file flag.
+# Codex runs in auto mode (-a never) with full filesystem access so it can control the
+# multiplexer's socket for dispatch/model/stop, and uses invocation-scoped
+# developer_instructions so the TUI stays idle for the human's actual first task instead of
+# arkestra's control brief.
+# ARKESTRA_ORCH tells the commands it runs that a lead runs them (in_lead).
+lead_command() {
+  local brief id="${2:-}" say=""; brief=$(shquote "$(brief_of "$1")")
+  [ -z "${3:-}" ] || say=" $(shquote "$3")"
+  case "$ORCH" in
+    codex) printf 'ARKESTRA_ORCH=codex codex %s-a never -s danger-full-access -c developer_instructions="$(cat %s)"%s%s' \
+             "${id:+resume }" "$brief" "${id:+ $id}" "$say" ;;
+    *)     printf 'ARKESTRA_ORCH=claude claude --settings %s --append-system-prompt-file %s%s%s' \
+             "$(shquote "$1/lead.json")" "$brief" "${id:+ --resume $id}" "$say" ;;
+  esac
+}
+
+# lead_script <out> <command> [<other command>] — write .orch.sh. The other command is for a
+# conversation that the CLI does not find after all: it says so and ends at once.
+lead_script() {
+  local out="$1" v val
+  {
+    echo '#!/usr/bin/env bash'
+    # A Rex pane gets a fresh login environment, a tmux pane that of the server. Hand over the
+    # PATH that passed pre-flight and arkestra's own settings, or `arkestra dispatch` could be
+    # missing, or behave differently, in the lead's shell.
+    printf 'export PATH=%s\n' "$(shquote "$PATH")"
+    if [ "$MUX" = rex ]; then
+      # a pane is not told when it runs on a server other than the default one
+      printf 'export REX_SERVER=%s\n' "$(shquote "$REX_ENDPOINT")"
+      # REX_* is hidden from the commands some orchestrators run (Codex); `stop`
+      # needs to know which pane it is in.
+      echo 'export ARKESTRA_BLOCK="${REX_BLOCK:-}"'
+    fi
+    for v in ARKESTRA_INVOKE ARKESTRA_STALL ARKESTRA_COMMAND ARKESTRA_TIMEOUT ARKESTRA_HARD_STRICT ARKESTRA_VIEW ARKESTRA_PRIVATE \
+             XDG_CONFIG_HOME XDG_STATE_HOME; do
+      eval "val=\${$v:-}"
+      if [ -n "$val" ]; then printf 'export %s=%s\n' "$v" "$(shquote "$val")"; fi
+    done
+    echo 'trap : INT'      # Ctrl-C ends the orchestrator, not the pane
+    printf 'up=%s\necho "$$" > "$up"\nclear\n' "$(shquote "$out/.lead-up")"
+    if [ -n "${3:-}" ]; then
+      printf 'began=$(date +%%s)\n%s || [ $(( $(date +%%s) - began )) -gt 8 ] || {\n%s\n}\n' "$2" "$3"
+    else printf '%s\n' "$2"; fi
+    printf 'rm -f "$up"\n'
+    printf '[ ! -d %s ] || printf "\\n  The orchestrator has ended. Its team is still there. To go on where it stopped: %%s restore\\n\\n" %s\n' \
+      "$(shquote "$out")" "$(shquote "$INVOKE")"
+    printf 'exec %s\n' "$(shquote "${SHELL:-/bin/sh}")"
+  } > "$out/.orch.sh.tmp"
+  mv -f "$out/.orch.sh.tmp" "$out/.orch.sh"      # new inode: bash reads a running script as it goes
+  echo "starting $(date +%s)" > "$out/.lead-up"
+}
+
+# lead_runs <out> — does it? It has a moment to start. Of a team from before .lead nobody
+# can tell, so yes.
+lead_runs() {
+  local up; [ -f "$1/.lead" ] || return 0
+  up=$(cat "$1/.lead-up" 2>/dev/null || true)
+  case "$up" in
+    "") return 1 ;;
+    starting*) [ $(( $(date +%s) - ${up#starting } )) -lt 20 ] ;;
+    *) kill -0 "$up" 2>/dev/null || return 1
+       case "$(ps -o args= -p "$up" 2>/dev/null || true)" in ""|*.orch.sh*) return 0 ;; *) return 1 ;; esac ;;
+  esac
+}
+
+# lead_settings <out> — settings for the Claude lead, on top of the user's own:
 #   env     Claude Code ends a command after 2 minutes unless the model asks for more, 10
 #           at most. `wait` may take as long as the worker does.
 #   hooks   the wake-up. After every command and at the end of every turn, one hook per
 #           role looks whether that role has a new task (.wake-<role>). If so it stays,
 #           in the background, and brings the result: with asyncRewake, exit code 2 hands
 #           the hook's stderr to Claude, and wakes it if it is idle. See cmd_wake.
+#           There is one for every role, as one can join the team later.
 #           SessionStart leaves a mark, because hooks can be switched off: without it
 #           `dispatch` tells the lead to call `wait`.
 lead_settings() {
-  local out="$2" r hooks="" cmd line=""
+  local out="$1" r hooks="" cmd line=""
   {
     printf '#!/usr/bin/env bash\nout=%s\n' "$(shquote "$out")"
     # the usual case, many times an hour: nothing to do, and nothing loaded for it
@@ -2433,7 +2510,7 @@ lead_settings() {
       "$(shquote "$INVOKE")" "$(shquote "$(self_dir)/arkestra.sh")"
   } > "$out/.wake.sh"
   json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"; }
-  for r in $1; do
+  for r in $PRIORITY; do
     cmd=$(json_str "bash $(shquote "$out/.wake.sh") $r")
     hooks="$hooks${hooks:+, }{\"type\": \"command\", \"command\": $cmd, \"asyncRewake\": true, \"timeout\": 86400}"
   done
