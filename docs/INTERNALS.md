@@ -490,7 +490,9 @@ Tested with Claude Code 2.1.357. The documentation describes `asyncRewake`, but 
 - **Claude** saves no session (`--no-session-persistence`), so even its own old conversations
   can stay closed to it. It has a sandbox for commands too, off by default. If it is on, ours
   stays away: inside another sandbox it refuses to run any command.
-- **The git role is exempt**: it needs the keys to push.
+- **The git role is exempt**: it needs the keys to push. On Codex it also gets write access to
+  `.git` and the network (`codex_commits`). Codex closes both, so it could not commit at all, unless
+  the user's own rules in `~/.codex/rules` allow it.
 
 ## Stopping without losing work
 
