@@ -181,6 +181,9 @@ ui_choose() {
   fi
 }
 
+# can_ask — is there somebody who can answer? Not in a script, a hook or a lead's shell.
+can_ask() { [ -t 0 ]; }
+
 # ui_input <prompt> [default]  -> free-text entry (gum input or read).
 # the prompt text doubles as the placeholder; [default] pre-fills (Enter keeps it).
 ui_input() {
@@ -517,10 +520,11 @@ OTHER COMMANDS:
                                          stops every one). Sessions that arkestra did
                                          not launch are never touched.
                                          --current stops this repo's only matching team.
-                                         prunes arkestra worktrees/branches, but ASKS
-                                         first if one holds uncommitted or unmerged
-                                         agent work (and keeps it if unattended).
-                                         --yes deletes it without asking.
+                                         removes a team's own worktree and branch. If
+                                         something in there is saved nowhere else, it ASKS
+                                         first: merge, keep or delete (and keeps it if
+                                         unattended). --yes deletes it without asking.
+                                         Also for what teams left that no longer run.
   @ install                   check/install deps (macOS + Arch/Linux)
   @ uninstall                 remove the links, the settings and what arkestra keeps
                                          about Rex teams and Grok; no CLI
@@ -4235,6 +4239,7 @@ tmux_teams() {
 team_field() {
   case "$1" in
     session:*) rex_team_field "$1" "$2" ;;
+    tree:*) if [ "$2" = root ]; then main_checkout "${1#tree:}"; else printf '%s\n' "${1#tree:}"; fi ;;
     *) tmux show-options -qv -t "=$1:" "@arkestra_$2" 2>/dev/null || true ;;
   esac
 }
@@ -4286,84 +4291,116 @@ tmux_owns_out() {
 }
 
 # =====================================================================
-# CLEANUP: decide, then do.
+# FINISHING: look, ask, then do.
 # =====================================================================
-# `arkestra stop` prunes the throwaway worktrees/branches a team created. Those
-# deletions use `worktree remove --force` and `branch -D` — precisely the flags
-# that override git's "you still have work here" refusals. Run blind, that
-# silently destroys agent output: uncommitted work is UNRECOVERABLE (never in
-# the object store, no reflog), and a committed agents/* branch survives only as
-# a dangling object until gc.
+# With a team go its worktree and its branch, by `worktree remove --force` and `branch -D`:
+# precisely the flags that override git's "you still have work here" refusals. Run blind,
+# that silently destroys agent output: what is not committed is UNRECOVERABLE (never in
+# the object store, no reflog), and commits that no branch names survive only until gc.
 #
-# So the decision is separated from the deletion:
+# So these are separate:
 #
-#   cleanup_plan     reads the repo, decides what WOULD be removed and whether
-#                    any of it holds unsaved work. Pure: no deletions, no tmux,
-#                    no prompts — which is what makes it testable.
-#   cleanup_execute  performs exactly the plan it is handed.
-#
-# cmd_stop puts a confirmation between them when the plan reports work at risk.
+#   cleanup_plan     looks, and says what WOULD go and what of it is saved nowhere else.
+#                    Deletes nothing and asks nothing, which is what makes it testable.
+#   finish_ask       shows that, and asks what should become of it: before the team is ended,
+#                    so that it can go on.
+#   finish_do        does what was chosen, after looking once more: a worker may have
+#                    written something in its last moment.
+#   cleanup_execute  deletes exactly what the plan that it is handed lists.
 
-# cleanup_plan <repo> <keep_out> — emit one tab-separated record per line:
+# cleanup_plan <root> <workspace> <keep_out> — one tab-separated record per line:
 #
-#   WORKTREE <path>   <status>   # status: clean | dirty:<n> | unknown
-#   BRANCH   <name>   <status>   # status: merged | unmerged
-#   OUTDIR   <path>   <status>   # status: present
-#
-# "dirty" = uncommitted or untracked files in that worktree.
-# "unmerged" = the branch tip is not reachable from any non-agents branch, so
-# deleting it drops those commits. NB we test reachability from EVERY other
-# local branch rather than from a hardcoded master: a team is branched off
-# whatever was checked out at launch, which is frequently not master.
+#   WORKTREE <path>   clean | dirty:<n> | unknown     # files that are not committed
+#   IGNORED  <path>   files:<n>                       # files that git ignores
+#   COMMITS  <path>   detached:<n>                    # commits that no branch has
+#   INSIDE   <path>   worktrees:<n>                   # somebody else's worktrees in there
+#   BRANCH   <name>   merged | unmerged
+#   OUTDIR   <path>   present                         # .agent-out, for a team in the checkout
 cleanup_plan() {
-  local repo="$1" keep_out="${2:-0}"
-  [ -n "$repo" ] || return 0
-  [ -d "$repo" ] || return 0
-
-  # --- worktrees arkestra created: .worktrees/agents-* ---
-  local wt
-  if [ -d "$repo/.worktrees" ]; then
-    for wt in "$repo"/.worktrees/agents-*; do
-      [ -d "$wt" ] || continue
-      # Ask for new files explicitly: with status.showUntrackedFiles=no, which many
-      # set for speed, git would not mention the very files that cannot be restored.
-      # And if git cannot answer, that is no proof that there is nothing.
-      local n
-      if ! n=$(git -C "$wt" status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null); then
-        printf 'WORKTREE\t%s\tunknown\n' "$wt"; continue
-      fi
-      n=$(printf '%s\n' "$n" | grep -c . || true)
-      if [ "$n" -gt 0 ]; then
-        printf 'WORKTREE\t%s\tdirty:%s\n' "$wt" "$n"
-      else
-        printf 'WORKTREE\t%s\tclean\n' "$wt"
-      fi
-    done
+  local root="$1" ws="$2" keep_out="${3:-0}" n br
+  [ -n "$root" ] && [ -n "$ws" ] && [ -d "$ws" ] || return 0
+  if [ "$ws" = "$root" ]; then
+    if [ "$keep_out" = 0 ] && [ -d "$ws/.agent-out" ]; then printf 'OUTDIR\t%s\tpresent\n' "$ws/.agent-out"; fi
+    return 0
   fi
-
-  # --- throwaway agents/* branches ---
-  # Collect the non-agents branches once; a tip reachable from any of them is
-  # already preserved somewhere the user can find it.
-  local others br tip reachable o
-  others=$(git -C "$repo" for-each-ref --format='%(refname)' refs/heads 2>/dev/null \
-    | grep -v '^refs/heads/agents/' || true)
-  for br in $(git -C "$repo" for-each-ref --format='%(refname:short)' refs/heads/agents 2>/dev/null); do
-    tip=$(git -C "$repo" rev-parse "$br" 2>/dev/null) || continue
-    reachable=no
-    for o in $others; do
-      if git -C "$repo" merge-base --is-ancestor "$tip" "$o" 2>/dev/null; then reachable=yes; break; fi
-    done
-    if [ "$reachable" = yes ]; then
-      printf 'BRANCH\t%s\tmerged\n' "$br"
-    else
-      printf 'BRANCH\t%s\tunmerged\n' "$br"
+  own_tree "$ws" || return 0
+  n=$(trees_inside "$root" "$ws" | grep -c . || true)
+  [ "$n" = 0 ] || printf 'INSIDE\t%s\tworktrees:%s\n' "$ws" "$n"
+  # Ask for new files explicitly: with status.showUntrackedFiles=no, which many
+  # set for speed, git would not mention the very files that cannot be restored.
+  # And if git cannot answer, that is no proof that there is nothing.
+  if ! tree_top "$ws" || ! n=$(git -C "$ws" status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null); then
+    printf 'WORKTREE\t%s\tunknown\n' "$ws"
+  else
+    n=$(printf '%s\n' "$n" | grep -c . || true)
+    if [ "$n" -gt 0 ]; then printf 'WORKTREE\t%s\tdirty:%s\n' "$ws" "$n"; else printf 'WORKTREE\t%s\tclean\n' "$ws"; fi
+    n=$(ignored_in "$ws" "$root" | grep -c . || true)
+    [ "$n" = 0 ] || printf 'IGNORED\t%s\tfiles:%s\n' "$ws" "$n"
+    if ! git -C "$ws" symbolic-ref -q HEAD >/dev/null; then
+      n=$(git -C "$ws" rev-list --count HEAD --not --branches --remotes --tags 2>/dev/null || echo 1)
+      [ "$n" = 0 ] || printf 'COMMITS\t%s\tdetached:%s\n' "$ws" "$n"
     fi
-  done
-
-  # --- .agent-out (sentinels + logs; regenerated on next launch) ---
-  if [ "$keep_out" -eq 0 ] && [ -d "$repo/.agent-out" ]; then
-    printf 'OUTDIR\t%s\tpresent\n' "$repo/.agent-out"
   fi
+  br=$(tree_branch "$ws")
+  git -C "$root" show-ref -q --verify "refs/heads/$br" || return 0
+  if branch_saved "$root" "$br" "$(tree_field "$ws" base)"; then printf 'BRANCH\t%s\tmerged\n' "$br"
+  else printf 'BRANCH\t%s\tunmerged\n' "$br"; fi
+}
+
+# trees_inside <repo> <folder> — other worktrees below that folder. Git deletes them along
+# with it, without a word.
+trees_inside() {
+  local d
+  git -C "$1" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | while IFS= read -r d; do
+    case "$d" in "$2"/*) [ ! -d "$d" ] || printf '%s\n' "$d" ;; esac
+  done
+}
+
+# ignored_in <workspace> <main checkout> — the files there that git ignores, and so does not
+# mention, but that would be lost: not what an install or a build makes again, and not what is
+# the same in the main checkout (see bring_along).
+ignored_in() {
+  local e f
+  git -C "$1" status --porcelain -z --ignored=matching --untracked-files=normal 2>/dev/null | while IFS= read -r -d '' e; do
+    case "$e" in '!! '*) f="${e#???}"; e="${f%/}" ;; *) continue ;; esac
+    case "$f" in .agent-out/|.worktrees/|.claude/settings.local.json) continue ;; esac
+    case "${e##*/}" in
+      node_modules|bower_components|.venv|venv|__pycache__|*.pyc|*.egg-info|.tox|.pytest_cache|.mypy_cache|.ruff_cache|\
+      target|dist|build|.build|_build|deps|DerivedData|*.o|*.tsbuildinfo|.gradle|.terraform|.direnv|\
+      .next|.nuxt|.svelte-kit|.turbo|.vite|.parcel-cache|.cache|coverage|.nyc_output|.DS_Store) continue ;;
+    esac
+    if [ -e "$2/$f" ] && diff -rq "$1/$f" "$2/$f" >/dev/null 2>&1; then continue; fi
+    printf '%s\n' "$f"
+  done
+}
+
+# branch_saved <repo> <branch> <base> — is its work anywhere else, so that the branch can go?
+# On any other branch, not only on master: a team starts from whatever was checked out. Or on
+# a remote. Or on the one it was made from, but with other commits.
+branch_saved() {
+  local to
+  [ -z "$(git -C "$1" for-each-ref --contains "refs/heads/$2" --format='%(refname)' refs/heads refs/remotes refs/tags 2>/dev/null \
+    | grep -v '^refs/heads/agents/' || true)" ] || return 0
+  for to in "${3:-HEAD}" "${3:-HEAD}@{upstream}"; do
+    if git -C "$1" rev-parse -q --verify "$to^{commit}" >/dev/null 2>&1 && same_changes "$1" "$2" "$to"; then return 0; fi
+  done
+  return 1
+}
+
+# same_changes <repo> <branch> <other> — are the changes of the branch on the other one, as
+# after "rebase and merge" (commit by commit) or "squash and merge" (all in one)?
+same_changes() {
+  local from one all
+  from=$(git -C "$1" merge-base "$2" "$3" 2>/dev/null) || return 1
+  # "-" is a commit that the other one has as well. Nothing is said about merges, which may hold
+  # changes of their own.
+  all=$(git -C "$1" cherry "$3" "$2" 2>/dev/null) || return 1
+  if [ -n "$all" ] && [ "$(git -C "$1" rev-list --merges --count "$from..$2")" = 0 ] \
+     && ! printf '%s\n' "$all" | grep -q '^+'; then return 0; fi
+  # one commit with all of it, only to compare: nothing points to it, so git drops it some day
+  one=$(GIT_AUTHOR_NAME=arkestra GIT_AUTHOR_EMAIL=arkestra GIT_COMMITTER_NAME=arkestra GIT_COMMITTER_EMAIL=arkestra \
+    git -C "$1" commit-tree "$2^{tree}" -p "$from" -m compare 2>/dev/null) || return 1
+  case "$(git -C "$1" cherry "$3" "$one" 2>/dev/null)" in -*) return 0 ;; *) return 1 ;; esac
 }
 
 # plan_at_risk <plan> — succeed if the plan would destroy unsaved work.
@@ -4371,35 +4408,127 @@ cleanup_plan() {
 # The tab has to be a real one: BSD grep reads \t as a tab, GNU grep as a plain
 # "t", and a check that never matches here deletes unsaved work without asking.
 plan_at_risk() {
-  printf '%s\n' "$1" | grep -qE "$(printf '\t')(dirty:[0-9]+|unknown|unmerged)\$"
+  printf '%s\n' "$1" | grep -qE "$(printf '\t')((dirty|files|detached|worktrees):[0-9]+|unknown|unmerged)\$"
 }
 
-# plan_render <plan> — print the plan for a human, worst first, with the
-# consequence spelled out. Only ever called when something is actually at risk.
+# plan_render <plan> <root> — what of it is saved nowhere else, for a person. Only called when
+# there is something.
 plan_render() {
-  local plan="$1" kind path status
-  printf '%s\n' "$plan" | while IFS="$(printf '\t')" read -r kind path status; do
-    [ -n "$kind" ] || continue
+  local kind path status ws base t; t=$(printf '\t')
+  ws=$(printf '%s\n' "$1" | awk -F '\t' '$1=="WORKTREE"{print $2}')
+  printf '%s\n' "$1" | while IFS="$t" read -r kind path status; do
     case "$status" in
-      dirty:*) printf "    ${RED}!${NC} %-8s %s ${RED}(%s uncommitted file(s) — unrecoverable)${NC}\n" \
-                 "worktree" "${path##*/}" "${status#dirty:}" >&2 ;;
-      unknown) printf "    ${RED}!${NC} %-8s %s ${RED}(git cannot tell what is in it)${NC}\n" \
-                 "worktree" "${path##*/}" >&2 ;;
-      unmerged) printf "    ${RED}!${NC} %-8s %s ${RED}(commits not on any other branch)${NC}\n" \
-                 "branch" "$path" >&2 ;;
+      unmerged) base=$(tree_field "$ws" base); base=${base:-$(git -C "$2" symbolic-ref -q --short HEAD || echo HEAD)}
+        local new; new=$(git -C "$2" log --format='%h %s' "$base..$path" 2>/dev/null || true)
+        printf "    ${RED}!${NC} %s on %s\n" "$(count_of "$(printf '%s\n' "$new" | grep -c . || true)" commit)" "$path" >&2
+        printf '%s\n' "$new" | head -5 | clip 90 | sed 's/^/        /' >&2
+        [ "$(printf '%s\n' "$new" | grep -c . || true)" -le 5 ] || printf "        …\n" >&2 ;;
+      dirty:*) printf "    ${RED}!${NC} %s not committed: %s\n" "$(count_of "${status#*:}" file)" \
+        "$(git -C "$path" status --porcelain --untracked-files=normal 2>/dev/null | cut -c 4- | some_of)" >&2 ;;
+      files:*) printf "    ${RED}!${NC} %s that git ignores: %s\n" "$(count_of "${status#*:}" file)" "$(ignored_in "$path" "$2" | some_of)" >&2 ;;
+      detached:*) printf "    ${RED}!${NC} %s on no branch (a detached HEAD)\n" "$(count_of "${status#*:}" commit)" >&2 ;;
+      worktrees:*) printf "    ${RED}!${NC} %s of somebody else in there: %s\n" "$(count_of "${status#*:}" worktree)" \
+        "$(trees_inside "$2" "$path" | sed "s|^$path/||" | some_of)" >&2 ;;
+      unknown) printf "    ${RED}!${NC} git cannot tell what is in it\n" >&2 ;;
     esac
   done
 }
+count_of() { if [ "$1" = 1 ]; then printf '1 %s' "$2"; else printf '%s %ss' "$1" "$2"; fi; }
+some_of() { awk 'NR<=4 {s = s (NR>1 ? ", " : "") $0} END {if (NR>4) s = s " and " NR-4 " more"; print s}' | clip 120; }
 
-# cleanup_execute <repo> <plan> — carry out exactly what the plan lists.
-# Takes the plan as input rather than re-deriving it, so what the user was shown
-# (and approved) is what actually happens.
+# finish_ask <root> <workspace> <owned> <keep_out> <yes> <runs> — what should become of what the
+# team made? Sets PLAN, and in DECISION what to do about it:
+#   remove   it goes: nothing in it is lost, or the user said so
+#   merge    its commits go to the branch it was made from; then what is saved goes
+#   branch   the worktree goes, its branch stays
+#   keep     all of it stays
+#   cancel   nothing happens, and the team goes on
+# owned=1: .agent-out is still this team's own, and not that of a later one.
+PLAN="" DECISION=""
+finish_ask() {
+  local root="$1" ws="$2" opts="" pick br base rest=""
+  PLAN="" DECISION=remove
+  if [ "$ws" = "$root" ]; then
+    if [ "$3" = 1 ]; then PLAN=$(cleanup_plan "$root" "$ws" "$4"); fi
+    return 0
+  fi
+  if [ "$4" = 1 ]; then DECISION=keep; return 0; fi
+  PLAN=$(cleanup_plan "$root" "$ws" 0)
+  # what a worktree of somebody else holds is not ours to delete, whatever the user said about this one
+  case "$PLAN" in INSIDE*) DECISION=keep ;; *) [ "$5" != 1 ] || return 0 ;; esac
+  if plan_at_risk "$PLAN"; then
+    printf "\n  ${YELLOW}⚠${NC} ${B}%s${NC} has something that is saved nowhere else:\n" ".worktrees/${ws##*/}" >&2
+    plan_render "$PLAN" "$root"
+    can_ask || DECISION=keep
+  elif [ "$6" = 1 ] || ! can_ask; then return 0
+  else
+    printf "\n  ${B}%s${NC} was left by a team that no longer runs. All in it is saved elsewhere.\n" ".worktrees/${ws##*/}" >&2
+  fi
+  [ "$DECISION" != keep ] || return 0
+
+  br=$(tree_branch "$ws"); base=$(tree_field "$ws" base)
+  case "$PLAN" in *dirty:*|*files:*|*detached:*|*unknown*) rest=1 ;; esac
+  case "$PLAN" in *unmerged*)
+    if [ "$(git -C "$ws" symbolic-ref -q --short HEAD 2>/dev/null || true)" = "$br" ] && [ -n "$base" ] \
+       && git -C "$root" show-ref -q --verify "refs/heads/$base"; then
+      opts=$(printf 'merge %s into %s%s' "$br" "$base" "${rest:+  (the rest stays in the worktree)}")
+    fi
+    case "$PLAN" in *dirty:*|*detached:*|*unknown*) : ;;
+      *) opts=$(printf '%s\nkeep the branch %s, delete the worktree' "$opts" "$br") ;; esac ;;
+  esac
+  if plan_at_risk "$PLAN"; then opts=$(printf '%s\nkeep all of it\ndelete all of it' "$opts")
+  else opts=$(printf 'delete it\nkeep it'); fi
+  opts=$(printf '%s\ncancel%s' "$opts" "$([ "$6" != 1 ] || echo ', the team goes on')")
+  pick=$(ui_choose "what should become of it?" "$(printf '%s\n' "$opts" | sed '/^$/d')")
+  case "$pick" in
+    merge*) DECISION=merge ;;
+    "keep the branch"*) DECISION=branch ;;
+    keep*) DECISION=keep ;;
+    "delete it") : ;;
+    delete*) confirm_destructive "delete this work for good?" || DECISION=cancel ;;
+    *) DECISION=cancel ;;
+  esac
+}
+
+# finish_do <root> <workspace> <plan> <decision> <yes>
+finish_do() {
+  local root="$1" ws="$2" plan="$3" now own name=".worktrees/${2##*/}"
+  if [ "$ws" = "$root" ]; then cleanup_execute "$root" "$plan"; return 0; fi
+  [ -d "$ws" ] || return 0
+  cd "$root" 2>/dev/null || cd /      # we may be in the folder that goes
+  if [ "$4" = merge ]; then
+    merge_tree "$ws" || { kept_tree "$ws"; return 0; }
+  fi
+  now=$(cleanup_plan "$root" "$ws" 0)
+  case "$4" in
+    keep) kept_tree "$ws"; return 0 ;;
+    merge) if plan_at_risk "$now"; then kept_tree "$ws"; return 0; fi ;;
+    *) if [ "$now" != "$plan" ] && [ "$5" != 1 ] && plan_at_risk "$now"; then
+         ui_err "something was still written in $name while the team ended, so nothing was deleted"
+         kept_tree "$ws"; return 0
+       fi ;;
+  esac
+  own=$(git -C "$ws" symbolic-ref -q --short HEAD 2>/dev/null || true)
+  [ "$4" != branch ] || now=$(printf '%s\n' "$now" | grep '^WORKTREE')
+  cleanup_execute "$root" "$now"
+  [ ! -d "$ws" ] || return 0
+  if [ "$4" = branch ]; then ui_ok "removed $name; its work is on the branch $(printf '%s\n' "$plan" | awk -F '\t' '$1=="BRANCH"{print $2}')"
+  elif [ -n "$own" ] && git -C "$root" show-ref -q --verify "refs/heads/$own"; then ui_ok "removed $name; its work is on the branch $own"
+  else ui_ok "removed $name and its branch"; fi
+}
+kept_tree() {
+  printf "  ${GRAY}kept %s, with its branch.${NC}\n    ${DIM}in that folder: %s restore goes on with it, %s stop finishes it${NC}\n" \
+    ".worktrees/${1##*/}" "$INVOKE" "$INVOKE" >&2
+}
+
+# cleanup_execute <repo> <plan> — delete exactly what the plan lists, and nothing that it does
+# not know to be ours.
 cleanup_execute() {
-  local repo="$1" plan="$2" kind path status
+  local repo="$1" plan="$2" kind path status said
   printf '%s\n' "$plan" | while IFS="$(printf '\t')" read -r kind path status; do
-    [ -n "$kind" ] || continue
     case "$kind" in
-      WORKTREE) git -C "$repo" worktree remove --force "$path" 2>/dev/null || true ;;
+      WORKTREE) said=$(git -C "$repo" worktree remove --force "$path" 2>&1) \
+                  || ui_err "git could not remove $path: $(printf '%s\n' "$said" | tail -1)" ;;
       BRANCH)   git -C "$repo" branch -D "$path" >/dev/null 2>&1 || true ;;
       OUTDIR)   rm -rf "$path" && printf "  ${GRAY}cleared %s${NC}\n" "$path" >&2 ;;
     esac
@@ -4411,47 +4540,12 @@ cleanup_execute() {
   rmdir "$repo/.worktrees" 2>/dev/null || true
 }
 
-# cleanup_team <root> <workspace> <owned> <keep_out> <assume_yes> — remove what THIS team
-# created: its scratch folder (owned=1: it is still the team's own) and, if it had
-# one, its worktree and branch. Other worktrees in the repo are other teams', and one
-# of those may be at work in there right now.
+# cleanup_team <root> <workspace> <owned> <keep_out> <yes> — both in one, for a team that is gone
 cleanup_team() {
-  local root="$1" ws="$2" owned="$3" keep_out="$4" yes="$5" plan=""
-  [ -n "$ws" ] && [ -d "$ws" ] || return 0
-  if [ "$ws" = "$root" ]; then
-    if [ "$keep_out" -eq 0 ] && [ "$owned" = 1 ] && [ -d "$ws/.agent-out" ]; then
-      plan=$(printf 'OUTDIR\t%s\tpresent' "$ws/.agent-out")
-    fi
-  elif [ "$keep_out" -eq 1 ]; then
-    printf "  ${GRAY}kept %s (it holds .agent-out)${NC}\n" "$ws" >&2; return 0
-  else
-    plan=$(cleanup_plan "$root" 1 | awk -F'\t' -v w="$ws" -v b="agents/${ws##*/agents-}" \
-      '($1=="WORKTREE" && $2==w) || ($1=="BRANCH" && $2==b)')
-  fi
-  cleanup_apply "$root" "$plan" "$yes"
+  [ -n "$2" ] && [ -d "$2" ] || return 0
+  finish_ask "$1" "$2" "$3" "$4" "$5" 1
+  [ "$DECISION" = cancel ] || finish_do "$1" "$2" "$PLAN" "$DECISION" "$5"
 }
-
-# cleanup_apply <repo> <plan> <assume_yes> — confirm if anything is at risk, then
-# execute exactly that plan.
-cleanup_apply() {
-  local repo="$1" plan="$2" assume_yes="$3"
-  [ -n "$plan" ] || return 0
-
-  if [ "$assume_yes" != 1 ] && plan_at_risk "$plan"; then
-    printf "\n  ${YELLOW}⚠${NC} ${B}%s${NC} has agent work that stopping would delete:\n" "$repo" >&2
-    plan_render "$plan"
-    printf "  ${DIM}keep it: merge or cherry-pick the branch, or copy the files out, then stop again.${NC}\n" >&2
-    if ! confirm_destructive "delete this work?"; then
-      printf "  ${GRAY}kept %s (session stopped; worktrees and branches left intact)${NC}\n" "$repo" >&2
-      return 0
-    fi
-  fi
-  cleanup_execute "$repo" "$plan"
-}
-
-count_of() { if [ "$1" = 1 ]; then printf '1 %s' "$2"; else printf '%s %ss' "$1" "$2"; fi; }
-some_of() { awk 'NR<=4 {s = s (NR>1 ? ", " : "") $0} END {if (NR>4) s = s " and " NR-4 " more"; print s}' | clip 120; }
-
 
 # merge_tree <workspace> — bring the commits of a team's worktree into the branch that it was
 # made from. All or nothing: if git cannot do it without a question, it is as before.
@@ -4511,7 +4605,7 @@ cmd_merge() {
 # script, a hook, CI) it answers NO: an unattended run must never be the thing
 # that deletes someone's work. `arkestra stop --yes` is the explicit opt-out.
 confirm_destructive() {
-  [ -t 0 ] || return 1
+  can_ask || return 1
   if [ "$HAS_GUM" = 1 ]; then
     # gum starts on the first button unless told otherwise, and Enter would delete
     gum confirm "$1" --affirmative="Delete" --negative="Keep" --default=false \
@@ -4529,7 +4623,8 @@ session_options() {
     [ -n "$s" ] || continue
     local win attached state
     case "$s" in session:*)
-      out=$(printf '%s\n%s\tRex\t%s' "$out" "$(rex_label "$s")" "$(rex_team_field "$s" workspace)"); continue ;; esac
+      out=$(printf '%s\n%s\tRex\t%s' "$out" "$(rex_label "$s")" "$(rex_team_field "$s" workspace)"); continue ;;
+    tree:*) out=$(printf '%s\n%s\tnot running, left its worktree' "$out" ".worktrees/${s##*/}"); continue ;; esac
     win=$(tmux list-windows -t "=$s" -F '#{window_name}' 2>/dev/null | head -1)
     attached=$(tmux display-message -p -t "=$s:" '#{session_attached}' 2>/dev/null || echo 0)
     if [ "${attached:-0}" -gt 0 ]; then state="attached"; else state="detached"; fi
@@ -4567,6 +4662,16 @@ team_pick() {
   else rex_team_id "$line" || printf '%s' "${line%%$'\t'*}"; fi      # a typed name
 }
 
+# left_trees <repo> — worktrees of teams that do not run any more, as targets for stop
+left_trees() {
+  local d
+  own_trees "$1" | while IFS= read -r d; do [ -n "$(team_in "$d")" ] || printf 'tree:%s\n' "$d"; done
+}
+say_left() {
+  [ -z "$1" ] || printf "  left by teams that no longer run: %s. To finish that: %s stop, in a terminal\n" \
+    "$(printf '%s\n' "$1" | sed 's|.*/|.worktrees/|' | some_of)" "$INVOKE" >&2
+}
+
 cmd_stop() {
   local keep_out=0 all=0 current=0 assume_yes=0
   while [ "$#" -gt 0 ]; do case "$1" in
@@ -4580,57 +4685,62 @@ cmd_stop() {
   fi
 
   rex_look
-  local sessions; sessions=$(team_list)
-  if [ -z "$sessions" ]; then printf "  ${GRAY}no running teams.${NC}\n" >&2; return 0; fi
-
-  local targets
-  if [ "$all" = 1 ]; then
-    targets="$sessions"
-  elif [ "$current" = 1 ]; then
-    local repo root count
-    repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "stop --current must run inside a git repo"
-    root=$(canonical_dir "$repo") || die "cannot resolve repo path: $repo"
+  local sessions targets="" top="" left=""
+  sessions=$(team_list); top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  [ -z "$top" ] || left=$(left_trees "$top")
+  if [ "$current" = 1 ]; then
+    local root count
+    [ -n "$top" ] || die "stop --current must run inside a git repo"
+    root=$(canonical_dir "$top") || die "cannot resolve repo path: $top"
     targets=$(current_arkestra_sessions "$sessions" "$root" || true)
+    [ -n "$targets" ] || targets=$(printf '%s\n' "$left" | grep -xF "tree:$top" || true)
     count=$(printf '%s\n' "$targets" | grep -c . || true)     # grep fails on 0
     case "$count" in
-      0) printf "  ${GRAY}no arkestra session for current repo: %s${NC}\n" "$repo" >&2; return 0 ;;
+      0) printf "  ${GRAY}no arkestra session for current repo: %s${NC}\n" "$top" >&2; say_left "$left"; return 0 ;;
       1) : ;;
-      *) printf "  ${RED}✗${NC} stop --current matched multiple sessions for ${B}%s${NC}; nothing stopped.\n" "$repo" >&2
+      *) printf "  ${RED}✗${NC} stop --current matched multiple sessions for ${B}%s${NC}; nothing stopped.\n" "$top" >&2
          session_options "$targets" | cut -f1 | sed 's/^/    /' >&2
          exit 1 ;;
     esac
-  elif [ "$(printf '%s\n' "$sessions" | grep -c .)" = 1 ]; then
-    targets="$sessions"                                # only one running
+  elif [ "$all" = 1 ]; then targets="$sessions"
   else
-    targets=$(team_pick "stop session (or --all)" "$sessions")
-    [ -n "$targets" ] || { printf "  ${DIM}cancelled.${NC}\n" >&2; return 0; }
+    # what a team has left is a question, so it is only offered where somebody can answer
+    targets="$sessions"
+    ! can_ask || targets=$(printf '%s\n%s\n' "$sessions" "$left" | sed '/^$/d')
+    if [ "$(printf '%s\n' "$targets" | grep -c .)" -gt 1 ]; then
+      targets=$(team_pick "stop which team? (or --all)" "$targets")
+      [ -n "$targets" ] || { printf "  ${DIM}cancelled.${NC}\n" >&2; return 0; }
+    fi
   fi
+  if [ -z "$targets" ]; then printf "  ${GRAY}no running teams.${NC}\n" >&2; say_left "$left"; return 0; fi
 
-  local t ws owned stopped=""
-  while IFS= read -r t; do
+  # First all questions, and the end of each team right after its own; then what became of its
+  # files. On another file handle, as the questions are answered on stdin.
+  local t root ws owned runs i=0 n=0
+  local roots wss plans dos
+  while IFS= read -r t <&3; do
     [ -n "$t" ] || continue
     # what belongs to the team has to be asked while it still exists
-    ws=$(team_field "$t" workspace); owned=0
+    ws=$(team_field "$t" workspace); root=$(team_field "$t" root); owned=0 runs=1
     case "$t" in
       session:*) if rex_owns_out "$t" "$ws"; then owned=1; fi ;;
+      tree:*)    owned=1 runs=0 ;;
       *)         if tmux_owns_out "$t" "$ws"; then owned=1; fi ;;
     esac
+    PLAN="" DECISION=remove
+    if [ -n "$ws" ] && [ -d "$ws" ]; then finish_ask "$root" "$ws" "$owned" "$keep_out" "$assume_yes" "$runs"; fi
+    if [ "$DECISION" = cancel ]; then printf "  ${DIM}cancelled: nothing has changed.${NC}\n" >&2; continue; fi
     if [ "$owned" = 1 ]; then end_team_procs "$ws/.agent-out"; runs "$ws/.agent-out" total >&2 || true; fi
-    stopped=$(printf '%s\n%s\t%s\t%s' "$stopped" "$owned" "$(team_field "$t" root)" "$ws")
-    case "$t" in session:*) rex_stop_team "$t" ;; *) tmux_stop_team "$t" ;; esac \
-      || { stopped="${stopped%$'\n'*}"; continue; }
+    case "$t" in session:*) rex_stop_team "$t" ;; tree:*) : ;; *) tmux_stop_team "$t" ;; esac || continue
     case "$t" in session:*) rm -f "${REX_STATE:?}/${t#session:}" ;; esac
-  done <<EOF
+    roots[n]="$root" wss[n]="$ws" plans[n]="$PLAN" dos[n]="$DECISION"; n=$((n+1))
+  done 3<<EOF
 $targets
 EOF
-
-  # on another file handle: a question about unsaved work is answered on stdin
-  local root
-  while IFS="$(printf '\t')" read -r owned root ws <&3; do
-    [ -z "$ws" ] || cleanup_team "$root" "$ws" "$owned" "$keep_out" "$assume_yes"
-  done 3<<EOF
-$stopped
-EOF
+  while [ "$i" -lt "$n" ]; do
+    [ -z "${wss[i]}" ] || finish_do "${roots[i]}" "${wss[i]}" "${plans[i]}" "${dos[i]}" "$assume_yes"
+    i=$((i+1))
+  done
   # Last, because it ends this process too. From /, as our directory may be gone.
   if [ -n "$REX_OWN" ]; then cd / && rex_cli kill "$REX_OWN" >/dev/null 2>&1; fi
   if [ -n "$TMUX_OWN" ]; then cd / && tmux kill-session -t "=$TMUX_OWN" 2>/dev/null; fi
