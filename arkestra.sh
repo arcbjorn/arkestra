@@ -1483,9 +1483,9 @@ order_roles() { local want=" $* " out=""; for p in $PRIORITY; do
 # left out, and only a team of nobody is refused.
 # =====================================================================
 ANY_TEAM=0 TEAM=""
-probe() {
-  local roles="$1"; shift
-  local blocked=0 why
+probe() { preflight "$1" "nothing launched" || return $?; confirm_launch; }
+preflight() {  # <roles> <what to say if it is refused>
+  local roles="$1" blocked=0 why
   TEAM=""
   # shellcheck disable=SC2086
   [ -z "$ASKING" ] || wait $ASKING 2>/dev/null || true
@@ -1534,7 +1534,7 @@ EOF
   done
   [ -n "$TEAM" ] || blocked=1
   if [ "$blocked" -eq 1 ]; then
-    printf "\n  ${RED}✗ blocked${NC} ${DIM}— fix the model(s) above, then rerun. nothing launched.${NC}\n" >&2
+    printf "\n  ${RED}✗ blocked${NC} ${DIM}— fix the model(s) above, then rerun. %s.${NC}\n" "$2" >&2
     if [ -z "$TEAM" ] && [ "$ANY_TEAM" = 1 ]; then      # a newcomer with nothing but the lead's CLI
       local lead_model=sonnet; [ "$ORCH" != codex ] || lead_model=$(default_for codex)
       printf "    To give every role to %s: ${B}%s set all %s %s${NC}\n" "$ORCH" "$INVOKE" "$ORCH" "${lead_model:-<model>}" >&2
@@ -1542,6 +1542,8 @@ EOF
     return 1
   fi
   printf "\n" >&2
+}
+confirm_launch() {
   if [ "$HAS_GUM" = 1 ]; then
     gum confirm "Launch this team?" --affirmative="Launch" --negative="Cancel" \
       --selected.background="2" --selected.foreground="0" && return 0
