@@ -13,7 +13,9 @@ setup() { arkestra_setup; }
 teardown() { arkestra_teardown; }
 
 # the scripts' code, without comment lines
-code() { grep -vhE '^[[:space:]]*#' "$ROOT/arkestra.sh" "$ROOT/install.sh" "$ROOT/tests/run.sh"; }
+code() { grep -vhE '^[[:space:]]*#' "$ROOT/arkestra.sh" "$ROOT"/lib/*.sh "$ROOT/install.sh" "$ROOT/tests/run.sh"; }
+# the lines of these functions
+body() { local f; for f in "$@"; do sed -n "/^$f() {/,/^}/p" "$ROOT/arkestra.sh" "$ROOT"/lib/*.sh; done; }
 # subcommands main() answers to, one per line
 commands() {
   sed -n '/^main() {/,/esac/p' "$ROOT/arkestra.sh" | sed -nE 's/^    ([a-z|]+)\) .*/\1/p' | tr '|' '\n' | grep -vx 'ls'
@@ -52,6 +54,30 @@ commands() {
 }
 
 # ---------------------------------------------------------------------------
+# the parts in lib/
+# ---------------------------------------------------------------------------
+
+@test "every part is loaded, and says in one line what it is for" {
+  local f
+  for f in "$ROOT"/lib/*.sh; do
+    grep -qF ". \"\$LIB/$(basename "$f")\"" "$ROOT/arkestra.sh" || { echo "never loaded: $f"; return 1; }
+    grep -qF "\`$(basename "$f" .sh)\`" "$ROOT/docs/INTERNALS.md" || { echo "not in INTERNALS.md: $f"; return 1; }
+  done
+}
+
+@test "a function has one definition" {
+  # with many files the second one would win, silently
+  run bash -c "cat '$ROOT/arkestra.sh' '$ROOT'/lib/*.sh | sed '/<<.EOF.\$/,/^EOF\$/d' | grep -oE '^[a-z_][a-z0-9_]*\(\)' | sort | uniq -d"
+  [ -z "$output" ] || { echo "$output"; return 1; }
+}
+
+@test "loading it says nothing and leaves nothing behind" {
+  run bash -c "cd '$FAKE_HOME' && source '$ARKESTRA' && ls -A"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ] || { echo "$output"; return 1; }
+}
+
+# ---------------------------------------------------------------------------
 # docs that match the code
 # ---------------------------------------------------------------------------
 
@@ -79,7 +105,7 @@ EXPERIMENTAL="map"
     part="$part
 $(cat "$ROOT/docs/MAP.md")"
     printf '%s\n' "$part" | grep -qE "arkestra $c( |$|\`)" || { echo "no experimental section for: $c"; return 1; }
-    for o in $(sed -n "/^cmd_$c() {/,/^}/p" "$ROOT/arkestra.sh" | grep -oE '^ +--[a-z-]+[)]' | tr -d ' )'); do
+    for o in $(body "cmd_$c" | grep -oE '^ +--[a-z-]+[)]' | tr -d ' )'); do
       printf '%s\n' "$part" | grep -qF -- "$o" || { echo "not in the README: $o"; return 1; }
     done
     refute grep -nE "arkestra $c( |$|\`)" <(awk '/^## /{f = /[(]experimental[)]/} !f' "$ROOT/README.md")
@@ -88,7 +114,7 @@ $(cat "$ROOT/docs/MAP.md")"
 
 @test "every option is in the help and in the README" {
   local o help; help=$(bash "$ARKESTRA" --help)
-  for o in $(sed -n '/^main() {/,/^}/p;/^cmd_stop() {/,/^}/p;/^cmd_dispatch() {/,/^}/p;/^cmd_wait() {/,/^}/p;/^cmd_set() {/,/^}/p' "$ROOT/arkestra.sh" \
+  for o in $(body main cmd_stop cmd_dispatch cmd_wait cmd_set \
                | grep -oE '^ +--[a-z-]+[)|]|^    --[a-z-]+\)|(;;|case "\$1" in|=) --[a-z-]+( |\))' | grep -oE -- '--[a-z-]+' | sort -u); do
     case "$o" in --help|--arch|--coding|--impl|--logs|--git) continue ;; esac    # --<role>
     printf '%s\n' "$help" | grep -qF -- "$o" || { echo "not in the help: $o"; return 1; }
