@@ -1584,6 +1584,68 @@ team_in() {
 }
 
 # =====================================================================
+# WORKSPACE: where the team works
+# =====================================================================
+# All workers of a team share ONE folder: the current checkout, on this or on another branch,
+# or a worktree of the team's own. That one is .worktrees/<team> in the main checkout, on the
+# branch agents/<team>. What git keeps about a worktree is deleted along with it, so our note
+# about it is kept there too, in the file "arkestra":
+#   branch   agents/<team>
+#   base     the branch it was made from; empty if there was none (a detached HEAD)
+#   start    the commit it was made from
+
+# main_checkout <repo> — the checkout that all worktrees of a repository belong to. A team's
+# worktree has to be there: inside another worktree it would be deleted along with that one.
+# Git lists it first, but for a submodule that is a folder in .git, and a bare one has none.
+main_checkout() {
+  local first; first=$(git -C "$1" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+  if [ -n "$first" ] && [ "$(git -C "$first" rev-parse --show-toplevel 2>/dev/null || true)" = "$first" ]
+  then printf '%s\n' "$first"; else printf '%s\n' "$1"; fi
+}
+
+# tree_top <folder> — the folder if git knows it as a checkout of its own. A worktree whose .git
+# file is gone looks like a plain folder of the main checkout, and git would answer for that.
+tree_top() { [ "$(git -C "$1" rev-parse --show-toplevel 2>/dev/null || true)" = "$(canonical_dir "$1")" ]; }
+tree_note() { printf '%s/arkestra' "$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)"; }
+tree_field() {  # workspace  branch|base|start
+  if tree_top "$1"; then sed -n "s/^$2=//p" "$(tree_note "$1")" 2>/dev/null || true; fi
+}
+
+# own_tree <folder> — is it a worktree that arkestra made? (agents-<number>: before there were notes)
+own_tree() {
+  case "$1" in */.worktrees/*) : ;; *) return 1 ;; esac
+  [ -d "$1" ] || return 1
+  case "${1##*/}" in agents-*) return 0 ;; esac
+  ! tree_top "$1" || [ -f "$(tree_note "$1")" ]
+}
+tree_branch() {
+  local b; b=$(tree_field "$1" branch)
+  printf '%s\n' "${b:-agents/${1##*/agents-}}"
+}
+
+# own_trees <repo> — all of them, one per line
+own_trees() {
+  local root d last=""
+  for root in "$(main_checkout "$1")" "$1"; do
+    [ "$root" != "$last" ] || continue
+    last="$root"
+    for d in "$root"/.worktrees/*; do
+      if [ -e "$d/.git" ] && own_tree "$d"; then printf '%s\n' "$d"; fi
+    done
+  done
+}
+
+# open_branches <repo> — each branch that is open in a checkout, a tab, and that folder. Git lets
+# a branch be open only once.   branch_home <repo> <branch> — that folder for one of them
+open_branches() {
+  git -C "$1" worktree list --porcelain 2>/dev/null \
+    | awk '/^worktree /{p=substr($0,10)} sub(/^branch refs\/heads\//, "") {print $0 "\t" p}'
+}
+branch_home() { open_branches "$1" | awk -F '\t' -v b="$2" '$1==b && !n++ {print $2}'; }
+
+changes_in() { git -C "$1" status --porcelain --untracked-files=normal 2>/dev/null | grep -c . || true; }
+
+# =====================================================================
 # WORKSPACE PICKER: all workers share ONE workspace (no per-role worktrees).
 # Default = the current checkout. Also offers other local branches and a fresh
 # worktree off a base. Echoes the chosen working directory.
