@@ -14,6 +14,25 @@ say_left() {
     "$(printf '%s\n' "$1" | sed 's|.*/|.worktrees/|' | some_of)" "$INVOKE" >&2
 }
 
+# team_here <team> <top of this checkout> — is it a team of this project? Also from another of its worktrees.
+team_here() {
+  local here there; there=$(team_field "$1" root)
+  [ -n "$2" ] && [ -n "$there" ] || return 1          # git takes "" for the folder we are in
+  here=$(canonical_dir "$(main_checkout "$2")") && there=$(canonical_dir "$(main_checkout "$there")") &&
+    [ "$here" = "$there" ]
+}
+# stop_stranger <team> — the only team that runs is that of another project. Whoever types `stop` may
+# not know that, so this asks, and just Enter leaves it alone. A script cannot answer: it is refused.
+stop_stranger() {
+  local name where pick
+  name=$(session_options "$1" | cut -f1); where=$(short_path "$(team_field "$1" workspace)")
+  where="${where:-an unknown folder}"
+  can_ask || die "the only team that runs, $name, works in $where and not here — nothing stopped. To stop it: $INVOKE stop --current, in that folder"
+  pick=$(ui_choose "the only team that runs is $name, in $where. Stop that one?" "no, it goes on
+yes, stop it")
+  case "$pick" in [yY]*) return 0 ;; *) return 1 ;; esac
+}
+
 cmd_stop() {
   local keep_out=0 all=0 current=0 assume_yes=0
   while [ "$#" -gt 0 ]; do case "$1" in
@@ -52,6 +71,8 @@ cmd_stop() {
     if [ "$(printf '%s\n' "$targets" | grep -c .)" -gt 1 ]; then
       targets=$(team_pick "stop which team? (or --all)" "$targets")
       [ -n "$targets" ] || { printf "  ${DIM}cancelled.${NC}\n" >&2; return 0; }
+    elif [ -n "$targets" ] && ! team_here "$targets" "$top" && ! stop_stranger "$targets"; then
+      printf "  ${DIM}cancelled: nothing has changed.${NC}\n" >&2; return 0
     fi
   fi
   if [ -z "$targets" ]; then printf "  ${GRAY}no running teams.${NC}\n" >&2; say_left "$left"; return 0; fi
