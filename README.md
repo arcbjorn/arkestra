@@ -93,7 +93,8 @@ ark coding git --start                   # short alias; launch and jump straight
 ```
 
 It asks for a name for the team, who leads it, and where it should work, shows who will do what,
-and starts when you say yes. `--name` and `--orch` answer the first two.
+and starts when you say yes. `--name`, `--orch` and `--worktree` answer these ahead
+([where a team works](#where-a-team-works)).
 
 ```
 pre-flight
@@ -301,10 +302,9 @@ How one task flows:
   you can watch them ([what you see](#what-a-worker-pane-shows)). They keep no memory
   between tasks.
 - **Everyone shares one workspace**: the current checkout, another branch, or a
-  fresh worktree. Roles that write (Engineer, Implementer, Git Operator) take turns, and
+  [worktree of the team's own](#where-a-team-works). Roles that write (Engineer, Implementer, Git Operator) take turns, and
   a lead that tries to start a second one is refused; roles that read (Architect,
-  Investigator) run in parallel. A second team needs a checkout of its own, so it gets a
-  fresh worktree.
+  Investigator) run in parallel. A second team in the same checkout gets a worktree.
 - **Nothing hangs forever.** A worker that shows no progress is ended and reported.
   One that keeps showing progress is left alone, however long it takes, and a command
   that prints nothing, like a long test run, gets 10 minutes.
@@ -325,6 +325,54 @@ How one task flows:
 
 [docs/INTERNALS.md](docs/INTERNALS.md) explains the machinery: the files, how hangs
 are told from work, and what differs between Rex and tmux.
+
+## Where a team works
+
+At launch you choose:
+
+| choice                | what happens                                                                  |
+|-----------------------|-------------------------------------------------------------------------------|
+| the current branch    | the team works in your folder, on what is checked out. Just press Enter       |
+| another branch        | your folder is switched to it. If it is open in another worktree, the team works there |
+| a new worktree        | `.worktrees/<team>`, on a branch `agents/<team>` made from the current one. Your folder stays as it is |
+
+The first is the simplest. Take a worktree if you want to go on working in the folder yourself,
+or to look at the result before it is on your branch. `arkestra --worktree --name login`
+does it without the question. If a team is at work in the folder already, a worktree is the only choice.
+
+**A worktree has only what is committed.** The menu says how many of your files are not. To have
+files that git ignores copied into each new one, name them in `.worktreeinclude`, with patterns as
+in `.gitignore` (Claude Code [reads the same file](https://code.claude.com/docs/en/worktrees)):
+
+```
+.env
+config/local.json
+```
+
+**From your main folder** `status`, `log`, `add`, `restore` and the other commands find the team in
+its worktree, unless the folder has a team itself. If there are several, you are asked which one.
+
+**`arkestra merge`** brings the team's commits into the branch it was made from, and the team goes on.
+You can also tell the orchestrator to merge; it does so only if you ask. If both branches changed the
+same places, nothing is merged and you are told which files. Nothing is ever pushed by it.
+
+**At the end**, `arkestra stop` removes the worktree. If something in it is saved nowhere else, it shows
+that and asks, before it ends the team:
+
+```
+  ⚠ .worktrees/login has something that is saved nowhere else:
+    ! 2 commits on agents/login
+        3f2c1aa feat(auth): check the password
+        91be0d4 feat(auth): add the login form
+what should become of it?
+❯ merge agents/login into master
+  keep the branch agents/login, delete the worktree
+  keep all of it
+  delete all of it
+  cancel, the team goes on
+```
+
+What you keep can wait: `arkestra restore` goes on with it, and a later `arkestra stop` asks again.
 
 ## What a worker pane shows
 
@@ -358,8 +406,7 @@ The output of a command is left out unless it fails. All of it is in
 opencode names a step only when it is finished, so its long commands show up late.
 
 `arkestra status` tells the same in one line per role. Like `log` and `model` it is about the
-team of the folder you are in: for one that has a fresh worktree, go to
-`.worktrees/agents-<id>` first.
+team of the folder you are in, or else the one with [a worktree of its own](#where-a-team-works).
 
 ```
   Architect     done            claude · opus
@@ -391,7 +438,7 @@ conversation, it gets the list again, so that it knows what was done.
 
 ```bash
 arkestra [roles] [--<role> model] [--name <team>] [--orch claude|codex]
-         [--mux rex|tmux] [--start]
+         [--mux rex|tmux] [--worktree] [--start]
 arkestra sessions [name]             # list running teams and go to one
 arkestra attach [name]               # alias for sessions
 arkestra status                      # what every worker does now, or how it ended
@@ -406,6 +453,7 @@ arkestra model [role] [[harness] model]   # hot-swap a LIVE worker's model
 arkestra add <role>...               # put a role on the running team, or open its pane again
 arkestra remove <role>...            # take a role off the running team
 arkestra restore                     # open again all that was closed, with the orchestrator
+arkestra merge                       # bring the commits of a team's worktree to your branch
 arkestra dispatch <role> "<task>"    # (the orchestrator uses this)
     --wait                            #   and wait for the result
     --check "npm test"                #   run this afterwards; it must succeed
@@ -575,7 +623,8 @@ tmux server that is already running does not pass on what you set for one launch
 |----------------------------------------|--------------------------------------------|
 | `~/.config/arkestra/agents.conf`       | your saved CLI, model, effort and fallbacks per role |
 | `~/.local/state/arkestra/rex/`         | which Rex sessions are arkestra's            |
-| `.agent-out/`, `.worktrees/agents-*`   | in the repo: results, and fresh worktrees   |
+| `.agent-out/`, `.worktrees/`           | in the repo: results, and the teams' worktrees |
+| `.worktreeinclude`                     | yours, in the repo: ignored files that a new worktree gets |
 
 `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_BIN_HOME` are respected.
 
