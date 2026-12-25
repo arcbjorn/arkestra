@@ -88,109 +88,89 @@ LIB="$(self_dir)/lib"
 role_table() {
   local r what
   for r in $PRIORITY; do
-    case "$r" in arch) what="architecture / second opinion" ;; coding) what="complex coding" ;;
-      impl) what="direct implementation" ;; logs) what="deep log / investigation" ;; git) what="git operations (small/fast)" ;; esac
+    case "$r" in arch) what="architecture and second opinions" ;; coding) what="complex code" ;;
+      impl) what="direct implementation" ;; logs) what="log and code investigation" ;; git) what="commits and other git operations" ;; esac
     printf '  %-7s %-13s %-9s %s\n' "$r" "$(role_name "$r")" "$(default_harness "$r")" "$what"
   done
 }
 
 usage() {
   # @ is the invocation placeholder; replaced with $INVOKE (arkestra / ark) so the
-  # help matches how this install is actually driven.
+  # help matches how this install is actually driven. Not in the columns, as its width differs.
   sed "s|@|$INVOKE|g" <<'EOF'
-@ - launch an orchestrated CLI agents team in Rex (or tmux)
+@ - a team of coding agents in Rex or tmux, orchestrated by Claude Code or Codex
 
-  @ [roles...] [--<role> model] ...
+USAGE
+  @ [<role>...] [<options>]     start a team; without roles, all five
+  @ <command> [<arguments>]
 
-ROLES (any subset, always in this order; with the CLI each has by default):
+ROLES, each with the agent CLI that it uses by default
 EOF
   role_table
   sed "s|@|$INVOKE|g" <<'EOF'
-Panes and results show the full name. Commands take both (git-operator).
 
-OVERRIDE a role's model for this session:
-  @ coding arch --coding <model> --arch <model>
+  Commands accept the short and the full name, as in git or git-operator.
 
-SET a persistent per-role default (picker lists the CLI's real models):
-  @ set coding        # then pick from the list; saved to agents.conf
-  @ set coding claude sonnet   # the same without the list
-  @ set all claude sonnet      # every role: enough to start with one CLI
-  @ set coding default         # back to arkestra's defaults; also: set all default
-  @ set coding --effort low    # low, medium, high, xhigh; default = as the CLI is set up
+OPTIONS for starting a team
+  --name <team>             name the team; its session is called <repo>-<team>
+  --orch claude|codex       choose the orchestrator (default: claude)
+  --mux rex|tmux            choose the multiplexer (default: Rex if its server runs, or else tmux)
+  --worktree                work in a new git worktree, .worktrees/<team>, on a branch of its own
+  --start                   switch to the team after the launch
+  --<role> <model>          put this role on the team, with another model for this session
+
+TEAM COMMANDS
+  sessions [<name>]         list the running teams and switch to one (also: attach)
+  status                    show what each worker is doing, or how its last task ended
+  log [<number>]            list all tasks since the launch, or show one in full
+  model [<role>] [[<cli>] <model>]
+                            change the model of a worker, from its next task on
+  add <role>...             add a role to the running team, or reopen its closed pane
+  remove <role>...          remove a role from the running team, unless it is at work
+  restore                   reopen what was closed: panes, the orchestrator with its
+                            conversation, or the whole team after a restart
+  merge                     merge the commits of a team's worktree into the original branch
+  stop                      stop a team of any repository and remove its worktree; ask which one
+                            if several run, and ask before deleting unsaved work
+      --current             stop the only team of this repository
+      --all                 stop every team that arkestra started
+      --keep-out            keep the results in .agent-out, and the worktree if there is one
+      --yes                 delete unsaved work without asking
+
+SETUP COMMANDS
+  set <role> [<cli> [<model>]]
+                            choose the CLI and model of a role; "all" stands for every role,
+                            and then needs both
+      --effort <level>      low, medium, high, xhigh, or default (as the CLI is set up)
+      --fallback <cli> [<model>]
+                            add a CLI that takes over when a login, a limit, or the service
+                            of the first one fails; "none" removes all
+  set <role> default        return to arkestra's defaults for this role
+  ping [<role>...]          test the login and model of every role with a one-word task
+  install                   check the requirements and offer to install git and tmux
+  uninstall                 remove arkestra's links and state, and offer to remove your settings
+  version                   print the installed version
+
+ORCHESTRATOR COMMANDS, also for use in scripts
+  dispatch <role> "<task>"  give a task to a worker
+      --wait                wait for the result and print it
+      --check "<command>"   run this command afterwards; if it fails, so has the task
+      --effort <level>      low, medium, high, or xhigh, for this task
+  wait [<role>...]          wait for the results of these roles, or for all that are due
+      --any                 return as soon as the first result is there
+
+  Exit codes: 0 done, 75 waiting for an answer in the worker's pane (Rex only),
+  124 ended because it hung or was blocked at a prompt, any other: failed.
+
+EXAMPLES
+  @ --start                           all five roles, and switch to the team
+  @ arch coding git                   only these roles
+  @ --worktree --name login           a named team in a worktree of its own
+  @ set all claude sonnet             one CLI and model for every role
   @ set coding --fallback codex <model> --effort high
-                               # gets the task if a login, a limit or the service of the
-                               # first fails; call it again for more; "none" removes all
 
-Model resolution per role: --flag  >  agents.conf  >  arkestra's defaults.conf.
-Bare `@` starts all five, without those whose CLI cannot be used, and confirms.
-The orchestrator runs as pane 0; you attach to watch. At launch you pick who
-orchestrates (claude default, or codex). Each gets a tailored brief + roster
-through that CLI's native instruction layer.
-
-  --orch <claude|codex>  set the orchestrator without the prompt (default claude;
-                         codex runs -a never -s danger-full-access).
-  --start    go to the team right after launch.
-  --worktree             work in a new worktree, .worktrees/<team>, on a branch of its own,
-                         without the question where the team should work. Files that git
-                         ignores are copied into it if .worktreeinclude names them.
-  --mux <rex|tmux>       choose the multiplexer for this launch. By default Rex is
-                         used when its server is running on this machine, tmux
-                         otherwise. ARKESTRA_MUX=rex|tmux sets it for good, and
-                         limits sessions/stop to that one. dispatch, wait and
-                         model always follow the running team.
-
-Run MULTIPLE teams at once (each is its own session, named <repo>-<team>).
-You're prompted for a team name at launch (Enter keeps the auto number); or pass
---name to skip it:
-  @ --name api coding impl     # session <repo>-api
-  @ arch logs                   # prompts; default <repo>-1, -2…
-
-OTHER COMMANDS:
-  @ sessions [name]           list running teams and go to one (picks if
-                                         several). Also lists other tmux sessions,
-                                         but never your other Rex sessions.
-  @ attach [name]             alias for sessions
-  @ model [<role>] [[<harness>] <model>]
-                                         swap a LIVE worker's model (the next task
-                                         uses it; the orchestrator keeps its context).
-                                         Asks for what you leave out.
-  @ add <role>...             put a role on the team while it works, or open its pane
-                                         again. CLI and model as at launch.
-  @ remove <role>...          take a role off the team; not while it has a task
-  @ restore                   open again what was closed, each pane in its place, and the
-                                         orchestrator with its conversation. Also brings
-                                         back the whole team, e.g. after a restart.
-  @ merge                     bring the commits of a team that has a worktree into the
-                                         branch it was made from. The team goes on.
-  @ status                    what every worker does now, or how it ended
-  @ log [<number>]            every task so far and what came of it; one in full
-  @ ping [<role>...]          ask every role for one word, and its fallbacks: do login
-                                         and model work?
-  @ dispatch <role> "<task>"  (the orchestrator delegates a task)
-      --wait                    block until the result is there, and print it
-      --check "<command>"       run this afterwards; if it fails, so has the task
-      --effort low|medium|high|xhigh   how hard the model should think
-  @ wait [--any] [<role>...]  (block until these roles have a result, or
-                                         all that work; --any: until the first one.
-                                         Prints what came of it, a reader's answer
-                                         in full. A Claude orchestrator gets it by
-                                         itself, and need not wait.
-                                         exit 75, Rex only: the worker is asking
-                                         something; answer in its pane, wait again.)
-  @ stop [--all] [--current] [--keep-out] [--yes]
-                                         stop a team (picks which if several; --all
-                                         stops every one). Sessions that arkestra did
-                                         not launch are never touched.
-                                         --current stops this repo's only matching team.
-                                         removes a team's own worktree and branch. If
-                                         something in there is saved nowhere else, it ASKS
-                                         first: merge, keep or delete (and keeps it if
-                                         unattended). --yes deletes it without asking.
-                                         Also for what teams left that no longer run.
-  @ install                   check/install deps (macOS + Arch/Linux)
-  @ uninstall                 remove the links, the settings and what arkestra keeps
-                                         about Rex teams and Grok; no CLI
-  @ version                   the commit this arkestra is at
+The model of a role comes from --<role>, or else from ~/.config/arkestra/agents.conf, or else
+from arkestra's defaults. Documentation: https://github.com/arcbjorn/arkestra
 EOF
 }
 
