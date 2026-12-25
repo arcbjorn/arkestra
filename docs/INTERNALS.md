@@ -3,6 +3,7 @@
 How arkestra works inside, for people changing it or debugging it. To use it, the
 [README](../README.md) is enough.
 
+- [Where things are](#where-things-are)
 - [One task, step by step](#one-task-step-by-step)
 - [Files in `.agent-out`](#files-in-agent-out)
 - [The step view](#the-step-view)
@@ -24,12 +25,48 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [Tests](#tests)
 - [Portability rules](#portability-rules)
 
-Everything is in `arkestra.sh`, except the step view's layout, which is in `render.jq`, that of
-the experimental map, which is in `map.jq`, the [defaults](#adding-an-agent-cli) in `defaults.conf`,
-and two files with settings for one run: `dsh.yml`
-passes the model and the effort on to `dsh`, which has no options for them, and adds OpenCode Go;
-`omp.yml` keeps oh my pi from trying for minutes and from moving long commands to the background.
-Names in `code font` below are functions.
+Names in `code font` below are functions, and `grep -n '^name()' arkestra.sh lib/*.sh` finds them.
+
+## Where things are
+
+`arkestra.sh` has the start, the help and the options of a launch. All else is in `lib/`, a file for
+each topic:
+
+| part        | what is in it                                                                    |
+|-------------|----------------------------------------------------------------------------------|
+| `basics`    | names of roles and CLIs, texts, questions to the user                            |
+| `settings`  | who does what: `agents.conf`, `defaults.conf`, `arkestra set`                    |
+| `harness`   | all that is known about each agent CLI, and what a worker may not read           |
+| `team`      | `PANES.md`: who is on the team, in which pane                                    |
+| `preflight` | is every role available? The table, and the question before a launch              |
+| `workspace` | the folder and branch the team works on, and its worktree                        |
+| `launch`    | the team's session and its panes                                                 |
+| `layout`    | the order of the panes; only text in, text out                                   |
+| `lead`      | the orchestrator: its instructions, its program, its conversation                |
+| `mux`       | the choice of Rex or tmux, and what is done in both                              |
+| `rex`       | the half for Rex                                                                 |
+| `tmux`      | the half for tmux                                                                |
+| `dispatch`  | `arkestra dispatch`: may it start, and what the worker is told                   |
+| `view`      | the steps that a pane shows, and handing a task on                               |
+| `facts`     | what a run really did, the check, and writing its result                         |
+| `watch`     | is it still at work? And ending a run for good                                   |
+| `wait`      | `arkestra wait`, and waking the lead                                             |
+| `status`    | `arkestra status` and `log`                                                      |
+| `ping`      | `arkestra ping`                                                                  |
+| `map`       | the experimental `arkestra map`                                                  |
+| `change`    | `arkestra add`, `remove`, `restore` and `model`                                  |
+| `sessions`  | which teams there are, and `arkestra sessions`                                   |
+| `stop`      | `arkestra stop`                                                                  |
+| `finish`    | `arkestra merge`, and what `stop` may delete                                     |
+
+The parts hold functions and settings, and nothing in them runs by itself. So their order does not
+matter, a test can load them all and call one function, and a pane's program can get copies of
+some (`run_tools`). `arkestra.sh` names each part, for whoever reads it and for the linter.
+
+Beside them: `render.jq` draws the step view, `map.jq` the map, [`defaults.conf`](#adding-an-agent-cli)
+has the defaults. `dsh.yml` passes the model and the effort on to `dsh`, which has no options for
+them, and adds OpenCode Go; `omp.yml` keeps oh my pi from trying for minutes and from moving long
+commands to the background.
 
 ## One task, step by step
 
@@ -222,7 +259,7 @@ line of the step view, so a CLI that shows its own output has none.
 `arkestra map` shows the parts of a goal and how each is doing. It is an experiment, so it is
 kept apart: it is not in the help, the lead's briefs do not mention it, and it only reads what
 the runs leave anyway. `project.bats` checks the first two. To drop it, delete `map.jq`,
-`map.bats`, the section in `arkestra.sh`, and the few lines that call it: in `main`,
+`map.bats`, `lib/map.sh`, and the few lines that call it: in `main`,
 `cmd_dispatch` and `launch`.
 
 - **The lead adds two things**: `PLAN` (`map_plan` checks and saves it), and a line
