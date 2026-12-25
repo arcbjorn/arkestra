@@ -107,7 +107,11 @@ Working files, for debugging only:
 | `.wakes`           | both        | there if the lead's hooks run                         |
 | `.wake-<role>`     | both        | there is a result to wait for, and no hook does yet   |
 | `.waker-<role>`, `.waiter-<role>` | both | process IDs of the hook that waits, and of a `wait` the lead runs itself |
-| `.orch.sh`         | Rex         | what the lead's pane runs                             |
+| `.orch.sh`         | both        | what the lead's pane runs                             |
+| `.lead`            | both        | the lead's CLI and pane, the team's name and repo, and the mark in its instructions |
+| `.lead-up`         | both        | process ID of `.orch.sh`; only there while the lead runs |
+| `.lead-session`    | both        | what Claude Code said about the conversation when it began, with its ID |
+| `.news`            | both        | what the lead has to be told about its team           |
 | `.banner-<role>`   | both        | the text an idle pane shows                           |
 
 ## The step view
@@ -327,8 +331,8 @@ other in the right one.
   right-aligned there, so the folder follows the name. The label wins over the title that the
   program in it sets. A pane without a label shows the program's, which is why the lead's
   gets one too.
-- **A new pane gets a fresh login environment.** `.orch.sh` therefore hands the lead the
-  `PATH` that passed pre-flight and arkestra's own settings.
+- **A new pane gets a fresh login environment**, which is one reason for `.orch.sh`
+  ([the lead](#the-lead)).
 - **Ownership.** Rex sessions carry no mark of ours, so each team has a file in
   `~/.local/state/arkestra/rex/`. `stop` and `sessions` only see sessions listed there.
 
@@ -368,7 +372,7 @@ this machine, with API revision 18 or newer.
 ## The lead
 
 `ORCHESTRATOR.md` (Claude) and `ORCHESTRATOR-CODEX.md` (Codex) are the instructions.
-At launch, `{{INVOKE}}` becomes the command name in use and the roster is appended.
+At launch, `{{INVOKE}}` becomes the command name in use and the roster is appended (`write_brief`).
 
 - **Claude** gets them through `--append-system-prompt-file`.
 - **Codex** gets them as `developer_instructions`, and runs with
@@ -376,6 +380,23 @@ At launch, `{{INVOKE}}` becomes the command name in use and the roster is append
   dispatch. Codex as a worker stays sandboxed.
 
 Neither gets a first message, so the pane waits for your goal.
+
+**Its pane runs `.orch.sh`** (`lead_script`), on both multiplexers. It hands over the `PATH` that
+passed pre-flight and arkestra's own settings, notes its process ID in `.lead-up` while the lead runs,
+and ends as a shell. So `lead_state` can tell a lead that has quit from a pane that was closed.
+
+**`restore` goes on with its conversation** (`lead_conversation`):
+
+- Claude Code tells its hooks the ID; the `SessionStart` hook writes it down, also after `/clear`.
+- Codex tells it nobody. But it keeps the instructions with each conversation, and those of every
+  team have a mark of their own (`THIS TEAM (…)`). The newest file with that mark is the one.
+- If the CLI does not find the conversation, it ends at once, and `.orch.sh` starts it with a new one.
+- **A resumed lead keeps its old instructions**, roster included, in both CLIs. What has changed
+  therefore has to be said (`tell_lead`): `.news` is read out by a `UserPromptSubmit` hook, or in front
+  of what the lead's next `dispatch`, `wait`, `status` or `log` prints.
+- **Results that never reached it** are named in a first message, the only case where it gets one.
+  A Claude lead then ends that turn, which starts the hooks that bring them.
+- A hook that outlives its lead does not report: the result would count as known (`lead_runs`).
 
 **Before a launch the CLIs are asked for their models**, which takes each one or two
 seconds. `ask_ahead` does that for all of them at once, while the person still answers the
@@ -396,7 +417,8 @@ a lead that ran into an error has done them: starting or stopping a team, other 
 the user's own settings and hooks:
 
 1. `dispatch` leaves a `.wake-<role>` and tells the lead to end its turn.
-2. After each command and at the end of each turn, Claude Code runs one hook per role. If
+2. After each command and at the end of each turn, Claude Code runs one hook per role, also for
+   roles that are not on the team, as it reads its settings only once and they may join. If
    there is no `.wake-<role>`, it ends at once. If there is, it takes the file away and
    waits for the result, in the background (`cmd_wake`).
 3. It prints the result to stderr and exits with 2. The hook is an `asyncRewake` one, so
