@@ -624,6 +624,10 @@ workspace and answer it there (trust this folder, log in); most remember it.
 **"no team is running here", but there is one.** It has a worktree of its own: go to
 `.worktrees/agents-<id>`. The folder is on top of every pane.
 
+**The orchestrator came back with an empty conversation.** `restore` said so: you had not told it
+anything yet, or Claude Code or Codex does not have the conversation any more. `arkestra log` has
+all tasks and their results, and the orchestrator is told to look there.
+
 **"a team named … is already running".** `arkestra sessions` takes you to it,
 `arkestra stop` ends it, `--name <other>` starts a second one.
 
