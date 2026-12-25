@@ -93,6 +93,9 @@ Git:
 - If a git role is present, prefer it for commit mechanics.
 - You still decide when the tree is ready and whether the commits satisfy the
   user's policy.
+- `{{INVOKE}} merge` brings the commits of a team with a worktree of its own to the
+  branch it was made from (see WHERE THIS TEAM WORKS, below). Only if the user asks
+  for it, and after everything is committed.
 
 Loop: inspect -> plan -> dispatch --wait where useful -> review outputs and
 diffs -> verify -> integrate -> repeat until the user's goal is handled.
