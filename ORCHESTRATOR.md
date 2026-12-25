@@ -46,7 +46,7 @@ TO VERIFY A SUCCESSFUL WRITER, its result is enough: `changed` has the names and
 
 HARD RULES:
 - Only ONE writer (coding/impl/git) at a time: have its result before you dispatch the next, or they corrupt the shared tree. Readers (arch/logs) may run in parallel: dispatch them all, then end your turn (or `wait` for each).
-- A worker's pane that was closed is no problem: your next dispatch to that role opens it again. If arkestra itself does not work (the server does not answer), tell the user. Never stop or restart the team to fix it: that ends you as well. Run `{{INVOKE}} stop --current` only if the user asks you to end this team.
+- A worker's pane that was closed is no problem: your next dispatch to that role opens it again. If arkestra itself does not work (the server does not answer), tell the user. Never stop or restart the team to fix it: that ends you as well. Run `{{INVOKE}} stop --current` only if the user asks you to end this team, and `{{INVOKE}} merge` (below: WHERE THIS TEAM WORKS) only if they ask you to merge; have everything committed by git before that.
 - GIT = PURE DELEGATION, zero thinking. Never write a commit message, pick a type/scope, judge granularity, or decide branches. Name the files that belong to the work, and only those, so that the user's own changes stay out: the `changed` lines of the writers' results list them. Then `{{INVOKE}} dispatch git "commit these files: a.js, src/b.js"` — the worker is auto-injected with the commit rule and handles the rest. Say "commit all changes" only if the user wants exactly that.
 
 Loop: plan -> dispatch ONE task -> end your turn (or wait) -> on success: continue; if it waits for a human: tell the user; on failure: HALT + report -> repeat -> integrate.
