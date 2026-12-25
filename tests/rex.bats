@@ -881,9 +881,15 @@ esac'
   launch_team "impl"
   local second; second=$(team)
   run ark stop --current
-  REPO="$outer"; WS="$outer"
   session_gone "$second"
+  # the one that is left is not of this repo, so it takes more than `stop` to end it
+  run ark stop
+  [[ "$status" -ne 0 && "$output" == *"nothing stopped"* ]] || { echo "$output"; false; }
   session_live "$first"
+  REPO="$outer"; WS="$outer"
+  run ark stop
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  session_gone "$first"
 }
 
 @test "a new tmux team in the same workspace retires the old Rex run" {
