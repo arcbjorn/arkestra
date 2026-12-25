@@ -247,14 +247,34 @@ second line"
   pane_live "$p"
 }
 
-@test "a closed pane is replaced on the next dispatch" {
-  stub_worker 'echo "SUMMARY: back"'
-  launch_team "impl"
-  lab block close -s "$(team)" "$(pane_of impl)"
-  ark dispatch impl "task"
-  run ark wait impl
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"back"* ]]
+# tabs — what is really there: "Orchestrator + Architect | Engineer", from left to right and
+# from top to bottom
+tabs() {
+  lab window ls -s "$(team)" --json | jq -r '[.windows[] | (reduce .layers[].blocks[] as $b ({}; .[$b.block_id] = ($b.label | split(" · ")[0] | sub("Arkestra "; "")))) as $n
+    | [.layers[] | select(.kind == "tiled") | .layout | .. | .block_id? // empty | $n[.]] | join(" + ")] | join(" | ")'
+}
+tab_names() { lab window ls -s "$(team)" --json | jq -r '[.windows[].label] | join("|")'; }
+close_pane() { local r; for r in "$@"; do lab block close -s "$(team)" "$(pane_of "$r")"; done; }
+lead_pane() { sed -n 's/^pane=//p' "$WS/.agent-out/.lead"; }
+ALL="Orchestrator + Architect | Engineer + Implementer | Investigator + Git Operator"
+stub_lead() { stub_cli claude "printf '%s\n' \"\$*\" | tr '\n' ' ' >> '$FAKE_HOME/lead.log'; echo >> '$FAKE_HOME/lead.log'; $1"; }
+lead_start() { tail -n 1 "$FAKE_HOME/lead.log"; }
+starts() { [ "$(grep -c . "$FAKE_HOME/lead.log")" = "$1" ]; }
+
+@test "a closed pane comes back in its place with the next task" {
+  stub_worker 'echo "SUMMARY: made it"'
+  launch_team "arch coding impl logs git"
+  [ "$(tabs)" = "$ALL" ] || { tabs; false; }
+  close_pane coding logs git
+  run ark status
+  [[ "$output" == *"Engineer "*closed*"Implementer "*idle*"Investigator "*closed*"arkestra restore"* ]] || { echo "$output"; false; }
+  run ark dispatch --wait coding "task"
+  [[ "$status" -eq 0 && "$output" == *"made it"* ]] || { echo "$output"; false; }
+  [ "$(tabs)" = "Orchestrator + Architect | Engineer + Implementer" ] || { tabs; false; }
+  ark dispatch --wait git "task"; ark dispatch --wait logs "task"
+  [ "$(tabs)" = "$ALL" ] || { tabs; false; }
+  [ "$(tab_names)" = "Orchestrator + Architect|Engineer + Implementer|Investigator + Git Operator" ] || { tab_names; false; }
+}
 }
 
 @test "when the session is gone, dispatch fails and keeps the last result" {
