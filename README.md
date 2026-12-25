@@ -672,8 +672,12 @@ to it in the meantime.
 **A worker keeps stopping at the same prompt.** Run that CLI once by hand in the
 workspace and answer it there (trust this folder, log in); most remember it.
 
-**"no team is running here", but there is one.** It has a worktree of its own: go to
-`.worktrees/agents-<id>`. The folder is on top of every pane.
+**"no team is running here", but there is one.** It belongs to another repository. The folder is on
+top of every pane, and `arkestra sessions` lists all teams.
+
+**Tests or the app fail in a worktree, but not in your folder.** It has nothing that git ignores: no
+`.env`, no `node_modules`, and submodules are empty. Name the files in
+[`.worktreeinclude`](#where-a-team-works), and tell the orchestrator to have the dependencies installed.
 
 **The orchestrator came back with an empty conversation.** `restore` said so: you had not told it
 anything yet, or Claude Code or Codex does not have the conversation any more. `arkestra log` has
@@ -685,9 +689,8 @@ all tasks and their results, and the orchestrator is told to look there.
 **`sessions` or `--start` does not switch the Rex app.** Turn on Remote Control in
 Rex's settings. Without it, open the session it names yourself.
 
-**A worktree is still there after `stop`.** It holds work that exists nowhere else.
-Commit and merge it, or if you do not want it:
-`git worktree remove --force .worktrees/agents-<id>` and `git branch -D agents/<id>`.
+**A worktree is still there after `stop`.** It holds work that exists nowhere else, and there was no
+terminal to ask in. Run `arkestra stop` again, in a terminal: it shows the work and asks.
 
 ## Development
 
