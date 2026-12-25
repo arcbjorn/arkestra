@@ -13,6 +13,7 @@ How arkestra works inside, for people changing it or debugging it. To use it, th
 - [Telling a hang from work](#telling-a-hang-from-work)
 - [Ending a run](#ending-a-run)
 - [Where a pane belongs](#where-a-pane-belongs)
+- [Where a team works](#where-a-team-works)
 - [On Rex](#on-rex)
 - [On tmux](#on-tmux)
 - [The lead](#the-lead)
@@ -310,6 +311,24 @@ other in the right one.
   role had.
 - **Rex can split a pane, but not a whole tab.** If the lead returns to a tab where two workers stand
   below each other, it gets half of the upper one, and then the lower one is moved below that again.
+
+## Where a team works
+
+`pick_workspace` only asks, and says what was chosen: `here`, `new`, `branch <name>` or a folder.
+`make_workspace` does it, after the pre-flight and the last question, so a launch that is called off
+has changed nothing. If the launch fails after that, `drop_fresh` takes the new worktree away again.
+
+- **A worktree is always made in the main checkout** (`main_checkout`), also if the launch was in
+  another worktree: git deletes a worktree with all that is in it, and that includes a second one.
+- **What arkestra knows about it** is in a file `arkestra` next to what git keeps about the worktree
+  (`.git/worktrees/<name>/`): its branch, the branch and the commit it was made from. It goes when the
+  worktree goes, and marks it as ours (`own_tree`). A user's worktree in the same folder is never touched.
+- **`.worktreeinclude`** (`bring_along`): a file is copied if that file names it and git ignores it. Both
+  lists come from git (`ls-files`, `check-ignore`), so the patterns mean the same as elsewhere.
+- **`go_to_team`** runs before a command that is about one team. If the folder has none, it changes to the
+  worktree of the one that has. A lead never gets there: it would give its tasks to another team.
+- **`merge_tree`** merges where the branch is open, as git cannot open one twice, or in a worktree that is only
+  there for the merge. A merge with conflicts is taken back. A team at work in that folder is not disturbed.
 
 ## On Rex
 
