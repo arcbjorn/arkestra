@@ -16,16 +16,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # arkestra targets macOS (bash 3.2) AND Arch/Linux (bash 5.x). Most bash bugs
-  # this project can hit are exactly the ones that appear on one and not the
-  # other, so the suite runs on both rather than on ubuntu alone.
+  # Linux with bash 5 only. arkestra targets macOS (bash 3.2) as well, and many of its bugs
+  # appear on one and not the other: that half is `make ci` on a Mac, before a push.
+  # GitHub's Macs had long queues, and no Rex to test against.
   test:
-    name: test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: test (Linux)
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -33,19 +29,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install bats and shellcheck (Linux)
-        if: runner.os == 'Linux'
+      - name: Install bats and shellcheck
         run: sudo apt-get update && sudo apt-get install -y bats shellcheck tmux
 
-      - name: Install bats and shellcheck (macOS)
-        if: runner.os == 'macOS'
-        run: brew install bats-core shellcheck tmux
-
-      # Rex is the preferred multiplexer, so test it for real where its server can
-      # be installed on its own. Not allowed to fail the build: the download is
+      # Rex is the preferred multiplexer, so test it for real. Not allowed to fail the build: the download is
       # outside this repo's control, and the tmux suite runs either way.
-      - name: Install Rex (Linux)
-        if: runner.os == 'Linux'
+      - name: Install Rex
         continue-on-error: true
         run: curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball
 
@@ -56,21 +45,8 @@ jobs:
         run: |
           need=tmux
           if rex version 2>/dev/null | grep '^api: revision'; then need="tmux rex"
-          elif [ "$RUNNER_OS" = Linux ]; then
-            echo "::warning::Rex is not installed; tests/rex.bats will be skipped"
-          fi
+          else echo "::warning::Rex is not installed; tests/rex.bats will be skipped"; fi
           echo "ARKESTRA_TEST_REQUIRE=$need" >> "$GITHUB_ENV"
-
-      # macOS ships bash 3.2 as /bin/bash, and bash-3.2 incompatibilities are the
-      # single most likely way a change breaks arkestra for macOS users. Whatever
-      # else the image has installed, make that one the `bash` everything runs with
-      # (bats, the tests, arkestra itself). Linux covers bash 5.
-      - name: Use the system bash 3.2 (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p "$RUNNER_TEMP/bash32"
-          ln -s /bin/bash "$RUNNER_TEMP/bash32/bash"
-          echo "$RUNNER_TEMP/bash32" >> "$GITHUB_PATH"
 
       - name: Report bash version
         run: bash --version | head -1
