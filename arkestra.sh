@@ -130,8 +130,8 @@ TEAM COMMANDS
   restore                   reopen what was closed: panes, the orchestrator with its
                             conversation, or the whole team after a restart
   merge                     merge the commits of a team's worktree into the original branch
-  stop                      stop a team of any repository and remove its worktree; ask which one
-                            if several run, and ask before deleting unsaved work
+  stop                      stop a team and remove its worktree; ask which one if several run, and
+                            ask before deleting unsaved work or ending another project's team
       --current             stop the only team of this repository
       --all                 stop every team that arkestra started
       --keep-out            keep the results in .agent-out, and the worktree if there is one
