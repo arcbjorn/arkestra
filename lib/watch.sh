@@ -2,6 +2,69 @@
 # =====================================================================
 # THE WATCHDOG: is it still at work?
 # =====================================================================
+# Even with every permission given, a worker can hang: a prompt that no flag switches off, a
+# deadlock, a network call that never returns. Then its result would never come, and the lead
+# would wait forever. So each run has a watchdog, in the half of its multiplexer (rex_supervise,
+# tmux_supervise). It looks at the pane every few seconds and says what it saw. What follows from
+# that is decided here, the same for both, and without a pane, so that a test needs neither one
+# nor the time that has to pass:
+#
+#   watch_begin <role> <out> <now>
+#   watch_new_cli <now>       has another CLI taken the task over? Then its time begins now
+#   watch_judge <now> <looks> <asks> <command that prints the screen>
+#
+# <looks> is anything that changes when the worker does something. <asks> is what the program
+# itself says it is waiting for; only Rex can tell. watch_judge sets
+#
+#   W_END    why this run has to be ended now; empty to let it go on
+#   W_ASKS   what it is waiting for a human to answer, if it is
+#   W_QUIET  for how many seconds nothing has changed
+#
+# A worker that shows progress is never ended for being slow, unless ARKESTRA_HARD_STRICT=1 makes
+# the cap (ARKESTRA_TIMEOUT) absolute.
+W_ROLE="" W_OUT="" W_CLI="" W_LOOKS="" W_CHANGE=0 W_CAP=0 W_DEADLINE=0 W_ASKED=""
+W_END="" W_ASKS="" W_QUIET=0
+watch_begin() {
+  W_ROLE="$1" W_OUT="$2" W_CLI="" W_LOOKS="" W_CHANGE="$3" W_ASKED="" W_END="" W_ASKS="" W_QUIET=0
+  W_CAP="${ARKESTRA_TIMEOUT:-300}"
+  W_DEADLINE=$(( $3 + W_CAP ))
+  limits "$1" "$2"
+}
+watch_new_cli() {
+  local cli; cli=$(head -n 1 "$W_OUT/.who-$W_ROLE" 2>/dev/null || true)
+  [ -n "$cli" ] && [ "$cli" != "$W_CLI" ] || return 1
+  W_CLI="$cli" W_LOOKS=""
+  [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ] || W_DEADLINE=$(( $1 + W_CAP ))
+  limits "$W_ROLE" "$W_OUT"
+}
+watch_judge() {
+  local now="$1" looks="$2" asks="$3" events="" late=0 why; shift 3
+  W_END=""
+  [ ! -f "$W_OUT/.view-$W_ROLE" ] || events="$looks"
+  [ ! -f "$W_OUT/.checking-$W_ROLE" ] || looks="$looks|check"
+  if [ "$looks" != "$W_LOOKS" ]; then
+    W_LOOKS="$looks" W_CHANGE="$now"
+    [ "$W_ASKED" != screen ] || W_ASKED="" W_ASKS=""
+  fi
+  # The program's own word beats reading the screen, in both directions.
+  if [ -n "$asks" ]; then W_ASKED=program W_ASKS="$asks"
+  elif [ "$W_ASKED" = program ]; then W_ASKED="" W_ASKS="" W_CHANGE="$now"; fi
+
+  W_QUIET=$(( now - W_CHANGE ))
+  [ "$now" -lt "$W_DEADLINE" ] || late=1
+  if [ "$late" = 1 ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
+    W_END="TIMEOUT: exceeded the ${W_CAP}s cap"; return 0      # strict means strict, prompt or not
+  fi
+  [ -z "$W_ASKED" ] || return 0      # a human takes as long as they take
+  W_END=$(hang_verdict "$W_ROLE" "$W_OUT" "$W_QUIET" "$late" "$events") || W_END=""
+
+  # Silent, but perhaps only because it sits at a prompt: that is not wedged, and "go and answer
+  # it" helps more than "try again". (The step view cannot show a prompt.)
+  if [ -f "$W_OUT/.view-$W_ROLE" ] || { [ -z "$W_END" ] && [ "$W_QUIET" -lt "$L_SOON" ]; }; then return 0; fi
+  why=$("$@" 2>/dev/null | prompt_reason) || return 0
+  W_ASKED=screen W_ASKS="$why" W_END=""
+}
+
 # ---- telling a hang from work, for both multiplexers ------------------
 # limits <role> <out> — how long this run may be silent, in seconds:
 #   L_STALL  then it counts as hung      L_LATE  enough once it is past the cap
@@ -46,13 +109,19 @@ hang_verdict() {
     echo "TIMEOUT: exceeded ${ARKESTRA_TIMEOUT:-300}s cap and quiet ${quiet}s (worker wedged)"
   else return 1; fi
 }
-size_of() { wc -c < "$1" 2>/dev/null | tr -d ' ' || true; }
+# size_of <file> — in bytes; nothing if it is not there
+size_of() { { wc -c < "$1"; } 2>/dev/null | tr -d ' ' || true; }
 
-# prompt_reason — the classifier itself: terminal text on stdin, reason on stdout.
-# Shared by both multiplexers; only how the text is read differs. It must match how
-# a CLI ASKS, not a word that work is full of: "login" alone took a worker editing
-# login.ts for one that wants a password. Our own header is skipped, because it
-# repeats the task, and the task may well be about a prompt.
+# prompt_reason — a terminal's text on stdin: which prompt is it waiting at? Status 1 if none.
+#
+# The flags that approve everything do not cover every question a CLI can ask: whether to trust
+# this folder, a login that has run out, an update. Reported as a hang, that would hide what the
+# user could fix in seconds.
+#
+# Only the end of the text counts. A prompt is the last thing drawn, whereas the same words
+# further up are a worker talking about one. And it must match how a CLI ASKS, not a word that
+# work is full of: "login" alone took a worker editing login.ts for one that wants a password.
+# Our own header is skipped, because it repeats the task, which may well be about a prompt.
 prompt_reason() {
   local tail
   tail=$(awk '/^╰─ *$/{n=0; next} {l[n++]=$0} END{for(i=0;i<n;i++) print l[i]}' \
@@ -86,15 +155,15 @@ supervisor_alive() {
 # settle <role> <out> — its pane is closed: make sure that a run which was going on there has a
 # result. Its watchdog looks every few seconds; if there is none, nobody else would.
 settle() {
-  local role="$1" out="$2" i=0 text="CLOSED: the pane was closed before the worker finished"
+  local role="$1" out="$2" i=0
   [ ! -f "$out/$role.done" ] && { [ -f "$out/.block-$role" ] || [ -f "$out/.current-$role" ]; } || return 0
   while [ "$i" -lt 60 ] && [ ! -f "$out/$role.done" ] && supervisor_alive "$(cat "$out/.sup-$role" 2>/dev/null || true)"; do
     i=$((i+1)); sleep 0.2
   done
   [ ! -f "$out/$role.done" ] || return 0
   end_procs "$role" "$out"
-  if [ -f "$out/.block-$role" ]; then rex_result "$role" "$(cat "$out/.block-$role")" "$out" 1 "$text"
-  else tmux_result "$role" "$(cat "$out/.current-$role")" "$out" 1 "$text"; fi
+  if [ -f "$out/.block-$role" ]; then rex_result "$role" "$(cat "$out/.block-$role")" "$out" 1 "$CLOSED_RUN"
+  else tmux_result "$role" "$(cat "$out/.current-$role")" "$out" 1 "$CLOSED_RUN"; fi
 }
 
 # =====================================================================

@@ -335,25 +335,31 @@ rex_reclaim() {
   end_procs "$1" "$3"
 }
 
-# rex_supervise <role> <pane> <out> — follow one run to its result. Same limits
-# as the tmux watchdog (ARKESTRA_STALL, ARKESTRA_TIMEOUT, ARKESTRA_HARD_STRICT;
-# see cmd_dispatch), with one difference: a worker waiting on a prompt is not
-# killed. It is marked <role>.blocked, `wait` tells the lead, and once a human
-# answers in the pane the run simply goes on.
-rex_supervise() {
-  local role="$1" pane="$2" out="$3"
-  local d="$out/$role.done" b="$out/$role.blocked"
-  local hard="${ARKESTRA_TIMEOUT:-300}" view="$out/.view-$role" ev="$out/$role.events.jsonl"
-  local now quiet late code sum verdict reason asked="" last_sig="" sig seen who=""
-  limits "$role" "$out"
-  now=$(date +%s)
-  local deadline=$(( now + hard )) last_change="$now" last_ok="$now"
+# rex_ended <role> <pane> <out> — its program has ended by itself (rex_probe has just seen it)
+rex_ended() {
+  local code="$P_EXIT" sum
+  rex_collect "$1" "$2" "$3"
+  case "$code" in -*) code=1; end_procs "$1" "$3" ;; esac      # killed from outside
+  # the LAST summary line: a CLI that echoes its prompt shows our request first
+  if [ -f "$3/.view-$1" ]; then sum=$(cat "$3/.sum-$1" 2>/dev/null)
+  else sum=$(sed -n 's/^[[:space:]]*SUMMARY: *//p' "$3/$1.out" 2>/dev/null | tail -n 1); fi
+  [ -n "$sum" ] || sum=$(grep -v '^[[:space:]]*$' "$3/$1.out" 2>/dev/null | tail -n 1)
+  if [ "$code" = 0 ] && [ -z "$sum" ]; then code=1; sum="$EMPTY_RUN"; fi
+  rex_result "$1" "$2" "$3" "$code" "$sum"
+}
 
-  while [ ! -f "$d" ] && [ "$(cat "$out/.block-$role" 2>/dev/null)" = "$pane" ]; do
+# rex_supervise <role> <pane> <out> — the watchdog: follow one run to its result (watch_judge
+# decides). A worker that waits at a prompt is not killed. It is marked <role>.blocked, `wait`
+# tells the lead, and once a human answers in the pane the run simply goes on.
+rex_supervise() {
+  local role="$1" pane="$2" out="$3" b="$3/$1.blocked" now last_ok looks
+  now=$(date +%s); last_ok="$now"
+  watch_begin "$role" "$out" "$now"
+  while [ ! -f "$out/$role.done" ] && [ "$(cat "$out/.block-$role" 2>/dev/null)" = "$pane" ]; do
     rex_probe "$pane"; now=$(date +%s)
     if [ "$P_STATE" = gone ]; then
       end_procs "$role" "$out"
-      rex_result "$role" "$pane" "$out" 1 "CLOSED: the pane was closed before the worker finished"; break
+      rex_result "$role" "$pane" "$out" 1 "$CLOSED_RUN"; break
     elif [ "$P_STATE" = down ]; then      # a restart or a hiccup: give it a moment
       if [ $(( now - last_ok )) -ge "$L_SOON" ]; then
         end_procs "$role" "$out"
@@ -363,60 +369,27 @@ rex_supervise() {
     fi
     last_ok="$now"
     note_procs "$role" "$out"
-    if [ -s "$out/.who-$role" ] && [ "$(head -n 1 "$out/.who-$role")" != "$who" ]; then      # another took over
-      who=$(head -n 1 "$out/.who-$role"); limits "$role" "$out"
-      last_sig=""; [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ] || deadline=$(( now + hard ))      # its time begins now
-      rex_cli block rename -s "$REX_SES" "$pane" "$(rex_title "$(pane_name "$role" "$who")" "${out%/.agent-out}")" >/dev/null 2>&1 || true
+    if watch_new_cli "$now"; then
+      rex_cli block rename -s "$REX_SES" "$pane" "$(rex_title "$(pane_name "$role" "$W_CLI")" "${out%/.agent-out}")" >/dev/null 2>&1 || true
     fi
-
-    if [ -n "$P_EXIT" ]; then
-      rex_collect "$role" "$pane" "$out"
-      code="$P_EXIT"; case "$code" in -*) code=1; end_procs "$role" "$out" ;; esac      # killed from outside
-      # the LAST summary line: a CLI that echoes its prompt shows our request first
-      if [ -f "$view" ]; then sum=$(cat "$out/.sum-$role" 2>/dev/null)
-      else sum=$(sed -n 's/^[[:space:]]*SUMMARY: *//p' "$out/$role.out" 2>/dev/null | tail -n 1); fi
-      [ -n "$sum" ] || sum=$(grep -v '^[[:space:]]*$' "$out/$role.out" 2>/dev/null | tail -n 1)
-      if [ "$code" = 0 ] && [ -z "$sum" ]; then code=1; sum="$EMPTY_RUN"; fi
-      rex_result "$role" "$pane" "$out" "$code" "$sum"; break
-    fi
+    if [ -n "$P_EXIT" ]; then rex_ended "$role" "$pane" "$out"; break; fi
 
     # With events, only they are progress: the pane has a clock that runs by itself.
-    if [ -f "$view" ]; then sig=$(size_of "$ev"); seen="$sig"; else sig="$P_SIG"; seen=""; fi
-    if [ -f "$out/.checking-$role" ]; then sig="$sig|check"; fi
-    if [ "$sig" != "$last_sig" ]; then
-      last_sig="$sig"; last_change="$now"
-      if [ "$asked" = screen ]; then asked=""; rm -f "${out:?}/$role.blocked"; fi
-    fi
-    # The program's own word beats reading the screen, in both directions.
-    if [ -n "$P_ASK" ]; then
-      asked=program; last_change="$now"; printf '%s\n' "$P_ASK" > "$b"
-    elif [ "$asked" = program ]; then
-      asked=""; last_change="$now"; rm -f "${out:?}/$role.blocked"
-    fi
-
-    # a marker we did not write is a leftover of a run this one replaced
-    if [ -z "$asked" ] && [ -f "$b" ]; then rm -f "${out:?}/$role.blocked"; fi
-
-    quiet=$(( now - last_change )); verdict=""; late=0
-    [ "$now" -lt "$deadline" ] || late=1
-    if [ "$late" = 1 ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
-      verdict="TIMEOUT: exceeded the ${hard}s cap"      # strict means strict, prompt or not
-    elif [ -z "$asked" ]; then                          # a human takes as long as they take
-      verdict=$(hang_verdict "$role" "$out" "$quiet" "$late" "$seen") || verdict=""
-      if [ ! -f "$view" ] && { [ -n "$verdict" ] || [ "$quiet" -ge "$L_SOON" ]; } \
-         && reason=$(printf '%s\n' "$P_TEXT" | prompt_reason); then
-        asked=screen; printf '%s\n' "$reason" > "$b"; verdict=""
-      fi
-    fi
-    if [ -n "$verdict" ]; then
+    if [ -f "$out/.view-$role" ]; then looks=$(size_of "$out/$role.events.jsonl"); else looks="$P_SIG"; fi
+    watch_judge "$now" "$looks" "$P_ASK" rex_screen
+    if [ -n "$W_END" ]; then
       # reclaim BEFORE the result: the lead may dispatch the moment it reads it
       rex_reclaim "$role" "$pane" "$out"
-      rex_result "$role" "$pane" "$out" 124 "$verdict"; break
+      rex_result "$role" "$pane" "$out" 124 "$W_END"; break
     fi
+    # a marker of a run that this one has replaced goes as well
+    if [ -z "$W_ASKS" ]; then [ ! -f "$b" ] || rm -f "$b"
+    elif [ "$(cat "$b" 2>/dev/null)" != "$W_ASKS" ]; then printf '%s\n' "$W_ASKS" > "$b"; fi
     # returns the moment the worker exits; otherwise this is the tick
     rex_cli wait -s "$REX_SES" "$pane" --for 2s >/dev/null 2>&1 || sleep 1
   done
 }
+rex_screen() { printf '%s\n' "$P_TEXT"; }      # as rex_probe has just seen it
 
 # rex_wait <role> <out> — block until .done exists. Returns 75 instead if the
 # worker is waiting for a human: the lead has to say so, not sit on it.

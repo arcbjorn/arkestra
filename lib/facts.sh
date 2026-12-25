@@ -176,6 +176,7 @@ EOF
 }
 
 EMPTY_RUN="EMPTY: the worker ended without an answer"
+CLOSED_RUN="CLOSED: the pane was closed before the worker finished"
 
 # put_result <role> <run> <out> <code> <summary> — write .done: the exit code, the summary,
 # and the facts. A run that did not come to its end has none yet, so they are looked up

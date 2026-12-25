@@ -8,19 +8,7 @@
 #   .current-<role>  the current run; a watchdog whose run is no longer named here stands down
 #   .pid-<role>      the shell of its pane
 
-# ---- session inventory and prompt detection ----
 list_sessions() { tmux list-sessions -F '#{session_name}' 2>/dev/null || true ; }
-
-# pane_alive <pane_id> — does this tmux pane still exist?
-# tmux never recycles a pane id (%1 is retired when its pane dies; the next pane
-# gets %2), so an id that still resolves is the SAME pane arkestra recorded —
-# there is no risk of addressing a different worker by a reused id. A pane the
-# watchdog respawned keeps its id and stays valid, which is what we want: same
-# slot, fresh shell. Anything else means the pane is gone for good.
-pane_alive() {
-  [ -n "${1:-}" ] || return 1
-  tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qx -- "$1"
-}
 
 # shell_in_front <pid> — is this shell at its prompt, with nothing running in front?
 shell_in_front() {
@@ -35,23 +23,6 @@ pane_busy() {
   set -- $(ps -o pgid= -o tpgid= -p "$1" 2>/dev/null)
   [ "$#" -eq 2 ] && [ "$1" != "$2" ]
 }
-
-# pane_blocked_reason <pane_id> — if a stalled pane is sitting on an interactive
-# prompt, echo a short description of it; otherwise echo nothing.
-#
-# WHY: "no progress" has two very different causes, and the orchestrator needs
-# them apart. A WEDGED worker (deadlock, stuck network call) is arkestra's
-# problem — retry it, swap the model. A BLOCKED worker is waiting for a human
-# who is never coming, because dispatch runs headless. Workers get auto-approve
-# flags, but those do not cover every prompt a CLI can raise: trust-this-folder
-# dialogs, login/OAuth re-prompts, and update nags all still block. Reporting
-# both as a bare "hung" hides a fix the user could apply in seconds.
-#
-# We only look at the BOTTOM of the pane: an interactive prompt is always the
-# last thing drawn, whereas the same words scrolled past in narration ("I'll ask
-# whether to proceed…") are just text. Matching the whole pane would turn a
-# worker that merely *discussed* a prompt into a false blocked report.
-pane_blocked_reason() { tmux capture-pane -p -t "$1" 2>/dev/null | prompt_reason; }
 
 # tmux_title <pane> <name> — a line on top of a tmux pane: its name, and the team's folder on
 # the right, as much of it as there is room for: the path, its last part, or nothing (tmux
@@ -268,15 +239,10 @@ tmux_start_supervisor() {  # role  pane  run  out
 # tmux_result <role> <run> <out> <code> <summary>
 tmux_result() { late_result "$3/.current-$1" "$@" || true; }
 
-# tmux_supervise <role> <pane> <run> <out> — the watchdog: follow one run to its result.
-# Even with auto-approve flags, a worker can hang (a prompt the flag failed to suppress,
-# a deadlock, a stuck network call) — then .done never appears and the orchestrator
-# waits forever. So silence is timed, and hang_verdict decides when it has lasted too
-# long (see limits); past the wall-clock cap (ARKESTRA_TIMEOUT) less is enough, but a
-# worker that keeps showing progress is never ended for being slow, unless
-# ARKESTRA_HARD_STRICT=1 makes the cap absolute.
+# tmux_supervise <role> <pane> <run> <out> — the watchdog: follow one run to its result (watch_judge
+# decides). Nobody can answer a prompt here, so a worker that waits at one is ended as well.
 # PROGRESS IS MEASURED FROM TWO SOURCES, and either one counts:
-#   1. the pane's visible content (tmux capture-pane), and
+#   1. the pane's visible content, which changes on any redraw, and
 #   2. the size of the live output file: the events, or the typescript (.out.raw).
 # For a typescript the pane is the reliable one. BSD `script` (macOS) BLOCK-buffers
 # it: a worker printing a line a second leaves .out.raw at 0 bytes for minutes.
@@ -284,84 +250,57 @@ tmux_result() { late_result "$3/.current-$1" "$@" || true; }
 # visible per-second output with .out.raw still empty. Events are written at once,
 # also those that show nothing in the pane, such as a model thinking.
 tmux_supervise() {
-  local role="$1" pane="$2" run="$3" out="$4"
-  local d="$out/$role.done" mark="$out/.current-$role" pane_pid
-  local hard="${ARKESTRA_TIMEOUT:-300}" view="" grows="$out/$role.out.raw"
-  local now sig last_sig="" quiet late reason verdict="" code=124 seen="" who=""
-  pane_pid=$(cat "$out/.pid-$role" 2>/dev/null)
-  if [ -f "$out/.view-$role" ]; then view=1; grows="$out/$role.events.jsonl"; fi
-  limits "$role" "$out"
-  now=$(date +%s)
-  local deadline=$(( now + hard )) last_change="$now"
-  # A new tmux server hands out the same pane numbers again, so go by the process:
-  # what looks like our pane may be another team's.
-  same_pane() { [ "$(tmux display -p -t "$pane" '#{pane_pid}' 2>/dev/null)" = "$pane_pid" ]; }
-
+  local role="$1" pane="$2" run="$3" out="$4" mark="$4/.current-$1" now looks code=124 why=""
+  watch_begin "$role" "$out" "$(date +%s)"
   # Over when the run has its result, or is no longer the role's current one (the role
   # got a new task, or the team was stopped).
-  while [ ! -f "$d" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ]; do
-    if ! same_pane; then
-      code=1; verdict="CLOSED: the pane was closed before the worker finished"; break
-    fi
+  while [ ! -f "$out/$role.done" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ]; do
+    if ! same_pane "$role" "$pane" "$out"; then code=1; why="$CLOSED_RUN"; break; fi
     now=$(date +%s)
     note_procs "$role" "$out"
-    if [ -s "$out/.who-$role" ] && [ "$(head -n 1 "$out/.who-$role")" != "$who" ]; then      # another took over
-      who=$(head -n 1 "$out/.who-$role"); limits "$role" "$out"; tmux_title "$pane" "$(pane_name "$role" "$who")"
-      last_sig=""; [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ] || deadline=$(( now + hard ))      # its time begins now
-    fi
-    # PROGRESS SIGNATURE: the pane's visible content plus the size of the output.
-    # cksum over capture-pane is cheap and changes on any redraw — including a
-    # spinner tick, which is exactly the "still thinking" evidence a
-    # size-based check misses while script buffers.
+    if watch_new_cli "$now"; then tmux_title "$pane" "$(pane_name "$role" "$W_CLI")"; fi
     # With events, only they are progress: the pane has a clock that runs by itself.
-    sig=$(size_of "$grows")
-    [ -z "$view" ] || seen="$sig"
-    [ -n "$view" ] || sig="$sig|$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum 2>/dev/null)"
-    if [ -f "$out/.checking-$role" ]; then sig="$sig|check"; fi
-    if [ "$sig" != "$last_sig" ]; then last_sig="$sig"; last_change="$now"; fi
-    quiet=$(( now - last_change ))
-    late=0; [ "$now" -lt "$deadline" ] || late=1
-    if [ "$late" = 1 ] && [ "${ARKESTRA_HARD_STRICT:-0}" = 1 ]; then
-      verdict="TIMEOUT: exceeded the ${hard}s cap"; break
-    fi
-    # Look for a prompt first: a pane frozen ON A PROMPT is blocked on a human, not
-    # wedged, and that is the difference between "retry it" and "go approve
-    # something". The sentinel's line 2 is what `wait` prints to the orchestrator, so
-    # the distinction has to be carried there. (A step view cannot show one.)
-    if [ -z "$view" ] && [ "$quiet" -ge "$L_SOON" ] && reason=$(pane_blocked_reason "$pane"); then
-      verdict="BLOCKED: waiting on $reason after ${quiet}s (headless worker: no one can answer it)"; break
-    fi
-    if verdict=$(hang_verdict "$role" "$out" "$quiet" "$late" "$seen"); then break; fi
-    verdict=""
+    if [ -f "$out/.view-$role" ]; then looks=$(size_of "$out/$role.events.jsonl")
+    else looks="$(size_of "$out/$role.out.raw")|$(tmux_screen "$pane" | cksum 2>/dev/null)"; fi
+    watch_judge "$now" "$looks" "" tmux_screen "$pane"
+    why="$W_END"
+    [ -z "$W_ASKS" ] || why="BLOCKED: waiting on $W_ASKS after ${W_QUIET}s (headless worker: no one can answer it)"
+    [ -z "$why" ] || break
     sleep 3
   done
+  [ -n "$why" ] && [ ! -f "$out/$role.done" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ] || return 0
 
-  # If WE declared the hang (not a clean finish), reclaim the pane: SIGINT the
-  # stuck process so the pane's shell survives and returns to its idle banner —
-  # otherwise a zombie worker would eat the next dispatch's keystrokes. Marking the
-  # run as ended first keeps the interrupted worker from writing a result of its own.
-  # Escalate to respawn only if C-c doesn't land the pane back at idle within a
-  # couple seconds. The result comes LAST: the lead may dispatch the moment it is
-  # there, and must not find a pane that is still being cleaned up.
-  [ -n "$verdict" ] && [ ! -f "$d" ] && [ "$(cat "$mark" 2>/dev/null)" = "$run" ] || return 0
+  # Marking the run as ended first keeps the interrupted worker from writing a result of its own.
+  # The result comes LAST: the lead may dispatch the moment it is there, and must not find a pane
+  # that is still being cleaned up.
   echo "ended $run" > "$mark"
-  note_procs "$role" "$out"
-  if same_pane; then tmux send-keys -t "$pane" C-c 2>/dev/null || true; sleep 2; fi
-  end_procs "$role" "$out"
-  if same_pane; then
-    now=0; until shell_in_front "$pane_pid" || [ "$now" -ge 10 ]; do now=$((now+1)); sleep 0.1; done
-    # Is the pane back at its shell? Ask the terminal which process group is in
-    # front. The NAME of the front process will not do: the worker's wrapper is a
-    # bash as well, so a worker that ignores Ctrl-C used to pass for an idle shell.
-    if same_pane && ! shell_in_front "$pane_pid"; then
-      # still wedged -> hard reclaim: respawn the pane to a fresh idle shell that
-      # re-shows the role's banner (same as launch).
-      tmux respawn-pane -k -t "$pane" \
-        "clear; cat $(shquote "$out/.banner-$role") 2>/dev/null; exec ${SHELL:-/bin/zsh}" 2>/dev/null
+  tmux_reclaim "$role" "$pane" "$out"
+  tmux_result "$role" "ended $run" "$out" "$code" "$why"
+}
+tmux_screen() { tmux capture-pane -p -t "$1" 2>/dev/null; }
+# same_pane <role> <pane> <out> — is that still the pane of this run? A new tmux server hands out
+# the same numbers again, so go by the process: what looks like ours may be another team's.
+same_pane() { [ "$(tmux display -p -t "$2" '#{pane_pid}' 2>/dev/null)" = "$(cat "$3/.pid-$1" 2>/dev/null)" ]; }
+
+# tmux_reclaim <role> <pane> <out> — end the worker, so that the pane is back at its shell, or it
+# would eat what the next dispatch types.
+tmux_reclaim() {
+  local pid i=0; pid=$(cat "$3/.pid-$1" 2>/dev/null)
+  note_procs "$1" "$3"
+  if same_pane "$@"; then tmux send-keys -t "$2" C-c 2>/dev/null || true; sleep 2; fi
+  end_procs "$1" "$3"
+  if same_pane "$@"; then
+    # Ask the terminal which process group is in front. The NAME of the front process will not
+    # do: the worker's wrapper is a bash as well, so one that ignores Ctrl-C used to pass for an
+    # idle shell.
+    until shell_in_front "$pid" || [ "$i" -ge 10 ]; do i=$((i+1)); sleep 0.1; done
+    # still wedged: a new shell in the same pane, with the role's banner as at launch
+    if same_pane "$@" && ! shell_in_front "$pid"; then
+      tmux respawn-pane -k -t "$2" \
+        "clear; cat $(shquote "$3/.banner-$1") 2>/dev/null; exec ${SHELL:-/bin/zsh}" 2>/dev/null
     fi
   fi
-  [ -z "$view" ] || [ -s "$out/$role.out" ] || view_collect "$role" "$out"
-  tmux_result "$role" "ended $run" "$out" "$code" "$verdict"
+  if [ -f "$3/.view-$1" ] && [ ! -s "$3/$1.out" ]; then view_collect "$1" "$3"; fi
 }
 
 # tmux_wait <role> <out> — block until .done exists
