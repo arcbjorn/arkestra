@@ -629,25 +629,22 @@ as_lead() { ARKESTRA_ORCH=claude ark_in_repo "$@"; }
   launch_team "impl"
   run ark_in_repo dispatch logs "task"
   [ "$status" -ne 0 ]
-  [[ "$output" == *"not found in PANES.md"* ]]
+  [[ "$output" == *"the Investigator is not on this team"*"arkestra add logs"* ]] || { echo "$output"; false; }
 }
 
-@test "dispatch to a killed pane fails without destroying the last result" {
-  # The pane-liveness guard: PANES.md outlives the pane it names, and the old
-  # sentinels must survive a dispatch that cannot run.
+@test "without its session a dispatch fails, and the last result stays" {
+  # PANES.md outlives the panes it names, and the old result must survive a dispatch that
+  # cannot run.
   stub_cli claude 'exec sleep 600'
   stub_worker 'echo "SUMMARY: first run"; exit 0'
   launch_team "impl"
   ark_in_repo dispatch impl "first" >/dev/null 2>&1
   await_done impl
 
-  local pane
-  pane=$(sed -n 's/^impl .*pane=\([^ ]*\).*/\1/p' "$REPO/.agent-out/PANES.md")
-  command tmux -L "$TMUX_SOCK" kill-pane -t "$pane"
-
+  command tmux -L "$TMUX_SOCK" kill-session -t "=$SESSION_UNDER_TEST"
   run ark_in_repo dispatch impl "second"
   [ "$status" -ne 0 ]
-  [[ "$output" == *"is gone"* ]]
+  [[ "$output" == *"session is gone"*"arkestra restore"* ]] || { echo "$output"; false; }
   # the previous result is still there to read
   [ -f "$REPO/.agent-out/impl.done" ]
   [ "$(sed -n 2p "$REPO/.agent-out/impl.done")" = "first run" ]
