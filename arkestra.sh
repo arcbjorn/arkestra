@@ -622,8 +622,8 @@ harness_spec() {
   codex:default) grep -iE '^[[:space:]]*model[[:space:]]*=' "$HOME/.codex/config.toml" 2>/dev/null \
                    | head -1 | sed -E 's/.*"([^"]+)".*/\1/' ;;
   codex:valid)   codex --help >/dev/null 2>&1 ;;              # trust config/-m
-  codex:worker)  echo "codex exec $(codex_access)$(codex_never)$(effort_flag codex) -m $m $t" ;;
-  codex:events)  echo "codex exec --json $(codex_access)$(codex_never)$(effort_flag codex) -m $m $t" ;;
+  codex:worker)  echo "codex exec $(codex_access)$(codex_commits)$(codex_never)$(effort_flag codex) -m $m $t" ;;
+  codex:events)  echo "codex exec --json $(codex_access)$(codex_commits)$(codex_never)$(effort_flag codex) -m $m $t" ;;
   codex:effort)  if codex exec --help 2>/dev/null </dev/null | grep -q -e '--effort '; then echo "--effort $m"      # since 0.180
                  else echo "-c 'model_reasoning_effort=\"$m\"'"; fi ;;
   codex:install) echo "npm i -g @openai/codex  (the lead, or any role)" ;;
@@ -869,6 +869,18 @@ codex_access() {
   then printf '%s %s\n' "$flags" "$(shquote "permissions.arkestra.filesystem={$deny}")"
   else echo "$plain"; fi
   rm -f "$probe" "$probe.out"
+}
+
+# codex_commits — for the Git Operator. Codex keeps .git closed even where it may write, and the
+# network too, so it could neither commit nor push. A worktree has a folder of its own in
+# there, which is closed separately.
+codex_commits() {
+  [ -n "${COMMITS:-}" ] || return 0
+  local own all
+  own=$(git rev-parse --absolute-git-dir 2>/dev/null) && all=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || return 0
+  printf ' --add-dir %s' "$(shquote "$all")"
+  [ "$own" = "$all" ] || printf ' --add-dir %s' "$(shquote "$own")"
+  printf " -c 'sandbox_workspace_write.network_access=true'"
 }
 
 # codex_never — nobody can answer, so it should not ask, but do without. Until 0.170 that was
@@ -2688,7 +2700,7 @@ cmd_dispatch() {
     [ -z "$w" ] || die "the $(role_name "$w") is still working on the shared files — nothing dispatched, as the $(role_name "$role") would write there too; dispatch again once that result is there"
   fi
   # committing and pushing takes the user's keys and logins
-  if [ "$role" = git ]; then local ARKESTRA_PRIVATE=show; fi
+  if [ "$role" = git ]; then local ARKESTRA_PRIVATE=show COMMITS=1; fi
   CHAIN=$(chain_for "$role" "$harness" "$model" "$out" "$effort")
   local own cli="$harness" was="$model"
   read -r harness own model <<EOF
