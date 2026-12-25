@@ -306,7 +306,7 @@ conf_fallback() {
 # no '.'/':', so sanitize the basename; fall back to "arkestra" outside a repo.
 set_prefix() {
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
-  local b; b=$(basename "$repo" | tr '.:' '__')
+  local b; b=$(basename "${repo%/.worktrees/*}" | tr '.:' '__')      # also from a team's own worktree
   [ -n "$b" ] && SESSION_PREFIX="$b"
 }
 
@@ -471,6 +471,8 @@ through that CLI's native instruction layer.
   --orch <claude|codex>  set the orchestrator without the prompt (default claude;
                          codex runs -a never -s danger-full-access).
   --start    go to the team right after launch.
+  --worktree             work in a new worktree, .worktrees/<team>, on a branch of its own,
+                         without the question where the team should work.
   --mux <rex|tmux>       choose the multiplexer for this launch. By default Rex is
                          used when its server is running on this machine, tmux
                          otherwise. ARKESTRA_MUX=rex|tmux sets it for good, and
@@ -1651,62 +1653,103 @@ branch_home() { open_branches "$1" | awk -F '\t' -v b="$2" '$1==b && !n++ {print
 
 changes_in() { git -C "$1" status --porcelain --untracked-files=normal 2>/dev/null | grep -c . || true; }
 
-# =====================================================================
-# WORKSPACE PICKER: all workers share ONE workspace (no per-role worktrees).
-# Default = the current checkout. Also offers other local branches and a fresh
-# worktree off a base. Echoes the chosen working directory.
-# =====================================================================
+# pick_workspace <repo> — ask where the team should work. Echoes what was chosen, for
+# make_workspace: "here", "new", "branch <name>", or a folder. Nothing is made or switched
+# yet, as the launch can still be cancelled.
 pick_workspace() {
-  local repo="$1"
-  local cur base label
+  local repo="$1" cur label opts b home homes busy pick n d
   cur=$(git -C "$repo" symbolic-ref -q --short HEAD 2>/dev/null || true)
-  if [ -n "$cur" ]; then
-    base="$cur"
-    label="$cur"
-  else
-    base="HEAD"
-    label="detached $(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo HEAD)"
-  fi
+  label="${cur:-detached $(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo HEAD)}"
   ui_title "workspace" "all workers share one tree"
+  d=$(left_trees "$repo")
+  [ -z "$d" ] || printf "  ${YELLOW}!${NC} left by teams that no longer run: ${B}%s${NC}\n    ${DIM}to go on with one: %s restore, in that folder · to finish it: %s stop${NC}\n" \
+    "$(printf '%s\n' "$d" | sed 's|.*/|.worktrees/|' | some_of)" "$INVOKE" "$INVOKE" >&2
 
-  # build menu: current branch first, then other branches, then "new worktree".
-  # (use printf for newlines — embedded literal newlines in assignments are fragile
-  # under set -u and can corrupt the var.) Hide arkestra's throwaway agents/* branches.
-  local opts; opts=$(printf '● %s  (current)\n' "$label")
-  local b
+  opts=$(printf '● %s  (current)\n' "$label")
+  homes=" $(open_branches "$repo" | cut -f 1 | tr '\n' ' ')"      # once, as there may be hundreds of branches
   for b in $(git -C "$repo" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null); do
-    [ "$b" = "$cur" ] && continue
-    case "$b" in agents/*) continue ;; esac
-    opts=$(printf '%s\n○ %s' "$opts" "$b")
+    [ "$b" != "$cur" ] || continue
+    home=""
+    case "$homes" in *" $b "*) home=$(branch_home "$repo" "$b") ;; esac
+    if [ -n "$home" ] && [ -d "$home" ]; then
+      # one of a team's own is not offered, nor one where a team is at work
+      if own_tree "$home" || [ -n "$(team_in "$home")" ]; then continue; fi
+      opts="$opts
+○ $b  (open in $(short_path "$home"))"
+    else opts="$opts
+○ $b"; fi
   done
-  opts=$(printf '%s\n+ new worktree off %s' "$opts" "$label")
+  n=$(changes_in "$repo")
+  b="+ new worktree off $label"
+  [ "$n" = 0 ] || b="$b  (without what is not committed here: $(count_of "$n" file))"
+  opts=$(printf '%s\n%s' "$opts" "$b")
 
   # Two teams in one checkout would share .agent-out, so the first lead's tasks would go
   # to the second team's workers, and picking a branch would switch it under a team at work.
-  local busy pick; busy=$(team_in "$repo")
+  busy=$(team_in "$repo")
   if [ -n "$busy" ]; then
     printf "  ${YELLOW}!${NC} team ${B}%s${NC} works in this checkout, so this one needs a tree of its own\n    ${DIM}(if something of it was closed: %s restore)${NC}\n" "$busy" "$INVOKE" >&2
-    opts="+ new worktree off $label"
+    opts="$b"
   elif [ -s "$repo/.agent-out/PANES.md" ]; then
     printf "  ${YELLOW}!${NC} the last team here has left its files. To go on with it instead: ${B}%s restore${NC}\n" "$INVOKE" >&2
   fi
   pick=$(ui_choose "where should the team work?" "$opts")
   [ -n "$pick" ] || [ -z "$busy" ] || die "no worktree picked — nothing launched ($INVOKE stop ends '$busy')"
-  [ -n "$pick" ] || { echo "$repo"; return; }                # default = current
   case "$pick" in
-    *"(current)") echo "$repo" ;;
-    "+ new worktree"*)
-        # a worktree needs its OWN branch — two worktrees can't share one (e.g.
-        # 'master' is already checked out here). Branch a fresh one off $base.
-        local wt="$repo/.worktrees/agents-$$" br="agents/$$"
-        git -C "$repo" worktree add -q -b "$br" "$wt" "$base" >&2 \
-          || die "worktree add failed"
-        ui_ok "fresh worktree ${wt##*/} on branch $br (off $label)"; echo "$wt" ;;
-    "○ "*)  local br="${pick#○ }"; br="${br%% *}"
-        git -C "$repo" checkout -q "$br" >&2 || die "checkout '$br' failed"
-        ui_ok "checked out $br"; echo "$repo" ;;
-    *)  echo "$repo" ;;
+    ""|*"(current)") echo here ;;                             # default = current
+    "+ new worktree"*) echo new ;;
+    *) b="${pick#○ }"; b="${b%% *}"                           # from the list, or typed
+       git -C "$repo" show-ref -q --verify "refs/heads/$b" || die "there is no branch '$b' — nothing launched"
+       home=$(branch_home "$repo" "$b")
+       if [ -d "$home" ] && [ "$home" != "$repo" ]; then printf '%s\n' "$home"
+       elif [ "$b" = "$cur" ]; then echo here; else printf 'branch %s\n' "$b"; fi ;;
   esac
+}
+
+# make_workspace <choice> <repo> <team> — now do it. Sets WORK, the folder where the team works,
+# and WORK_ROOT, the checkout that it belongs to.
+WORK="" WORK_ROOT="" FRESH=""
+make_workspace() {
+  WORK="$2" WORK_ROOT="$2"
+  case "$1" in
+    here) : ;;
+    new)  WORK=$(new_tree "$2" "$3") || exit $?
+          WORK_ROOT=$(main_checkout "$2"); FRESH="$WORK" ;;
+    branch\ *)
+      # a worktree whose folder is gone does not count as the place where it is open
+      git -C "$2" checkout -q --ignore-other-worktrees "${1#branch }" >&2 || die "checkout '${1#branch }' failed"
+      ui_ok "checked out ${1#branch }" ;;
+    *)    WORK="$1" WORK_ROOT="$1"; ui_ok "the team works in $(short_path "$1")" ;;
+  esac
+}
+# drop_fresh — the launch did not get to its end: then a worktree made for it goes again
+drop_fresh() {
+  [ -n "$FRESH" ] && [ -z "$(team_in "$FRESH")" ] || return 0
+  cleanup_team "$WORK_ROOT" "$FRESH" 1 0 0 </dev/null >/dev/null 2>&1 || true
+}
+
+# new_tree <repo> <team> — make a worktree for the team, off what is checked out in <repo>, and
+# echo its folder. A team without a name of its own has a number: that one becomes team-<number>.
+new_tree() {
+  local repo="$1" root base start name slug n=1 ws
+  root=$(main_checkout "$repo"); ignore_scratch "$root"
+  base=$(git -C "$repo" symbolic-ref -q --short HEAD 2>/dev/null || true)
+  start=$(git -C "$repo" rev-parse -q --verify HEAD 2>/dev/null) || die "a worktree starts from a commit, and there is none yet — nothing launched"
+  slug=$(printf '%s' "$2" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-' | sed -E 's/[.][.]+/./g; s/--+/-/g; s/^[.-]+//; s/([.]lock|[.-])+$//')
+  case "$slug" in *[!0-9]*) : ;; *) slug="team${slug:+-$slug}" ;; esac
+  name="$slug"
+  while [ -e "$root/.worktrees/$name" ] || git -C "$repo" show-ref -q --verify "refs/heads/agents/$name"; do
+    n=$((n+1)); name="$slug-$n"
+  done
+  ws="$root/.worktrees/$name"
+  # -f: also if git still lists one there whose folder was deleted by hand
+  git -C "$repo" worktree add -q -f -b "agents/$name" "$ws" "$start" >&2 || die "git could not make the worktree — nothing launched"
+  printf 'branch=%s\nbase=%s\nstart=%s\n' "agents/$name" "$base" "$start" > "$(tree_note "$ws")"
+  ui_ok "worktree .worktrees/$name on the branch agents/$name, made from ${base:-$(git -C "$ws" rev-parse --short HEAD)}"
+  n=$(changes_in "$repo")
+  [ "$n" = 0 ] || printf "    ${DIM}not in there: %s not committed in %s${NC}\n" "$(count_of "$n" file)" "$(short_path "$repo")" >&2
+  [ ! -f "$ws/.gitmodules" ] || printf "    ${DIM}its submodules are empty. If the team needs them, there: git submodule update --init${NC}\n" >&2
+  printf '%s\n' "$ws"
 }
 
 # =====================================================================
@@ -4950,13 +4993,14 @@ main() {
   local repo; repo=$(git rev-parse --show-toplevel)
 
   # parse: positional roles + --<role> model overrides + --name <team> + --orch <cli>
-  local want="" name="" start=0 orch=""
+  local want="" name="" start=0 orch="" where=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --name) shift; [ "$#" -gt 0 ] || die "--name needs a value"; name="$1" ;;
       --orch) shift; [ "$#" -gt 0 ] || die "--orch needs a value (claude|codex)"; orch="$1" ;;
       --mux) shift; [ "$#" -gt 0 ] || die "--mux needs a value (rex|tmux)"; ARKESTRA_MUX="$1" ;;
       --start) start=1 ;;
+      --worktree) where=new ;;
       *)      # a role, or --<role> and a model for this session
         local rr; rr=$(role_id "${1#--}")
         is_role "$rr" || die "unknown arg '$1' (try: $INVOKE --help)"
@@ -4992,10 +5036,13 @@ main() {
     fi
   fi
   command -v "$ORCH" >/dev/null 2>&1 || die "$ORCH (orchestrator) is required"
-  local ws; ws=$(pick_workspace "$repo") || exit $?
+  [ -n "$where" ] || where=$(pick_workspace "$repo") || exit $?
   probe "$roles" || exit $?
   rm -rf "${ANSWERS:-/nonexistent}"; ANSWERS=""
-  launch "$TEAM" "$repo" "$ws"
+  trap drop_fresh EXIT
+  make_workspace "$where" "$repo" "${SESSION#"$SESSION_PREFIX"-}"
+  launch "$TEAM" "$WORK_ROOT" "$WORK"
+  FRESH=""
 
   # --start: jump straight into the team. Inside an existing tmux client we must
   # switch-client (attach refuses to nest); from a plain shell, attach.
