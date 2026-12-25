@@ -37,7 +37,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
 @test "help names the command it was called as" {
   ARKESTRA_INVOKE=ark run ark --help
   [ "$status" -eq 0 ]
-  [[ "$output" == *'ark dispatch <role> "<task>"'* ]]
+  [[ "$output" == *$'\n  ark [<role>...] [<options>] '* ]]
   # every placeholder was filled in
   [[ "$output" != *"@"* ]]
 }
@@ -60,7 +60,7 @@ team() { mkdir -p "$REPO/.agent-out"; printf '%s\n' "$@" > "$REPO/.agent-out/PAN
   run bash -c "source '$HOME/.local/bin/ark2'; self_dir"
   [ "$(cd "$output" && pwd -P)" = "$(cd "$copy" && pwd -P)" ]
   run "$HOME/.local/bin/ark" --help
-  [[ "$output" == *'ark dispatch <role> "<task>"'* ]]
+  [[ "$output" == *$'\n  ark [<role>...] [<options>] '* ]]
   # uninstall takes them away again
   run bash -c "printf 'y\n' | '$HOME/.local/bin/ark' uninstall"
   [ ! -e "$HOME/.local/bin/ark" ] && [ ! -e "$HOME/.local/bin/arkestra" ]
