@@ -666,11 +666,13 @@ pi  low  x/y" ] || { echo "$output"; false; }
   [ "$(with "json_field session_id < $(printf %q "$dir")/.lead-session")" = abc-1 ]
 }
 
-@test "a broken team is something a lead reports, and a person restarts" {
+@test "a broken team is something a lead reports, and a person brings back" {
   team 'impl    pane=block:x  harness=pi  model=m'
   run ark dispatch impl "task"
-  [[ "$output" == *"restart the team (arkestra stop, then arkestra)"* ]] || { echo "$output"; false; }
+  [[ "$output" == *"bring it back with: arkestra restore"* && "$output" != *"tell the user"* ]] || { echo "$output"; false; }
   ARKESTRA_ORCH=claude run ark dispatch impl "task"
+  [[ "$output" == *"tell the user, who can"* ]] || { echo "$output"; false; }
+}
 
 @test "the panes keep their order, whoever joins or leaves" {
   # every team there can be, and every change of it
@@ -704,6 +706,26 @@ pi  low  x/y" ] || { echo "$output"; false; }
   [ "$(added '"lead impl"' git)" = "lead impl git|" ]          # two workers share a tab with the lead
   [ "$(added '"lead arch"' arch)" = "lead arch|" ]
 }
+
+@test "add, remove and restore say what they need" {
+  run ark add impl
+  [[ "$status" -ne 0 && "$output" == *"there is no team here"* ]] || { echo "$output"; false; }
+  team 'impl    pane=%1  harness=pi  model=openai/small'
+  run ark add
+  [[ "$status" -ne 0 && "$output" == *"add <role>..."* ]] || { echo "$output"; false; }
+  run ark add nobody
+  [[ "$status" -ne 0 && "$output" == *"add <role>..."* ]] || { echo "$output"; false; }
+  run ark remove orchestrator
+  [[ "$status" -ne 0 && "$output" == *"arkestra restore"* ]] || { echo "$output"; false; }
+  run ark add logs
+  [[ "$status" -ne 0 && "$output" == *"not running"*"arkestra restore"* ]] || { echo "$output"; false; }
+  run ark remove logs
+  [[ "$status" -ne 0 && "$output" == *"the Investigator is not on this team"* ]] || { echo "$output"; false; }
+  run ark remove Implementer
+  [[ "$status" -ne 0 && "$output" == *"the only one left"*"arkestra stop"* ]] || { echo "$output"; false; }
+  run ark restore impl
+  [[ "$status" -ne 0 && "$output" == *"takes no names"* ]] || { echo "$output"; false; }
+  grep -q '^impl' "$REPO/.agent-out/PANES.md"
 }
 
 @test "stop offers only teams, sessions also what else runs in tmux" {
