@@ -495,6 +495,8 @@ OTHER COMMANDS:
   @ restore                   open again what was closed, each pane in its place, and the
                                          orchestrator with its conversation. Also brings
                                          back the whole team, e.g. after a restart.
+  @ merge                     bring the commits of a team that has a worktree into the
+                                         branch it was made from. The team goes on.
   @ status                    what every worker does now, or how it ended
   @ log [<number>]            every task so far and what came of it; one in full
   @ ping [<role>...]          ask every role for one word, and its fallbacks: do login
@@ -4447,6 +4449,64 @@ cleanup_apply() {
   cleanup_execute "$repo" "$plan"
 }
 
+count_of() { if [ "$1" = 1 ]; then printf '1 %s' "$2"; else printf '%s %ss' "$1" "$2"; fi; }
+some_of() { awk 'NR<=4 {s = s (NR>1 ? ", " : "") $0} END {if (NR>4) s = s " and " NR-4 " more"; print s}' | clip 120; }
+
+
+# merge_tree <workspace> — bring the commits of a team's worktree into the branch that it was
+# made from. All or nothing: if git cannot do it without a question, it is as before.
+merge_tree() {
+  local ws="$1" base from n at own="" busy said files msg
+  base=$(tree_field "$ws" base)
+  [ -n "$base" ] || { ui_err "it is not known from which branch $(tree_branch "$ws") was made, so merge it by hand"; return 1; }
+  from=$(git -C "$ws" symbolic-ref -q --short HEAD 2>/dev/null) || { ui_err "the worktree is on no branch (a detached HEAD), so there is nothing that git could merge"; return 1; }
+  git -C "$ws" show-ref -q --verify "refs/heads/$base" || { ui_err "the branch $base, from which $from was made, is gone"; return 1; }
+  n=$(git -C "$ws" rev-list --count "$base..$from")
+  if [ "$n" = 0 ]; then ui_ok "nothing to merge: $base has all commits of $from"; return 0; fi
+  at=$(branch_home "$ws" "$base")
+  if [ -d "$at" ]; then
+    busy=$(team_in "$at")
+    [ -z "$busy" ] || { ui_err "team $busy is at work where $base is open, and a merge would change its files: nothing merged"; return 1; }
+    ! git -C "$at" rev-parse -q --verify MERGE_HEAD >/dev/null || { ui_err "in $(short_path "$at") another merge is not finished: nothing merged"; return 1; }
+  else      # open nowhere: in a worktree that is only there for this
+    at="$(main_checkout "$ws")/.worktrees/.merge-$$"; own=1
+    git -C "$ws" worktree add -q -f "$at" "$base" >&2 || { ui_err "git could not open $base: nothing merged"; return 1; }
+  fi
+  # what git writes by itself is refused where commits have to follow a convention
+  msg="chore(merge): $from into $base"; [ "${#msg}" -le 50 ] || msg="chore(merge): $from"
+  if said=$(git -C "$at" merge --no-edit -m "$msg" "$from" 2>&1); then
+    ui_ok "merged $(count_of "$n" commit) of $from into $base$([ -n "$own" ] || printf ', which is open in %s' "$(short_path "$at")")"
+    [ -z "$(git -C "$at" remote 2>/dev/null)" ] || printf "    ${DIM}nothing was pushed${NC}\n" >&2
+    n=0
+  else
+    files=$(git -C "$at" diff --name-only --diff-filter=U 2>/dev/null | some_of)
+    if git -C "$at" rev-parse -q --verify MERGE_HEAD >/dev/null; then git -C "$at" merge --abort >/dev/null 2>&1 || true; fi
+    if [ -n "$files" ]; then ui_err "$from and $base changed the same places, so nothing was merged: $files"
+    else ui_err "git did not merge $from into $base:"; printf '%s\n' "$said" | head -6 | sed 's/^/    /' >&2; fi
+    printf "    ${DIM}by hand, where %s is open: git merge %s${NC}\n" "$base" "$from" >&2
+    n=1
+  fi
+  [ -z "$own" ] || git -C "$ws" worktree remove --force "$at" 2>/dev/null || true
+  return "$n"
+}
+
+# `arkestra merge` — the same while the team is there. It goes on, on its own branch.
+cmd_merge() {
+  local out ws w n
+  [ "$#" -eq 0 ] || die "merge — brings the commits of this team into the branch that its worktree was made from. It takes no names"
+  out=$(team_out) || exit $?
+  ws="${out%/.agent-out}"
+  own_tree "$ws" || die "this team works in your own checkout, not in a worktree of its own, so there is nothing to merge"
+  if in_lead; then
+    w=$(writer_at_work "" "$out")
+    [ -z "$w" ] || die "the $(role_name "$w") is still working on the files — nothing merged; merge when that result is there"
+  fi
+  n=$(changes_in "$ws")
+  merge_tree "$ws" || exit 1
+  tell_lead "$out" "The user has merged what is committed on $(git -C "$ws" symbolic-ref -q --short HEAD) into $(tree_field "$ws" base)."
+  [ "$n" = 0 ] || printf "  ${YELLOW}!${NC} %s not committed, and so not in it\n" "$(count_of "$n" file)" >&2
+}
+
 # confirm_destructive <question> — y/N, defaulting to NO. Without a tty (a
 # script, a hook, CI) it answers NO: an unattended run must never be the thing
 # that deletes someone's work. `arkestra stop --yes` is the explicit opt-out.
@@ -4769,6 +4829,7 @@ main() {
     add) shift; cmd_add "$@"; exit 0 ;;
     remove) shift; cmd_remove "$@"; exit 0 ;;
     restore) shift; cmd_restore "$@"; exit 0 ;;
+    merge) shift; cmd_merge "$@"; exit 0 ;;
     stop) shift; cmd_stop "$@"; exit 0 ;;
     sessions|ls|attach) shift; cmd_sessions "$@"; exit 0 ;;
     install) exec bash "$(self_dir)/install.sh" ;;
