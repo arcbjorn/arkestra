@@ -12,7 +12,7 @@ CONF=/nonexistent      # nobody's own settings
 one() { printf '`%s` %s%s' "$1" "$3" "$([ -z "${2#-}" ] || printf ', %s' "$2")"; }      # <cli> <effort> <model>
 table() {
   local r h e m rest e1
-  printf '**As of %s:**\n\n| role | does it | if that cannot work |\n|------|---------|---------------------|\n' \
+  printf '**As of %s:**\n\n| Role | Default | Fallbacks |\n|------|---------|-----------|\n' \
     "$(sed -n 's/^# As of //p' defaults.conf)"
   for r in $PRIORITY; do
     # an effort that the model's name has already is not said twice
