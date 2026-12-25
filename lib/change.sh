@@ -38,7 +38,8 @@ cmd_add() {
     lay=$(layout_of "$out" | layout_add "$r")
     banner_for "$r" "$cli" "$model" > "$out/.banner-$r"
     place_for "$r" "$out" "$lay"
-    id=$(open_idle "$r" "$out" "$cli") || die "could not open a pane for the $(role_name "$r") — nothing added"
+    id=$(open_idle "$r" "$out" "$cli") \
+      || { rm -f "${out:?}/.banner-$r"; die "could not open a pane for the $(role_name "$r") — nothing added"; }
     printf '%s\n' "$lay" > "$out/.layout"
     team_write "$out" "$r" "$id" "$cli" "$model"
     name_tab "$r" "$out"; team_brief "$out"
